@@ -17,7 +17,7 @@ First-Party Code & Models (Project Alicization / kkcc-1)
    per Apache-2.0 Section 4(d).
 
 2. First-Party Expressive Speech Adapters: Alice-TTS
-   (kkcc-x/Alice-TTS, kkcc-x/Alice-TTS-ZH, kkcc-x/Alice-TTS-EN)
+   (kkcc-x/Alice-Live: tts-ja/, tts-zh/, tts-en/)
    - Trained by kkcc-1 (Project Alicization) as derivative LoRA, RL, and
      intensity-steering adapters on top of Fish Audio S2-Pro.
    - Built with Fish Audio.
@@ -28,7 +28,7 @@ First-Party Code & Models (Project Alicization / kkcc-1)
      separate commercial license from Fish Audio (https://fish.audio).
 
 3. First-Party Multilingual Style Tagger: Alice-Style-Tagger
-   (kkcc-x/Alice-Style-Tagger)
+   (kkcc-x/Alice-Live: style-tagger/)
    - Trained by kkcc-1 (Project Alicization) on top of MIT-licensed
      FacebookAI/xlm-roberta-base (Copyright (c) Facebook, Inc. / Meta Platforms, Inc.).
    - Licensed under the Apache License, Version 2.0 (permissive and commercially

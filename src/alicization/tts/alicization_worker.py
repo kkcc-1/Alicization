@@ -3,7 +3,7 @@
 Imports the first-party ``emotts`` package (``src/emotts``) together with the minimal
 Fish Audio ``fish_speech`` inference subset under ``third_party/fish_speech`` (overrideable via
 ``--code-dir`` / ``ALICE_TTS_CODE_DIR``) and loads the Alice-TTS V1 weights (``--model-dir`` /
-``ALICE_TTS_MODEL_DIR``, or Hugging Face ``kkcc-x/Alice-TTS``) on top of the Fish S2-Pro base
+``ALICE_TTS_MODEL_DIR``, or Hugging Face ``kkcc-x/Alice-Live:tts-ja``) on top of the Fish S2-Pro base
 (``--base-dir`` / ``FISH_S2PRO_DIR``, or Hugging Face ``fishaudio/s2-pro``). The generation loop re-implements
 ``EmotionTTS.synthesize_stream`` so we can:
   * use a chunk *ramp* (e.g. 5, 10, 20, 20... codec frames) for a fast first chunk,
@@ -56,7 +56,7 @@ log = logging.getLogger("alicization_tts_worker")
 SR = 44100
 SAMPLES_PER_FRAME = 2048
 DEFAULT_RAMP = (5, 10, 20)
-DEFAULT_ALICE_TTS_REPO = "kkcc-x/Alice-TTS"
+DEFAULT_ALICE_TTS_REPO = "kkcc-x/Alice-Live:tts-ja"
 DEFAULT_ALICIZATION_TTS_REPO = DEFAULT_ALICE_TTS_REPO  # backward-compatible alias
 DEFAULT_FISH_S2PRO_REPO = "fishaudio/s2-pro"
 # free-form tag of the base-only voice: lowercase English words (``[excited]``, ``[laughing tone]``)
@@ -81,6 +81,11 @@ def default_fish_speech_dir() -> Path:
     return Path(__file__).resolve().parents[3] / "third_party" / "fish_speech"
 
 
+def _is_hf_offline() -> bool:
+    raw = os.environ.get("HF_HUB_OFFLINE") or os.environ.get("TRANSFORMERS_OFFLINE") or ""
+    return raw.strip().lower() in ("1", "on", "yes", "true")
+
+
 def _looks_like_hf_repo_id(value: str) -> bool:
     s = value.strip()
     if not s or s.startswith(("/", ".", "~")) or "\\" in s:
@@ -89,10 +94,31 @@ def _looks_like_hf_repo_id(value: str) -> bool:
     return len(parts) == 2 and all(bool(part) for part in parts)
 
 
-def _pick_local_model_dir(path: Path) -> Path | None:
-    # Prefer model/config.json (standard kkcc-x/Alice-TTS HF snapshot layout) over a flat config.json.
-    if (path / "model" / "config.json").is_file():
-        return path / "model"
+def _parse_hf_spec(value: str) -> tuple[str, str | None] | None:
+    """Parse ``org/repo`` or ``org/repo:subfolder`` into ``(repo_id, subfolder)``."""
+    s = value.strip()
+    if not s or s.startswith(("/", ".", "~")) or "\\" in s:
+        return None
+    if ":" in s:
+        repo, sub = s.split(":", 1)
+        sub = sub.strip().strip("/")
+        if _looks_like_hf_repo_id(repo) and sub:
+            return repo.strip(), sub
+        return None
+    if _looks_like_hf_repo_id(s):
+        return s, None
+    return None
+
+
+def _pick_local_model_dir(path: Path, preferred_sub: str | None = None) -> Path | None:
+    if preferred_sub:
+        cand = path / preferred_sub
+        if (cand / "config.json").is_file():
+            return cand
+    # Support unified kkcc-x/Alice-Live root (tts-ja/config.json), legacy model/config.json, and flat config.json.
+    for sub in ("tts-ja", "model"):
+        if (path / sub / "config.json").is_file():
+            return path / sub
     if (path / "config.json").is_file():
         return path
     return None
@@ -132,12 +158,31 @@ def resolve_code_dir(code_dir: str | os.PathLike[str] | None = None) -> str:
 )
 
 
+def _download_hf_tts(repo_spec: str, *, revision: str | None = None, default_sub: str | None = None) -> Path:
+    from huggingface_hub import snapshot_download
+
+    parsed = _parse_hf_spec(repo_spec)
+    if parsed is None:
+        raise FileNotFoundError(f"Invalid Hugging Face TTS repo spec: {repo_spec}")
+    repo_id, sub = parsed
+    target_sub = sub or default_sub
+    if target_sub:
+        patterns = [f"{target_sub}/*", "model/*", "LICENSE*", "NOTICE"]
+    else:
+        patterns = ["tts-ja/*", "model/*", "*.json", "*.safetensors", "LICENSE*", "NOTICE"]
+    snap = Path(snapshot_download(repo_id, revision=revision, allow_patterns=patterns, local_files_only=_is_hf_offline()))
+    picked = _pick_local_model_dir(snap, preferred_sub=target_sub)
+    if picked is None:
+        raise FileNotFoundError(f"Alice-TTS config.json not found in downloaded snapshot {snap} (spec={repo_spec})")
+    return picked
+
+
 def resolve_model_dir(model_dir: str | os.PathLike[str] | None = None) -> str:
     """Resolve the Alice-TTS model directory (containing ``config.json`` and LoRA/adapter weights).
 
-    Accepts a local directory (either a repo root containing ``model/config.json`` or a model directory
-    containing ``config.json`` directly), a Hugging Face repo ID (e.g. ``kkcc-x/Alice-TTS``), or ``None``
-    (checks ``ALICE_TTS_MODEL_DIR`` / ``ALICIZATION_TTS_MODEL_DIR`` and otherwise fetches ``kkcc-x/Alice-TTS``
+    Accepts a local directory (flat, ``tts-ja/config.json``, or ``model/config.json``), a Hugging Face repo
+    spec (e.g. ``kkcc-x/Alice-Live:tts-ja`` or ``kkcc-x/Alice-Live``), or ``None`` (checks
+    ``ALICE_TTS_MODEL_DIR`` / ``ALICIZATION_TTS_MODEL_DIR`` and otherwise fetches ``DEFAULT_ALICE_TTS_REPO``
     via ``huggingface_hub.snapshot_download``).
     """
     explicit = model_dir is not None and str(model_dir).strip() != ""
@@ -149,31 +194,19 @@ def resolve_model_dir(model_dir: str | os.PathLike[str] | None = None) -> str:
             return str(picked)
         if p.exists():
             raise FileNotFoundError(f"Alice-TTS config.json not found under {p}")
-        if _looks_like_hf_repo_id(raw):
-            from huggingface_hub import snapshot_download
-
+        if _parse_hf_spec(raw) is not None:
             rev = _env_first("ALICE_TTS_REVISION", "ALICIZATION_TTS_REVISION") or None
             log.info("fetching Alice-TTS weights from Hugging Face: %s", raw)
-            snap = Path(snapshot_download(raw, revision=rev, allow_patterns=["model/*", "LICENSE.md", "NOTICE"]))
-            picked = _pick_local_model_dir(snap)
-            if picked is None:
-                raise FileNotFoundError(f"Alice-TTS config.json not found in downloaded snapshot {snap}")
-            return str(picked)
+            return str(_download_hf_tts(raw, revision=rev, default_sub="tts-ja"))
         if explicit:
             raise FileNotFoundError(f"Alice-TTS model directory not found at {p}")
         log.warning("ALICE_TTS_MODEL_DIR=%s not found; falling back to Hugging Face %s", p, DEFAULT_ALICE_TTS_REPO)
 
-    from huggingface_hub import snapshot_download
-
-    repo_id = _env_first("ALICE_TTS_REPO", "ALICIZATION_TTS_REPO") or DEFAULT_ALICE_TTS_REPO
+    repo_spec = _env_first("ALICE_TTS_REPO", "ALICIZATION_TTS_REPO") or DEFAULT_ALICE_TTS_REPO
     rev = _env_first("ALICE_TTS_REVISION", "ALICIZATION_TTS_REVISION") or None
     log.info("fetching Alice-TTS weights from Hugging Face: %s (set ALICE_TTS_MODEL_DIR or --model-dir for a local copy)",
-             repo_id)
-    snap = Path(snapshot_download(repo_id, revision=rev, allow_patterns=["model/*", "LICENSE.md", "NOTICE"]))
-    picked = _pick_local_model_dir(snap)
-    if picked is None:
-        raise FileNotFoundError(f"Alice-TTS config.json not found in downloaded snapshot {snap}")
-    return str(picked)
+             repo_spec)
+    return str(_download_hf_tts(repo_spec, revision=rev, default_sub="tts-ja"))
 
 
 def resolve_base_dir(base_dir: str | os.PathLike[str] | None = None,
@@ -239,20 +272,14 @@ def _extra_loras_disabled() -> bool:
 
 def _resolve_optional_model_spec(raw: str, lang: str, *, explicit: bool) -> str | None:
     p = Path(raw)
-    picked = _pick_local_model_dir(p)
+    picked = _pick_local_model_dir(p, preferred_sub=f"tts-{lang}")
     if picked is not None:
         return str(picked)
     if p.exists():
         raise FileNotFoundError(f"Alice-TTS ({lang}) config.json not found under {p}")
-    if _looks_like_hf_repo_id(raw):
-        from huggingface_hub import snapshot_download
-
+    if _parse_hf_spec(raw) is not None:
         log.info("fetching Alice-TTS (%s) weights from Hugging Face: %s", lang, raw)
-        snap = Path(snapshot_download(raw, allow_patterns=["model/*", "*.json", "*.safetensors", "LICENSE*", "NOTICE"]))
-        picked = _pick_local_model_dir(snap)
-        if picked is None:
-            raise FileNotFoundError(f"Alice-TTS ({lang}) config.json not found in downloaded snapshot {snap}")
-        return str(picked)
+        return str(_download_hf_tts(raw, default_sub=f"tts-{lang}"))
     if explicit:
         raise FileNotFoundError(f"Alice-TTS ({lang}) model directory not found at {p}")
     log.warning("Alice-TTS (%s) model directory not found at %s; skipping", lang, p)
@@ -306,7 +333,7 @@ def resolve_extra_model_dirs(
                 out[lang] = resolved
             continue
         for par in parents:
-            for cand_name in (f"model_{lang}", f"alice-tts-{lang}"):
+            for cand_name in (f"tts-{lang}", f"model_{lang}", f"alice-tts-{lang}"):
                 picked = _pick_local_model_dir(par / cand_name)
                 if picked is not None and (primary_p is None or picked.resolve() != primary_p):
                     out[lang] = str(picked)
@@ -1287,13 +1314,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--code-dir", default=None,
                    help="emotts source root (default: ALICE_TTS_CODE_DIR or built-in src/)")
     p.add_argument("--model-dir", default=None,
-                   help="Alice-TTS model directory or Hugging Face repo id "
-                        "(default: ALICE_TTS_MODEL_DIR or Hugging Face kkcc-x/Alice-TTS)")
+                   help="Alice-TTS model directory or Hugging Face repo spec "
+                        "(default: ALICE_TTS_MODEL_DIR or Hugging Face kkcc-x/Alice-Live:tts-ja)")
     p.add_argument("--model-dir-zh", default=None,
-                   help="Optional Chinese Alice-TTS LoRA directory or HF repo id (e.g. kkcc-x/Alice-TTS-ZH; "
+                   help="Optional Chinese Alice-TTS LoRA directory or HF repo spec (e.g. kkcc-x/Alice-Live:tts-zh; "
                         "default: ALICE_TTS_ZH_MODEL_DIR or auto-discovered sibling)")
     p.add_argument("--model-dir-en", default=None,
-                   help="Optional English Alice-TTS LoRA directory or HF repo id (e.g. kkcc-x/Alice-TTS-EN; "
+                   help="Optional English Alice-TTS LoRA directory or HF repo spec (e.g. kkcc-x/Alice-Live:tts-en; "
                         "default: ALICE_TTS_EN_MODEL_DIR or auto-discovered sibling)")
     p.add_argument("--extra-model-dir", action="append", default=None, metavar="LANG=PATH",
                    help="Additional language LoRA directory sharing the Fish S2-Pro base (repeatable)")

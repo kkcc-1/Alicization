@@ -123,7 +123,7 @@ def alice_emotion_name(e: str | None) -> str | None:
 
 
 # ---------------------------------------------------------------------------------------------------
-# v2: learned multilingual style tagger (alicization.style_tagger, kkcc-x/Alice-Style-Tagger).
+# v2: learned multilingual style tagger (alicization.style_tagger, kkcc-x/Alice-Live:style-tagger).
 # Text in, Alice-TTS controls out; the understanding model is still not involved.
 # ---------------------------------------------------------------------------------------------------
 
@@ -201,13 +201,13 @@ class ModelStyleDirector(StyleDirector):
 
 def build_director(spec: dict | None, default_emotion: str | None = None) -> StyleDirector:
     """``style_director`` config section -> director. ``{type: rules}`` or
-    ``{type: model, run_dir: 'kkcc-x/Alice-Style-Tagger', device: cpu, threads: 4, min_prob: 0.45, use_intensity: false}``."""
+    ``{type: model, run_dir: 'kkcc-x/Alice-Live:style-tagger', device: cpu, threads: 4, min_prob: 0.45, use_intensity: false}``."""
     spec = spec or {}
     kind = (spec.get("type") or "rules").strip().lower()
     if kind == "rules":
         return RuleStyleDirector(default_emotion, sticky=bool(spec.get("sticky", True)))
     if kind == "model":
-        run_dir = (spec.get("run_dir") or "").strip() or "kkcc-x/Alice-Style-Tagger"
+        run_dir = (spec.get("run_dir") or "").strip() or "kkcc-x/Alice-Live:style-tagger"
         return ModelStyleDirector(run_dir=run_dir, device=spec.get("device", "cpu"), threads=int(spec.get("threads", 4)),
                                   min_prob=float(spec.get("min_prob", 0.45)), event_threshold=float(spec.get("event_threshold", 0.5)),
                                   use_intensity=bool(spec.get("use_intensity", False)))

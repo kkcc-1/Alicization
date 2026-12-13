@@ -60,11 +60,11 @@ tts:
     en:
       voice_dir: "${TTS_EN_VOICE_DIR:-voices/test_voice/en}"
 
-# Multilingual learned style director (kkcc-x/Alice-Style-Tagger, CPU ~29 ms, hidden by style_prefetch).
+# Multilingual learned style director (kkcc-x/Alice-Live:style-tagger, CPU ~29 ms, hidden by style_prefetch).
 # Override ALICE_STYLE_TAGGER_DIR with a local directory, or set STYLE_DIRECTOR_TYPE=rules for rule-based fallback.
 style_director:
   type: ${STYLE_DIRECTOR_TYPE:-model}
-  run_dir: "${ALICE_STYLE_TAGGER_DIR:-kkcc-x/Alice-Style-Tagger}"
+  run_dir: "${ALICE_STYLE_TAGGER_DIR:-kkcc-x/Alice-Live:style-tagger}"
   device: ${STYLE_DIRECTOR_DEVICE:-cpu}
   threads: 4
   min_prob: 0.45

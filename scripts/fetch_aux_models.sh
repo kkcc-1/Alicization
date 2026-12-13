@@ -2,7 +2,7 @@
 # Fetch auxiliary models for Project Alicization (first-party style tagger + public third-party models).
 #
 # Subcommands (combine any, or omit / pass `all` to fetch style-tagger + campplus + sherpa-en):
-#   style-tagger  kkcc-x/Alice-Style-Tagger (first-party Apache-2.0 multilingual emotion & paralinguistic tagger)
+#   style-tagger  kkcc-x/Alice-Live:style-tagger (first-party Apache-2.0 multilingual emotion & paralinguistic tagger)
 #   campplus      FunAudioLLM/CosyVoice-300M campplus.onnx (Apache-2.0, SHA-256 verified before install)
 #   sherpa-en     k2-fsa/sherpa-onnx streaming Zipformer-EN FP32 (Apache-2.0, 4-file verified)
 #   voxturn       AustinXiao/voxturn (CC BY-NC 4.0) + Qwen/Qwen3-ASR-0.6B-hf pinned backbone
@@ -124,21 +124,27 @@ PY
 }
 
 fetch_style_tagger() {
-  local repo="${ALICE_STYLE_TAGGER_DIR:-kkcc-x/Alice-Style-Tagger}"
+  local spec="${ALICE_STYLE_TAGGER_DIR:-kkcc-x/Alice-Live:style-tagger}"
   if [[ "$DRY_RUN" -eq 1 ]]; then
-    echo "[dry-run] style-tagger -> $repo (Apache-2.0, Hugging Face cache)"
+    echo "[dry-run] style-tagger -> $spec (Apache-2.0, Hugging Face cache)"
     return 0
   fi
-  if [[ -d "$repo" ]]; then
-    echo "[style-tagger] verified existing local directory $repo"
+  if [[ -d "$spec" ]]; then
+    echo "[style-tagger] verified existing local directory $spec"
     return 0
   fi
-  echo "[style-tagger] Prefetching $repo (Apache-2.0)..."
-  "$PY" - "$repo" <<'PY'
+  echo "[style-tagger] Prefetching $spec (Apache-2.0)..."
+  "$PY" - "$spec" <<'PY'
 import sys
 from huggingface_hub import snapshot_download
-p = snapshot_download(sys.argv[1])
-print(f"  ready: {sys.argv[1]} -> {p}")
+spec = sys.argv[1]
+if ":" in spec:
+    repo, sub = spec.split(":", 1)
+    sub = sub.strip("/")
+    p = snapshot_download(repo, allow_patterns=[f"{sub}/*", "LICENSE*", "NOTICE"])
+else:
+    p = snapshot_download(spec, allow_patterns=["style-tagger/*", "*.json", "*.safetensors", "LICENSE*", "NOTICE"])
+print(f"  ready: {spec} -> {p}")
 PY
 }
 

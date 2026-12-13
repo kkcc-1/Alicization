@@ -3,17 +3,17 @@
 > **License Scope — First-Party Code (Apache-2.0), First-Party Derivative Adapters (Alice-TTS), and Third-Party Components**
 >
 > - **Project Alicization original source code** (`src/alicization/`, `src/emotts/`, `scripts/`, `configs/`, and original `web/` UI) is developed by `kkcc-1` and licensed under the **Apache License, Version 2.0** ([`LICENSE`](LICENSE), `SPDX: Apache-2.0`, [`NOTICE`](NOTICE)) — **permissive and commercially usable**.
-> - **First-party Alice-TTS adapters** (`kkcc-x/Alice-TTS`, `kkcc-x/Alice-TTS-ZH`, `kkcc-x/Alice-TTS-EN`) are trained by Project Alicization (`kkcc-1`) on top of upstream `fishaudio/s2-pro`; as derivative works of Fish Audio S2-Pro, they inherit the **Fish Audio Research License** (non-commercial / research use only; **Built with Fish Audio**).
-> - **First-party Alice-Style-Tagger** (`kkcc-x/Alice-Style-Tagger`) is trained by Project Alicization (`kkcc-1`) on top of MIT-licensed `FacebookAI/xlm-roberta-base` and released under the **Apache License, Version 2.0** — **permissive and commercially usable** (retaining the upstream MIT notice).
+> - **First-party Alice-TTS adapters** (`kkcc-x/Alice-Live`: `tts-ja/`, `tts-zh/`, `tts-en/`) are trained by Project Alicization (`kkcc-1`) on top of upstream `fishaudio/s2-pro`; as derivative works of Fish Audio S2-Pro, they inherit the **Fish Audio Research License** (non-commercial / research use only; **Built with Fish Audio**).
+> - **First-party Alice-Style-Tagger** (`kkcc-x/Alice-Live`: `style-tagger/`) is trained by Project Alicization (`kkcc-1`) on top of MIT-licensed `FacebookAI/xlm-roberta-base` and released under the **Apache License, Version 2.0** — **permissive and commercially usable** (retaining the upstream MIT notice).
 > - **Third-party code, vendored modules, upstream pretrained weights, voice assets, and 2.5D character assets** strictly follow their respective original upstream licenses listed below. For commercial deployments, replace or separately license any component marked non-commercial (Fish Audio S2-Pro / Alice-TTS, Kujira `p01` + derived brand icons, optional VoxTurn, or `voices/test_voice/`).
 
 ---
 
 ## First-Party Models (Project Alicization / `kkcc-1`)
 
-- **Alice-Style-Tagger (`kkcc-x/Alice-Style-Tagger`)**:
+- **Alice-Style-Tagger (`kkcc-x/Alice-Live`: `style-tagger/`)**:
   First-party multilingual emotion and paralinguistic style tagger trained by Project Alicization (`kkcc-1`) on top of MIT-licensed [`FacebookAI/xlm-roberta-base`](https://huggingface.co/FacebookAI/xlm-roberta-base) (Copyright © Facebook, Inc. / Meta Platforms, Inc.). Released under the **Apache License, Version 2.0** ([`LICENSE`](LICENSE), [`NOTICE`](NOTICE)) — **permissive and commercially usable**.
-- **Alice-TTS Adapters (`kkcc-x/Alice-TTS`, `kkcc-x/Alice-TTS-ZH`, `kkcc-x/Alice-TTS-EN`)**:
+- **Alice-TTS Adapters (`kkcc-x/Alice-Live`: `tts-ja/`, `tts-zh/`, `tts-en/`)**:
   First-party expressive TTS adapters trained by Project Alicization (`kkcc-1`) on top of Fish Audio S2-Pro. Inherit the **Fish Audio Research License** ([`third_party/fish_speech/LICENSE.md`](third_party/fish_speech/LICENSE.md)), Copyright © 39 AI, INC. for upstream Fish Audio Materials. **Research and non-commercial / personal study use only.** Commercial use requires swapping the TTS backend or obtaining a separate commercial license from Fish Audio (`https://fish.audio`, `business@fish.audio`). **Built with Fish Audio.**
 
 ---

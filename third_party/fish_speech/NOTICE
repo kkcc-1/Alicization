@@ -16,7 +16,7 @@ Fish Audio Materials used by this repository
     commit befe4001745417f8c42131739d862b8a6fdbd15a (Fish Audio Research License).
 
 How the Fish Audio Materials were changed
-  - Alice-TTS adapters (kkcc-x/Alice-TTS, kkcc-x/Alice-TTS-ZH, kkcc-x/Alice-TTS-EN):
+  - Alice-TTS adapters (kkcc-x/Alice-Live: tts-ja/, tts-zh/, tts-en/):
     low-rank adaptation (LoRA) and Stage-2 RL rsLoRA adapter weights fine-tuned from Fish S2-Pro
     for Japanese, Chinese, and English speech controlled by emotion, transition, paralinguistic-event,
     and whisper tags. The base S2-Pro weights are unchanged on disk.

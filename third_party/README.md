@@ -2,7 +2,7 @@
 
 ## Fish Audio Inference Subset (`third_party/fish_speech/`)
 
-Minimal streaming inference subset of Fish Audio's `fish-speech` repository, bundled so Alice-TTS (`src/emotts/` + `src/alicization/tts/`) runs self-contained with only this repository and Hugging Face model weights (`kkcc-x/Alice-TTS*` and `fishaudio/s2-pro`).
+Minimal streaming inference subset of Fish Audio's `fish-speech` repository, bundled so Alice-TTS (`src/emotts/` + `src/alicization/tts/`) runs self-contained with only this repository and Hugging Face model weights (`kkcc-x/Alice-Live` and `fishaudio/s2-pro`).
 
 | | |
 |---|---|

@@ -6,7 +6,7 @@
 #   - Speech accuracy & recovery: EarFix entity repair + Repair spoken-correction hooks
 #   - Memory & tools: Memory v4.1 (4-thread E5 embedder), Proactive Companion, Office & Reason tools,
 #     auto-search-on-unknown, and local Qwen3.8 fallback translation
-#   - Expressive speech: unified trilingual Alice-TTS (JA / ZH / EN) + Alice-Style-Tagger (kkcc-x/Alice-Style-Tagger)
+#   - Expressive speech: unified trilingual Alice-TTS (JA / ZH / EN) + Alice-Style-Tagger (kkcc-x/Alice-Live)
 #
 # Usage:
 #   (umask 077 && cp -n .env.example .env)
@@ -26,10 +26,10 @@ tts:
   custom_upload: true   # enabled by default for local self-hosted companion runs (set ALICIZATION_DISABLE_VOICE_UPLOAD=1 or custom_upload: false for public/shared demos)
   custom_dir: ${DESK_DEPLOY:-./deploy}/data/voices
 
-# Multilingual emotion & paralinguistic style tagger (kkcc-x/Alice-Style-Tagger, Apache-2.0, CPU ~29 ms).
+# Multilingual emotion & paralinguistic style tagger (kkcc-x/Alice-Live:style-tagger, Apache-2.0, CPU ~29 ms).
 style_director:
   type: ${STYLE_DIRECTOR_TYPE:-model}
-  run_dir: "${ALICE_STYLE_TAGGER_DIR:-kkcc-x/Alice-Style-Tagger}"
+  run_dir: "${ALICE_STYLE_TAGGER_DIR:-kkcc-x/Alice-Live:style-tagger}"
   device: ${STYLE_DIRECTOR_DEVICE:-cpu}
   threads: 4
   min_prob: 0.45

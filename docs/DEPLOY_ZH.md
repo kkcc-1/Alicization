@@ -28,7 +28,7 @@ python3 scripts/deploy_preflight.py --json # 供 AI Agent 解析的结构化 JSO
 
 | 环境变量 | 必填 | 用途 |
 |---|---|---|
-| `HF_TOKEN`（或 `hf auth login`） | **必填** | 拉取自研模型 [`kkcc-x/Alice-TTS`](https://huggingface.co/kkcc-x/Alice-TTS)（及中文 [`Alice-TTS-ZH`](https://huggingface.co/kkcc-x/Alice-TTS-ZH)、英文 [`Alice-TTS-EN`](https://huggingface.co/kkcc-x/Alice-TTS-EN)）与多语情绪打标器 [`kkcc-x/Alice-Style-Tagger`](https://huggingface.co/kkcc-x/Alice-Style-Tagger)，以及自动下载公开模型 `Qwen/Qwen3.8-27B*`、`fishaudio/s2-pro`、`Qwen/Qwen3-ASR-1.7B`、`pipecat-ai/smart-turn-v3`、`istupakov/silero-vad-onnx`、`intfloat/multilingual-e5-small` |
+| `HF_TOKEN`（或 `hf auth login`） | **推荐** *（若 `fishaudio/s2-pro` 需门控则必填）* | 拉取统一公开仓 [`kkcc-x/Alice-Live`](https://huggingface.co/kkcc-x/Alice-Live)（免申请直接下载，内含 `tts-ja/`、`tts-zh/`、`tts-en/` 与 `style-tagger/`），以及上游公开模型 `Qwen/Qwen3.8-27B*`、`fishaudio/s2-pro`、`Qwen/Qwen3-ASR-1.7B`、`pipecat-ai/smart-turn-v3`、`istupakov/silero-vad-onnx`、`intfloat/multilingual-e5-small` |
 | `DEEPSEEK_API_KEY` | 可选 *（`PROFILE=hybrid` 必填）* | 可选 `flash` API 大脑（适配 24–32 GB 显存）及可选云端联网搜索 |
 | `ALICIZATION_ACCESS_PASSWORD` | 按需 | 网页登录密码，远程访问或启用后台 Agent 时必须设置 |
 
@@ -72,7 +72,7 @@ DEPLOY_DEFAULT_BRAIN=qwen38
 
 ## 3. 启动满血 V28 主动陪伴版（默认本地 Qwen3.8-27B）
 
-在同一终端完成检查和启动，清除环境和 `.env` 中的 `ALICIZATION_BENCH=1`。默认即启动满血体验优先配置 `configs/pipeline/deploy_v28_proactive_companion.yaml`（含本地 Qwen3.8-27B、三语 Alice-TTS、[`Alice-Style-Tagger`](https://huggingface.co/kkcc-x/Alice-Style-Tagger) 情绪打标器、VoxTurn、EarFix、CAM++ 声纹旁人过滤、Overlap2、Repair、记忆 V4.1 与主动陪伴；若 `.env` 填了 `DEEPSEEK_API_KEY` 会同时启用联网搜索和可选 Flash 切换）：
+在同一终端完成检查和启动，清除环境和 `.env` 中的 `ALICIZATION_BENCH=1`。默认即启动满血体验优先配置 `configs/pipeline/deploy_v28_proactive_companion.yaml`（含本地 Qwen3.8-27B、三语 Alice-TTS、[`Alice-Style-Tagger`](https://huggingface.co/kkcc-x/Alice-Live/tree/main/style-tagger) 情绪打标器、VoxTurn、EarFix、CAM++ 声纹旁人过滤、Overlap2、Repair、记忆 V4.1 与主动陪伴；若 `.env` 填了 `DEEPSEEK_API_KEY` 会同时启用联网搜索和可选 Flash 切换）：
 
 ```bash
 export VLLM_HOST_IP=127.0.0.1 GLOO_SOCKET_IFNAME=lo NCCL_SOCKET_IFNAME=lo
@@ -159,7 +159,7 @@ bash scripts/deploy_standalone.sh status
 
 `deploy_rtx5090.sh` 默认使用单进程三语 BF16 TTS 和在线 FP8 ASR。独立脚本可设置 `MULTILINGUAL=1 TTS_UNIFIED=1 ASR_QUANT=fp8_per_channel` 启用同类配置。无需另下量化版 ASR 或 TTS 权重。
 
-- 日语默认加载 `kkcc-x/Alice-TTS`。按需在 `.env` 设置 `ALICE_TTS_ZH_MODEL_DIR=kkcc-x/Alice-TTS-ZH` 和 `ALICE_TTS_EN_MODEL_DIR=kkcc-x/Alice-TTS-EN`。离线时可指定本地目录，日语和基座对应 `ALICE_TTS_MODEL_DIR` 和 `FISH_S2PRO_DIR`。
+- 日语默认加载 `kkcc-x/Alice-Live:tts-ja`。按需在 `.env` 设置 `ALICE_TTS_ZH_MODEL_DIR=kkcc-x/Alice-Live:tts-zh` 和 `ALICE_TTS_EN_MODEL_DIR=kkcc-x/Alice-Live:tts-en`（满血脚本默认已开启三语）。离线时可指定本地目录，日语和基座对应 `ALICE_TTS_MODEL_DIR` 和 `FISH_S2PRO_DIR`。
 - 统一进程会预热配置中的参考音，再卸载编码器。`TTS_PREFIX_SLOTS` 可用额外显存加快语言切换，顺序启动脚本默认为 `4`，独立脚本默认为 `0`。
 
 ## 6. 本地千问与双卡部署
@@ -226,7 +226,7 @@ PYTHONPATH="$PWD/src" .venv/bin/python -m alicization.brain.openai_worker \
 
 双 80 GB 环境可参考 [desk.yaml](../configs/pipeline/desk.yaml) 和[模块配置指南](../AGENT_GUIDE.md#1-quick-module-map-where-everything-lives)。完整服务峰值约 118.2 GiB，需分别启动各工作进程。沿用第 6.3 节的分卡接法时，可将 vLLM 的模型换成 `Qwen/Qwen3.8-27B`，保留端口 `18882` 和服务名 `qwen3.8-27b`。
 
-- 多语情绪打标器 [`kkcc-x/Alice-Style-Tagger`](https://huggingface.co/kkcc-x/Alice-Style-Tagger)（Apache-2.0，CPU 运行，不占显存）已默认启用并在首次启动时自动下载；离线部署可提前运行 `bash scripts/fetch_aux_models.sh style-tagger` 或通过 `ALICE_STYLE_TAGGER_DIR` 指定本地目录。
+- 多语情绪打标器 [`kkcc-x/Alice-Live:style-tagger`](https://huggingface.co/kkcc-x/Alice-Live/tree/main/style-tagger)（Apache-2.0，CPU 运行，不占显存，免申请直接下载）已默认启用并在首次启动时自动下载；离线部署可提前运行 `bash scripts/fetch_aux_models.sh style-tagger` 或通过 `ALICE_STYLE_TAGGER_DIR` 指定本地目录。
 - 需要 VoxTurn 时，设置 `START_VOXTURN=1`（`PROFILE=local` 与 `PROFILE=hybrid` 均支持）。可用 `bash scripts/fetch_aux_models.sh voxturn` 预下载，或用 `VOXTURN_MODEL_DIR` 指定本地目录。请先确认 CC BY-NC 4.0 许可适用。
 - 如需其他辅助模型，下载脚本也支持 `style-tagger`、`campplus`、`sherpa-en` 和 `smart-turn`。
 - 电话客服请参阅 [customer-service 分支](https://github.com/kkcc-1/Alicization/tree/customer-service)。

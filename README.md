@@ -54,7 +54,7 @@ We combined our measurements with published results. Protocols vary by system. [
   <img src="docs/assets/readme/alice-tts-emotions.webp" width="650" alt="ALICE expressing joy, sadness, surprise and anger.">
 </p>
 
-Alice-TTS can [switch emotions mid-sentence](docs/Project-Alicization-Technical-Report.pdf#page=9), whisper, laugh or sigh. It streams speech at **44.1 kHz**. In a standalone, single-language test with a warm reference, the [first audio chunk arrived in 84 ms](docs/Project-Alicization-Technical-Report.pdf#page=9). The [Japanese](https://huggingface.co/kkcc-x/Alice-TTS), [Chinese](https://huggingface.co/kkcc-x/Alice-TTS-ZH) and [English](https://huggingface.co/kkcc-x/Alice-TTS-EN) adapters share one Fish S2-Pro base and require model access, driven automatically per clause by the [Alice-Style-Tagger](https://huggingface.co/kkcc-x/Alice-Style-Tagger) emotion & paralinguistic classifier (Apache-2.0, CPU ~29 ms).
+Alice-TTS can [switch emotions mid-sentence](docs/Project-Alicization-Technical-Report.pdf#page=9), whisper, laugh or sigh. It streams speech at **44.1 kHz**. In a standalone, single-language test with a warm reference, the [first audio chunk arrived in 84 ms](docs/Project-Alicization-Technical-Report.pdf#page=9). All first-party speech weights are published openly (no access approval required) in one Hugging Face repository — [**`kkcc-x/Alice-Live`**](https://huggingface.co/kkcc-x/Alice-Live): [Japanese (`tts-ja`)](https://huggingface.co/kkcc-x/Alice-Live/tree/main/tts-ja), [Chinese (`tts-zh`)](https://huggingface.co/kkcc-x/Alice-Live/tree/main/tts-zh) and [English (`tts-en`)](https://huggingface.co/kkcc-x/Alice-Live/tree/main/tts-en) adapters sharing one Fish S2-Pro base, driven automatically per clause by [Alice-Style-Tagger (`style-tagger`)](https://huggingface.co/kkcc-x/Alice-Live/tree/main/style-tagger) (Apache-2.0, CPU ~29 ms).
 
 **Japanese listening test · 3.85/5 overall MOS** · [Separate automated evaluation, Table D.1](docs/Project-Alicization-Technical-Report.pdf#page=22)
 
@@ -108,11 +108,11 @@ Give your coding agent the repository URL and this request.
 
 > Deploy https://github.com/kkcc-1/Alicization using [AGENT_GUIDE.md](AGENT_GUIDE.md). Run the preflight check and use the recommended configuration for best quality. If any downgrade is necessary, explain each change and its impact, then wait for my explicit approval. Verify the active models, test a spoken reply and give me the full configuration report.
 
-**Prepare** a Linux host, Python 3.12, a compatible NVIDIA GPU (≥ 48 GB for local Qwen3.8-27B, or ≥ 24 GB with an optional DeepSeek API key), and Hugging Face access to Alice-TTS. Configure secrets locally.
+**Prepare** a Linux host, Python 3.12, a compatible NVIDIA GPU (≥ 48 GB for local Qwen3.8-27B, or ≥ 24 GB with an optional DeepSeek API key), and Hugging Face downloads for [`kkcc-x/Alice-Live`](https://huggingface.co/kkcc-x/Alice-Live) (public, non-gated) and `fishaudio/s2-pro`. Configure secrets locally.
 
 **Performance note** — Your GPU can noticeably affect how quickly ALICE responds. Using a smaller or quantized model to fit available VRAM may also reduce reasoning quality. The local ALICE-Live voice benchmarks above used an [unquantized configuration](docs/Project-Alicization-Technical-Report.pdf#page=4).
 
-The **recommended V28 configuration** runs Qwen3.8-27B and Qwen3-ASR-1.7B locally in BF16 with full-precision trilingual Alice-TTS, [Alice-Style-Tagger](https://huggingface.co/kkcc-x/Alice-Style-Tagger), VoxTurn, EarFix, CAM++ speaker filtering, overlap detection, reply repair and Memory v4.1. This setup requires at least **96 GB of VRAM**.
+The **recommended V28 configuration** runs Qwen3.8-27B and Qwen3-ASR-1.7B locally in BF16 with full-precision trilingual Alice-TTS + Alice-Style-Tagger ([`kkcc-x/Alice-Live`](https://huggingface.co/kkcc-x/Alice-Live)), VoxTurn, EarFix, CAM++ speaker filtering, overlap detection, reply repair and Memory v4.1. This setup requires at least **96 GB of VRAM**.
 
 On GPUs with less VRAM, the launcher selects a quantized 27B model (FP8 on 80 GB or AWQ-INT4 on 48 GB). For 24–32 GB, use `PROFILE=hybrid` with the DeepSeek Flash API. A local 4B model also fits on 32 GB but can struggle with multi-step requests. Smaller ASR models can miss names and numbers.
 

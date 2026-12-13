@@ -54,7 +54,7 @@
   <img src="docs/assets/readme/alice-tts-emotions.webp" width="650" alt="ALICE 的开心、悲伤、惊讶和生气四种表情。">
 </p>
 
-Alice-TTS 能[在一句话中切换情绪](docs/Project-Alicization-Technical-Report.pdf#page=9)，也能耳语、笑出声或叹气。它以 **44.1 kHz** 流式合成语音。在单语独立测试中，预热参考音频后，[首个音频块耗时 84 毫秒](docs/Project-Alicization-Technical-Report.pdf#page=9)。[日语](https://huggingface.co/kkcc-x/Alice-TTS)、[中文](https://huggingface.co/kkcc-x/Alice-TTS-ZH)和[英语](https://huggingface.co/kkcc-x/Alice-TTS-EN)适配器共用 Fish S2-Pro 底座，需申请权重访问权限；每句回复的情绪与笑声/叹气等副语言标记由多语情绪打标器 [Alice-Style-Tagger](https://huggingface.co/kkcc-x/Alice-Style-Tagger)（Apache-2.0，CPU 约 29 ms）自动驱动。
+Alice-TTS 能[在一句话中切换情绪](docs/Project-Alicization-Technical-Report.pdf#page=9)，也能耳语、笑出声或叹气。它以 **44.1 kHz** 流式合成语音。在单语独立测试中，预热参考音频后，[首个音频块耗时 84 毫秒](docs/Project-Alicization-Technical-Report.pdf#page=9)。全部自研语音与情绪模型已统一公开在 Hugging Face 仓库 [**`kkcc-x/Alice-Live`**](https://huggingface.co/kkcc-x/Alice-Live)（免申请直接下载）：包含共用 Fish S2-Pro 底座的[日语（`tts-ja`）](https://huggingface.co/kkcc-x/Alice-Live/tree/main/tts-ja)、[中文（`tts-zh`）](https://huggingface.co/kkcc-x/Alice-Live/tree/main/tts-zh)和[英语（`tts-en`）](https://huggingface.co/kkcc-x/Alice-Live/tree/main/tts-en)适配器，以及每句自动驱动情绪与笑声/叹气标记的多语情绪打标器 [Alice-Style-Tagger（`style-tagger`）](https://huggingface.co/kkcc-x/Alice-Live/tree/main/style-tagger)（Apache-2.0，CPU 约 29 ms）。
 
 **日语听感盲测 · 综合 MOS 3.85/5** · [另见自动评测，表 D.1](docs/Project-Alicization-Technical-Report.pdf#page=22)
 
@@ -108,11 +108,11 @@ ALICE 遵守免打扰时段，你先开口时她会让你先说。128 次隐私�
 
 > 请按 [AGENT_GUIDE.md](AGENT_GUIDE.md) 部署 https://github.com/kkcc-1/Alicization 。先运行预检并默认安装满血版；如果无法安装满血版，必须先明确告知我不是满血版、列出所有降级项与影响并征得我同意后再继续。启动后请核验实际模型并测试一次语音回复，最后给我一份完整的配置报告。
 
-**准备环境**需要 Linux、Python 3.12、兼容 NVIDIA 显卡（本地默认 Qwen3.8-27B 需 ≥ 48 GB 显存；24–32 GB 显卡可配可选 DeepSeek API Key 跑混合档），以及 Alice-TTS 的 Hugging Face 访问权限。请在本地配置密钥。
+**准备环境**需要 Linux、Python 3.12、兼容 NVIDIA 显卡（本地默认 Qwen3.8-27B 需 ≥ 48 GB 显存；24–32 GB 显卡可配可选 DeepSeek API Key 跑混合档），以及从 Hugging Face 下载公开模型 [`kkcc-x/Alice-Live`](https://huggingface.co/kkcc-x/Alice-Live)（免申请直接下载）与 `fishaudio/s2-pro`。请在本地配置密钥。
 
 **请注意**，部署所用 GPU 的性能会明显影响语音交互的流畅度，因显存限制改用小模型或量化模型也可能降低推理能力。上文 ALICE-Live 的本地语音评测均采用[未量化配置](docs/Project-Alicization-Technical-Report.pdf#page=4)。
 
-**默认 V28 陪伴版（满血体验优先）**直接启用完整主栈——本地 **Qwen3.8-27B**、Qwen3-ASR-1.7B、三语 Alice-TTS + [Alice-Style-Tagger](https://huggingface.co/kkcc-x/Alice-Style-Tagger) 情绪打标器、VoxTurn、EarFix 专名纠错、CAM++ 声纹旁人过滤、重叠打断与回复修复、以及记忆 V4.1（与评测主配置一致，按显卡显存自动匹配 ≥ 96 GB 原生 BF16 / 80 GB FP8 / 48 GB AWQ-INT4）。24–32 GB 显存显卡可改用 `PROFILE=hybrid`（DeepSeek Flash API）或 32 GB 本地 4B 预设。小 ASR 可能听错人名和数字，4B 处理多步指令的能力也可能下降。
+**默认 V28 陪伴版（满血体验优先）**直接启用完整主栈——本地 **Qwen3.8-27B**、Qwen3-ASR-1.7B、三语 Alice-TTS + 情绪打标器（[`kkcc-x/Alice-Live`](https://huggingface.co/kkcc-x/Alice-Live)）、VoxTurn、EarFix 专名纠错、CAM++ 声纹旁人过滤、重叠打断与回复修复、以及记忆 V4.1（与评测主配置一致，按显卡显存自动匹配 ≥ 96 GB 原生 BF16 / 80 GB FP8 / 48 GB AWQ-INT4）。24–32 GB 显存显卡可改用 `PROFILE=hybrid`（DeepSeek Flash API）或 32 GB 本地 4B 预设。小 ASR 可能听错人名和数字，4B 处理多步指令的能力也可能下降。
 
 [手动安装](docs/DEPLOY_ZH.md) · [核验运行配置](AGENT_GUIDE.md#verify-the-running-stack) · [网页使用指南](docs/DEPLOY_ZH.md#网页使用指南)
 

@@ -46,10 +46,7 @@ SMART_MIB, VOX_MIB = 23552, 26112
 KEY_MODELS = (
     ASR,
     "fishaudio/s2-pro",
-    "kkcc-x/Alice-TTS",
-    "kkcc-x/Alice-TTS-ZH",
-    "kkcc-x/Alice-TTS-EN",
-    "kkcc-x/Alice-Style-Tagger",
+    "kkcc-x/Alice-Live",
     "AustinXiao/voxturn",
     "Qwen/Qwen3-ASR-0.6B-hf",
     "Qwen/Qwen3-4B-Instruct-2507-FP8",
@@ -587,15 +584,15 @@ def build_report(
         if not env.get("FISH_S2PRO_DIR"):
             required.append("fishaudio/s2-pro")
         if not (env.get("ALICE_TTS_MODEL_DIR") or env.get("ALICIZATION_TTS_MODEL_DIR")):
-            required.append("kkcc-x/Alice-TTS")
+            required.append("kkcc-x/Alice-Live")
         if (env.get("STYLE_DIRECTOR_TYPE") or "model").strip().lower() == "model":
-            tagger_ref = (env.get("ALICE_STYLE_TAGGER_DIR") or "kkcc-x/Alice-Style-Tagger").strip()
-            if tagger_ref == "kkcc-x/Alice-Style-Tagger":
-                required.append(tagger_ref)
+            tagger_ref = (env.get("ALICE_STYLE_TAGGER_DIR") or "kkcc-x/Alice-Live:style-tagger").strip()
+            if tagger_ref.startswith("kkcc-x/Alice-Live") and "kkcc-x/Alice-Live" not in required:
+                required.append("kkcc-x/Alice-Live")
         for lang in ("ZH", "EN"):
             adapter = env.get(f"ALICE_TTS_{lang}_MODEL_DIR") or env.get(f"ALICIZATION_TTS_{lang}_MODEL_DIR")
-            if adapter == f"kkcc-x/Alice-TTS-{lang}":
-                required.append(adapter)
+            if adapter and adapter.startswith("kkcc-x/Alice-Live") and "kkcc-x/Alice-Live" not in required:
+                required.append("kkcc-x/Alice-Live")
         if env.get("START_VOXTURN") == "1":
             if not env.get("VOXTURN_MODEL_DIR"):
                 required.append("AustinXiao/voxturn")
@@ -616,12 +613,12 @@ def build_report(
             "title_zh": "缺少 Hugging Face 访问令牌（HF_TOKEN 或 hf auth login）",
             "title_en": "Missing Hugging Face credentials (HF_TOKEN or `hf auth login`)",
             "detail_zh": (
-                "首次启动需从 Hugging Face 拉取 Alice-TTS 与 fishaudio/s2-pro / Qwen3-ASR-1.7B 等权重。"
-                "请在 .env 填入 HF_TOKEN（或执行 `hf auth login`），并确保已在 Hugging Face 页面同意 fishaudio/s2-pro 的许可协议。"
+                "首次启动需从 Hugging Face 拉取公开模型 kkcc-x/Alice-Live 与 fishaudio/s2-pro / Qwen3-ASR-1.7B 等权重。"
+                "请在 .env 填入 HF_TOKEN（或执行 `hf auth login`）以避免匿名限速，并确保已在 Hugging Face 页面同意 fishaudio/s2-pro 的许可协议。"
 ),
             "detail_en": (
-                "First startup downloads Alice-TTS, fishaudio/s2-pro, and Qwen3-ASR-1.7B from Hugging Face. "
-                "Set HF_TOKEN in .env (or run `hf auth login`) and accept any gated license terms on fishaudio/s2-pro."
+                "First startup downloads kkcc-x/Alice-Live, fishaudio/s2-pro, and Qwen3-ASR-1.7B from Hugging Face. "
+                "Set HF_TOKEN in .env (or run `hf auth login`) for reliable downloads and accept any gated license terms on fishaudio/s2-pro."
 ),
         })
 

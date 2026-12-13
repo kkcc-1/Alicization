@@ -63,7 +63,7 @@ check_worker_settings() {
     flash_sha="$(config_sha "$FLASH_CONFIG")"
   fi
   WORKER_SHA="$(printf '%s\0' "$profile" "$ASR_MODEL_ARG" "$ASR_QUANT" "$flash_sha" \
-      "${DEPLOY_DEFAULT_BRAIN:-qwen38}" "${ALICE_TTS_REPO:-kkcc-x/Alice-TTS}" \
+      "${DEPLOY_DEFAULT_BRAIN:-qwen38}" "${ALICE_TTS_REPO:-kkcc-x/Alice-Live:tts-ja}" \
       "${ALICE_TTS_MODEL_DIR:-${ALICIZATION_TTS_MODEL_DIR:-}}" "${FISH_S2PRO_DIR:-}" \
       "${ALICE_TTS_ZH_MODEL_DIR:-${ALICIZATION_TTS_ZH_MODEL_DIR:-}}" \
       "${ALICE_TTS_EN_MODEL_DIR:-${ALICIZATION_TTS_EN_MODEL_DIR:-}}" \

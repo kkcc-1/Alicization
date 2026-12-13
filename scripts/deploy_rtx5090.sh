@@ -145,9 +145,9 @@ LOCAL_LLM_MODEL_ARG="$LOCAL_LLM_MODEL"
 LOCAL_LLM_SERVED_NAME="${LOCAL_LLM_SERVED_NAME:-qwen3.8-27b}"
 export LOCAL_LLM_SERVED_NAME
 
-# Enable trilingual expressive Alice-TTS adapters (JA + ZH + EN) by default unless explicitly set empty.
-export ALICE_TTS_ZH_MODEL_DIR="${ALICE_TTS_ZH_MODEL_DIR-kkcc-x/Alice-TTS-ZH}"
-export ALICE_TTS_EN_MODEL_DIR="${ALICE_TTS_EN_MODEL_DIR-kkcc-x/Alice-TTS-EN}"
+# Enable trilingual expressive Alice-TTS adapters (JA + ZH + EN from kkcc-x/Alice-Live) by default unless explicitly set empty.
+export ALICE_TTS_ZH_MODEL_DIR="${ALICE_TTS_ZH_MODEL_DIR-kkcc-x/Alice-Live:tts-zh}"
+export ALICE_TTS_EN_MODEL_DIR="${ALICE_TTS_EN_MODEL_DIR-kkcc-x/Alice-Live:tts-en}"
 
 TTS_MAX_SEQ_LEN="${TTS_MAX_SEQ_LEN:-2048}"
 TTS_FAST_JA_DTYPE="${TTS_FAST_JA_DTYPE:-bf16}"

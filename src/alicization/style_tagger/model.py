@@ -9,7 +9,7 @@ import torch
 from torch import nn
 from transformers import AutoConfig, AutoModel, AutoTokenizer
 
-DEFAULT_STYLE_TAGGER_REPO = "kkcc-x/Alice-Style-Tagger"
+DEFAULT_STYLE_TAGGER_REPO = "kkcc-x/Alice-Live:style-tagger"
 
 EMOTIONS = ("neutral", "joy", "anger", "sadness", "surprise")
 INTENSITIES = ("none", "low", "medium", "high")
@@ -21,26 +21,57 @@ def _is_hf_offline() -> bool:
     return raw.strip().lower() in ("1", "on", "yes", "true")
 
 
-def _looks_like_local_path(ref: str) -> bool:
-    return (
-        os.path.isabs(ref)
-        or ref.startswith(("./", "../", "~/"))
-        or ref in (".", "..")
-        or os.sep in ref and ref.count("/") != 1
-    )
+def _parse_hf_spec(ref: str) -> tuple[str, str | None] | None:
+    s = ref.strip()
+    if not s or s.startswith(("/", ".", "~")) or "\\" in s:
+        return None
+    if ":" in s:
+        repo, sub = s.split(":", 1)
+        sub = sub.strip().strip("/")
+        parts = repo.strip().split("/")
+        if len(parts) == 2 and all(parts) and sub:
+            return repo.strip(), sub
+        return None
+    parts = s.split("/")
+    if len(parts) == 2 and all(parts):
+        return s, None
+    return None
+
+
+def _pick_tagger_dir(root: str, preferred_sub: str | None = None) -> str | None:
+    if preferred_sub:
+        cand = os.path.join(root, preferred_sub)
+        if os.path.isfile(os.path.join(cand, "tagger_config.json")):
+            return cand
+    if os.path.isfile(os.path.join(root, "style-tagger", "tagger_config.json")):
+        return os.path.join(root, "style-tagger")
+    if os.path.isfile(os.path.join(root, "tagger_config.json")):
+        return root
+    return None
 
 
 def resolve_tagger_dir(run_dir: str | None) -> str:
-    """Resolve a local checkpoint directory or download a Hugging Face repo ID (default: kkcc-x/Alice-Style-Tagger)."""
+    """Resolve a local checkpoint directory or download a Hugging Face repo spec (default: kkcc-x/Alice-Live:style-tagger)."""
     ref = (run_dir or "").strip() or DEFAULT_STYLE_TAGGER_REPO
     expanded = os.path.expanduser(ref)
     if os.path.isdir(expanded):
-        return expanded
-    if _looks_like_local_path(ref):
+        picked = _pick_tagger_dir(expanded)
+        if picked is not None:
+            return picked
+        raise FileNotFoundError(f"tagger_config.json not found under local directory: {ref}")
+    parsed = _parse_hf_spec(ref)
+    if parsed is None:
         raise FileNotFoundError(f"Style tagger directory not found: {ref}")
+    repo_id, sub = parsed
     from huggingface_hub import snapshot_download
 
-    return snapshot_download(repo_id=ref, local_files_only=_is_hf_offline())
+    target_sub = sub or "style-tagger"
+    patterns = [f"{target_sub}/*", "LICENSE*", "NOTICE"] if sub else [f"{target_sub}/*", "*.json", "*.safetensors", "LICENSE*", "NOTICE"]
+    snap = snapshot_download(repo_id=repo_id, allow_patterns=patterns, local_files_only=_is_hf_offline())
+    picked = _pick_tagger_dir(snap, preferred_sub=target_sub)
+    if picked is None:
+        raise FileNotFoundError(f"tagger_config.json not found in snapshot {snap} (ref={ref})")
+    return picked
 
 
 class StyleTaggerModel(nn.Module):

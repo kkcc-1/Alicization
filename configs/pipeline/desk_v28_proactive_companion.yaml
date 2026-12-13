@@ -77,9 +77,9 @@ tts:
   chunk_ramp_min_prebuffer_ms: 180
 
 style_director:
-  # Learned multilingual emotion & paralinguistic style tagger (kkcc-x/Alice-Style-Tagger, CPU default).
+  # Learned multilingual emotion & paralinguistic style tagger (kkcc-x/Alice-Live:style-tagger, CPU default).
   type: ${STYLE_DIRECTOR_TYPE:-model}
-  run_dir: "${ALICE_STYLE_TAGGER_DIR:-kkcc-x/Alice-Style-Tagger}"
+  run_dir: "${ALICE_STYLE_TAGGER_DIR:-kkcc-x/Alice-Live:style-tagger}"
   device: ${STYLE_DIRECTOR_DEVICE:-cpu}
   threads: 4
   min_prob: 0.45

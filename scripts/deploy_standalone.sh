@@ -1,7 +1,7 @@
 #!/bin/bash
 # Portable standalone launcher for Alicization (V26 + Persona & Memory v4.1 + built-in Alice-TTS).
 #
-# Requires only this repository, Hugging Face access (kkcc-x/Alice-TTS), and DEEPSEEK_API_KEY.
+# Requires only this repository, public Hugging Face weights (kkcc-x/Alice-Live & fishaudio/s2-pro), and optional DEEPSEEK_API_KEY.
 #
 #   cp .env.example .env     # fill in DEEPSEEK_API_KEY and HF_TOKEN
 #   bash scripts/deploy_standalone.sh start [--config PATH] [--dry-run]
@@ -251,7 +251,7 @@ case "$cmd" in
         --socket "$S/brains/flash/brain.sock" --asr-socket "$S/asr/asr.sock"
     wait_sock "brain-flash" "$S/brains/flash/brain.sock" "$PIDS/brain-flash.pid" 120
 
-    # 3. Alice-TTS (uses built-in src/emotts + third_party/fish_speech + Hugging Face kkcc-x/Alice-TTS & fishaudio/s2-pro)
+    # 3. Alice-TTS (uses built-in src/emotts + third_party/fish_speech + Hugging Face kkcc-x/Alice-Live & fishaudio/s2-pro)
     if [ "$TTS_UNIFIED" = "1" ] && [ "$MULTILINGUAL" = "1" ]; then
       preflight_sock tts-ja "$S/tts/tts.sock" "$PIDS/tts-ja.pid"
       preflight_sock tts-ja "$S/tts/tts-multilingual.sock" "$PIDS/tts-ja.pid"

@@ -45,7 +45,7 @@ Follow [the default Qwen3.8-27B setup](#default-v28-companion-local-qwen38-27b) 
 
 | Environment Variable | Required | Purpose |
 | --- | :---: | --- |
-| `HF_TOKEN` *(or `hf auth login`)* | **Required** | Pulls first-party [`kkcc-x/Alice-TTS`](https://huggingface.co/kkcc-x/Alice-TTS) (`-ZH` / `-EN`) and [`kkcc-x/Alice-Style-Tagger`](https://huggingface.co/kkcc-x/Alice-Style-Tagger), plus upstream weights (`Qwen/Qwen3.8-27B*`, `fishaudio/s2-pro`, `Qwen/Qwen3-ASR-1.7B`, `pipecat-ai/smart-turn-v3`, `istupakov/silero-vad-onnx`, `intfloat/multilingual-e5-small`). Note: ensure you have accepted any gated terms on `fishaudio/s2-pro` and requested access to `kkcc-x/Alice-TTS*`. |
+| `HF_TOKEN` *(or `hf auth login`)* | **Recommended** *(required if `fishaudio/s2-pro` is gated)* | Pulls first-party [`kkcc-x/Alice-Live`](https://huggingface.co/kkcc-x/Alice-Live) (public, non-gated: `tts-ja/`, `tts-zh/`, `tts-en/`, `style-tagger/`) plus upstream weights (`Qwen/Qwen3.8-27B*`, `fishaudio/s2-pro`, `Qwen/Qwen3-ASR-1.7B`, `pipecat-ai/smart-turn-v3`, `istupakov/silero-vad-onnx`, `intfloat/multilingual-e5-small`). Note: `kkcc-x/Alice-Live` requires no access approval; ensure you have accepted any gated terms on `fishaudio/s2-pro`. |
 | `DEEPSEEK_API_KEY` | Optional *(required for `PROFILE=hybrid`)* | Optional `flash` API brain (for 24–32 GB GPUs) and optional cloud web-search extraction |
 | `ALICIZATION_ACCESS_PASSWORD` | Required for remote access or background agents | Shared password gate for web UI & WebSocket (`/login`). Keep the service bound to `127.0.0.1`. |
 
@@ -92,7 +92,7 @@ Set `GPU` to the selected physical device and keep `HOST=127.0.0.1`. Exported va
 
 ### Default V28 companion (local Qwen3.8-27B)
 
-The default V28 companion profile (`PROFILE=local`, `configs/pipeline/deploy_v28_proactive_companion.yaml`) runs **Qwen3.8-27B** (`qwen38`), **Qwen3-ASR-1.7B** and trilingual **Alice-TTS** (`ja`/`zh`/`en`) locally. It includes [Alice-Style-Tagger](https://huggingface.co/kkcc-x/Alice-Style-Tagger) (~29 ms on CPU), VoxTurn (automatically enabled on ≥ 75 GB GPUs), EarFix, CAM++ speaker filtering, Overlap2, Repair, Memory v4.1 (4-thread E5) and Proactive Companion.
+The default V28 companion profile (`PROFILE=local`, `configs/pipeline/deploy_v28_proactive_companion.yaml`) runs **Qwen3.8-27B** (`qwen38`), **Qwen3-ASR-1.7B** and trilingual **Alice-TTS** (`ja`/`zh`/`en`) locally. It includes [Alice-Style-Tagger](https://huggingface.co/kkcc-x/Alice-Live/tree/main/style-tagger) (~29 ms on CPU), VoxTurn (automatically enabled on ≥ 75 GB GPUs), EarFix, CAM++ speaker filtering, Overlap2, Repair, Memory v4.1 (4-thread E5) and Proactive Companion.
 
 For **best quality**, use a GPU with at least **96 GB of VRAM**. The launcher selects unquantized BF16 for dialogue and speech recognition and full precision for Alice-TTS. On 80 GB it selects FP8 for the 27B model, and on 48 GB it selects AWQ-INT4.
 
@@ -231,18 +231,18 @@ Check that `qwen38` is available in `/api/brains`. To shut down, press Ctrl+C in
 ### C. Standalone Expressive TTS Worker (`Alice-TTS`)
 
 ```bash
-export ALICE_TTS_REPO=kkcc-x/Alice-TTS   # or kkcc-x/Alice-TTS-ZH / kkcc-x/Alice-TTS-EN
+export ALICE_TTS_REPO=kkcc-x/Alice-Live:tts-ja   # or kkcc-x/Alice-Live:tts-zh / kkcc-x/Alice-Live:tts-en
 python -m alicization.tts.alicization_worker \
   --socket ./deploy/s/tts/tts.sock \
   --fast-ar --codec-stream --compile
 ```
 
 **Unified Single-Process Trilingual Multi-LoRA (`--unified`):**
-By default, `--unified` loads the primary Japanese LoRA (`kkcc-x/Alice-TTS`) plus Fish S2-Pro base mode (`base`) on one shared GPU model. To enable switchable FP32 Chinese and English expressive LoRAs in the same unified worker, pass `--model-dir-zh` / `--model-dir-en` or set in `.env`:
+By default, `--unified` loads the primary Japanese LoRA (`kkcc-x/Alice-Live:tts-ja`) plus Fish S2-Pro base mode (`base`) on one shared GPU model. To enable switchable FP32 Chinese and English expressive LoRAs in the same unified worker, pass `--model-dir-zh` / `--model-dir-en` or set in `.env`:
 
 ```dotenv
-ALICE_TTS_ZH_MODEL_DIR=kkcc-x/Alice-TTS-ZH
-ALICE_TTS_EN_MODEL_DIR=kkcc-x/Alice-TTS-EN
+ALICE_TTS_ZH_MODEL_DIR=kkcc-x/Alice-Live:tts-zh
+ALICE_TTS_EN_MODEL_DIR=kkcc-x/Alice-Live:tts-en
 ```
 
 Use `--model-dir` / `--base-dir` (or `ALICE_TTS_MODEL_DIR` / `FISH_S2PRO_DIR`) to load pre-downloaded local checkpoints completely offline (`HF_HUB_OFFLINE=1`).
@@ -251,7 +251,7 @@ Use `--model-dir` / `--base-dir` (or `ALICE_TTS_MODEL_DIR` / `FISH_S2PRO_DIR`) t
 
 - **Auxiliary model downloader (`scripts/fetch_aux_models.sh`)**: Pre-download `Alice-Style-Tagger` (auto-downloaded on startup by default) or optional workers (`START_VOXTURN=1`, `speaker_verify` CAM++, Sherpa-ONNX English word-layer VAD, or explicit Smart Turn v3 ONNX) cleanly with:
   ```bash
-  bash scripts/fetch_aux_models.sh style-tagger # kkcc-x/Alice-Style-Tagger (Apache-2.0)
+  bash scripts/fetch_aux_models.sh style-tagger # kkcc-x/Alice-Live:style-tagger (Apache-2.0)
   bash scripts/fetch_aux_models.sh voxturn      # AustinXiao/voxturn (CC BY-NC 4.0)
   bash scripts/fetch_aux_models.sh campplus     # FunAudioLLM/CosyVoice-300M campplus.onnx (SHA-256 verified)
   bash scripts/fetch_aux_models.sh sherpa-en    # Sherpa-ONNX streaming Zipformer-EN FP32

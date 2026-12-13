@@ -19,8 +19,8 @@ export PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-$WORKSPACE/cache/ms
 
 # Optional local overrides for Alice-TTS code and cached HF snapshots
 export ALICE_TTS_CODE_DIR="${ALICE_TTS_CODE_DIR:-$_ENV_REPO_ROOT/src}"
-export ALICE_TTS_REPO="${ALICE_TTS_REPO:-kkcc-x/Alice-TTS}"
-_alice_tts_snap=$(ls -d "$HF_HOME"/hub/models--kkcc-x--Alice-TTS/snapshots/*/ 2>/dev/null | head -1) || _alice_tts_snap=
+export ALICE_TTS_REPO="${ALICE_TTS_REPO:-kkcc-x/Alice-Live:tts-ja}"
+_alice_tts_snap=$(ls -d "$HF_HOME"/hub/models--kkcc-x--Alice-Live/snapshots/*/tts-ja 2>/dev/null | head -1) || _alice_tts_snap=
 if [ -n "$_alice_tts_snap" ]; then
   export ALICE_TTS_MODEL_DIR="${ALICE_TTS_MODEL_DIR:-$_alice_tts_snap}"
 fi

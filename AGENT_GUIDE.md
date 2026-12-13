@@ -5,7 +5,7 @@
 ## Deploy from a repository URL
 
 > **Use the recommended configuration by default. Get explicit approval for any downgrade.**
-> 1. Start with the **recommended configuration** (`PROFILE=local`, `configs/pipeline/deploy_v28_proactive_companion.yaml`). Use unquantized BF16 `Qwen/Qwen3.8-27B` (`qwen38`, 32k context), BF16 `Qwen/Qwen3-ASR-1.7B` and full-precision Alice-TTS (`ja`/`zh`/`en`, `--prefix-slots 8`). Enable `Alice-Style-Tagger` (`kkcc-x/Alice-Style-Tagger`, `ModelStyleDirector`), VoxTurn, EarFix, CAM++ speaker filtering, Overlap2, Repair, Office, Reason, Auto-Search, Memory v4.1 (4-thread E5) and Proactive Companion.
+> 1. Start with the **recommended configuration** (`PROFILE=local`, `configs/pipeline/deploy_v28_proactive_companion.yaml`). Use unquantized BF16 `Qwen/Qwen3.8-27B` (`qwen38`, 32k context), BF16 `Qwen/Qwen3-ASR-1.7B` and full-precision Alice-TTS (`ja`/`zh`/`en`, `--prefix-slots 8`). Enable `Alice-Style-Tagger` (`kkcc-x/Alice-Live:style-tagger`, `ModelStyleDirector`), VoxTurn, EarFix, CAM++ speaker filtering, Overlap2, Repair, Office, Reason, Auto-Search, Memory v4.1 (4-thread E5) and Proactive Companion.
 > 2. If VRAM, model access, API keys or dependencies limit the setup, **stop before installing or launching**. List every difference from the recommended configuration, explain how each affects the user and **wait for explicit approval**. This includes automatic changes to model precision, smaller models, remote inference, CPU fallbacks and disabled features.
 > 3. After deployment, provide a [configuration report](#post-deployment-configuration-report) identifying the active setup as the **recommended configuration** or a **user-approved alternative**. Verify each component at runtime.
 
@@ -31,7 +31,7 @@ Establish the desired languages, whether the GPU has ≥ 48 GB for the default l
 | Speech recognition | Unquantized BF16 `ASR_MODEL=Qwen/Qwen3-ASR-1.7B` (`ASR_QUANT=`). Verify the identity of a local snapshot. | Switching to FP8 quantization (`ASR_QUANT=fp8_per_channel`) or a smaller ASR model is a downgrade and can affect names, numbers, and tool arguments — ask before downgrading. |
 | Turn detection | `START_VOXTURN=1` (VoxTurn on GPU). | Switching to CPU Smart Turn (`START_VOXTURN=0`) changes how ALICE handles pauses and interruptions. |
 | Dialogue | Local BF16 `Qwen/Qwen3.8-27B` (`PROFILE=local`, `DEPLOY_DEFAULT_BRAIN=qwen38`, 32k context). Optionally enable DeepSeek Flash (`START_FLASH=1`) alongside it with `DEEPSEEK_API_KEY`. | Explain how FP8, NVFP4 or AWQ-INT4 affects memory use and quality. Switching to 4B or using the DeepSeek Flash API for dialogue (`PROFILE=hybrid`) also requires approval. |
-| Speech synthesis | Full-precision Alice-TTS (`TTS_FULL_PRECISION=1`, `ja`/`zh`/`en`, `--prefix-slots 8`, resident codec encoder) with `Alice-Style-Tagger` (`kkcc-x/Alice-Style-Tagger`, CPU ~29 ms). | Ask before using BF16 with codec offload (`TTS_FULL_PRECISION=0`, `--max-seq-len 2048`), omitting the Chinese or English emotion adapters, or switching to `RuleStyleDirector`. |
+| Speech synthesis | Full-precision Alice-TTS (`TTS_FULL_PRECISION=1`, `ja`/`zh`/`en`, `--prefix-slots 8`, resident codec encoder) with `Alice-Style-Tagger` (`kkcc-x/Alice-Live:style-tagger`, CPU ~29 ms). | Ask before using BF16 with codec offload (`TTS_FULL_PRECISION=0`, `--max-seq-len 2048`), omitting the Chinese or English emotion adapters, or switching to `RuleStyleDirector`. |
 | Companion features and tools | EarFix (`START_EARFIX=1`), CAM++ speaker filtering (`START_CAMPPLUS=1`), Overlap2, Repair, Office, Reason, Auto-Search, Memory v4.1 (4-thread E5) and Proactive Companion. | List any features the selected preset disables and explain the impact of each before proceeding. |
 | Agent tools | Start with built-in tools. For delegated coding, review `configs/pipeline/deploy_v28_proactive_companion_acp.yaml` and [SECURITY.md](SECURITY.md) with the user first. | The default companion does not launch Claude Code or Codex. Use the ACP overlay only for an explicitly requested custom deployment. |
 
@@ -41,8 +41,8 @@ Establish the desired languages, whether the GPU has ≥ 48 GB for the default l
 
 1. Follow [installation](docs/DEPLOY.md#3-installation) for the host's CUDA version, including the `--no-deps descript-audio-codec==1.0.0 descript-audiotools==0.7.2` step. Use a Python 3.12 `.venv`. (Note: `pip check` will report a known metadata-only warning on `descript-audiotools`'s legacy `protobuf<3.20` pin while `vllm` requires `protobuf>=5.29.6`; verify `import torch, vllm, audiotools, dac, emotts, alicization` directly.) The pinned CUDA 13 wheels require the matching index.
 2. Create `.env` only if absent with `(umask 077 && cp -n .env.example .env)`. Have the user configure `HF_TOKEN` or `hf auth login` (and `DEEPSEEK_API_KEY` only if using `PROFILE=hybrid` on 24–32 GB GPUs or optional web search). Exported variables take precedence. Keep secrets out of commands, reports and Git.
-3. Verify download or cache access for `Qwen/Qwen3.8-27B*` (matching GPU tier), `Qwen/Qwen3-ASR-1.7B`, `kkcc-x/Alice-TTS`, `kkcc-x/Alice-Style-Tagger`, `fishaudio/s2-pro`, the turn models and the [remaining dependencies](docs/DEPLOY.md#2-required-keys--model-access). A token or snapshot directory alone cannot establish access or completeness. For offline use verify all actual files, including adapters. `HF_HUB_OFFLINE=1` only affects model fetching.
-4. For expressive Chinese or English, check access and set the corresponding `ALICE_TTS_ZH_MODEL_DIR=kkcc-x/Alice-TTS-ZH` or `ALICE_TTS_EN_MODEL_DIR=kkcc-x/Alice-TTS-EN` in `.env`. Keep extra LoRAs enabled. If VoxTurn is selected, use `bash scripts/fetch_aux_models.sh voxturn` to prefetch its pinned weights and backbone. Leave `VOXTURN_MODEL_DIR` unset unless pointing to a local directory.
+3. Verify download or cache access for `Qwen/Qwen3.8-27B*` (matching GPU tier), `Qwen/Qwen3-ASR-1.7B`, `kkcc-x/Alice-Live` (public, non-gated: `tts-ja/`, `tts-zh/`, `tts-en/`, `style-tagger/`), `fishaudio/s2-pro`, the turn models and the [remaining dependencies](docs/DEPLOY.md#2-required-keys--model-access). A token or snapshot directory alone cannot establish access or completeness. For offline use verify all actual files, including adapters. `HF_HUB_OFFLINE=1` only affects model fetching.
+4. Trilingual expressive TTS (`ALICE_TTS_REPO=kkcc-x/Alice-Live:tts-ja`, `ALICE_TTS_ZH_MODEL_DIR=kkcc-x/Alice-Live:tts-zh`, `ALICE_TTS_EN_MODEL_DIR=kkcc-x/Alice-Live:tts-en`) is enabled by default in `scripts/deploy_rtx5090.sh`. Keep extra LoRAs enabled. If VoxTurn is selected, use `bash scripts/fetch_aux_models.sh voxturn` to prefetch its pinned weights and backbone. Leave `VOXTURN_MODEL_DIR` unset unless pointing to a local directory.
 5. Save the agreed GPU index, `PROFILE` (`local` default on ≥ 48 GB, or `hybrid` on 24–32 GB), and `START_VOXTURN=0` or `1` in the same shell or `.env`. Keep `HOST=127.0.0.1`, unset benchmark mode and any test mocks, and prevent stale `PYTHON_BIN`, `ASR_MODEL`, `DEPLOY_CONFIG` or brain overrides. Keep existing user preferences visible until differences are resolved.
 
 ### 4. Dry-run the exact launch
@@ -87,7 +87,7 @@ Every deployment **MUST** end with a clear Configuration Report filled with **ve
 - **Dialogue Brain:** <default brain id & model + precision, e.g. Qwen/Qwen3.8-27B BF16 32k ctx> (optional brains: <list>)
 - **ASR Model:** <model + precision, e.g. Qwen/Qwen3-ASR-1.7B BF16>
 - **Alice-TTS:** <full-precision | BF16+offload>, `lora_modes=['ja', 'zh', 'en']`, `prefix_slots=<N>`
-- **Style Tagger:** <ModelStyleDirector (`kkcc-x/Alice-Style-Tagger`) | RuleStyleDirector fallback>
+- **Style Tagger:** <ModelStyleDirector (`kkcc-x/Alice-Live:style-tagger`) | RuleStyleDirector fallback>
 - **Turn-Taking:** <VoxTurn (`up`) | Smart Turn CPU fallback>
 - **Companion features and tools:** EarFix (`UP|off`), CAM++ Addressee (`ready|off`), Overlap2 (`on|off`), Repair (`on|off`), Office/Reason/Auto-Search (`on|off`), Memory v4.1 (`embed_threads=4|2`), Proactive Companion (`on|off`)
 - **Downgrades:** <None | List each change, its impact and the user's approval>
@@ -115,7 +115,7 @@ Every deployment **MUST** end with a clear Configuration Report filled with **ve
 | **Brain LLM** | `src/alicization/brain/openai_worker.py`, `openai_stream.py` | `configs/pipeline/brains/*.yaml` & `brains.items` in pipeline YAML | UDS JSON framing (`op=respond`, `transcribe`, `phrase`, `cancel`) |
 | **ASR / Ear** | `src/alicization/asr/worker.py`, `backends.py` | `scripts/deploy_standalone.sh` (`ASR_BACKEND`, `ASR_MODEL`) | UDS JSON framing (`op=transcribe`, `phrase`, `confidence`, `info`) |
 | **TTS Engine** | `src/alicization/tts/alicization_worker.py`, `client.py` | `ALICE_TTS_REPO`, `tts:` block in pipeline YAML | UDS JSON + binary `PcmFrame` (`44.1 kHz int16`, `op=synthesize`, `cancel`, `info`) |
-| **Style Tagger** | `src/alicization/brain/style_director.py`, `src/alicization/style_tagger/{model,infer}.py` | `ALICE_STYLE_TAGGER_DIR` (`kkcc-x/Alice-Style-Tagger`), `style_director:` YAML | In-process CPU classifier (`emotion` / `intensity` / `laugh, sigh, cry`) |
+| **Style Tagger** | `src/alicization/brain/style_director.py`, `src/alicization/style_tagger/{model,infer}.py` | `ALICE_STYLE_TAGGER_DIR` (`kkcc-x/Alice-Live:style-tagger`), `style_director:` YAML | In-process CPU classifier (`emotion` / `intensity` / `laugh, sigh, cry`) |
 | **VAD** | `src/alicization/turn/silero.py` | `vad:` block in pipeline YAML (`staggered_reset`) | In-process `build_vad()` returning per-frame speech probability |
 | **End-of-Turn** | `src/alicization/turn/smart_turn.py`, `voxturn.py`, `voxturn_worker.py` | `controller.turn_model.voxturn.socket` | UDS JSON + `float32` audio frame (`op=score -> {p_eot, model_ms}`) |
 | **Overlap & Addressee** | `src/alicization/core/overlap2_hooks.py`, `addressee_hooks.py`, `src/alicization/addressee/` | `controller.overlap2`, `controller.addressee` | 4-way gate: `interrupt` / `backchannel` / `side_speech` / `bg_noise` |
@@ -160,7 +160,7 @@ Or override `tts.voice_dir` and `tts.voices.{zh,en}.voice_dir` in a child YAML o
 
 #### B2. Switch Language Model Repo (`JA` / `ZH` / `EN`)
 ```bash
-export ALICE_TTS_REPO=kkcc-x/Alice-TTS-ZH   # or kkcc-x/Alice-TTS / Alice-TTS-EN
+export ALICE_TTS_REPO=kkcc-x/Alice-Live:tts-zh   # or kkcc-x/Alice-Live:tts-ja / kkcc-x/Alice-Live:tts-en
 ```
 
 #### B3. Replace `Alice-TTS` with Another TTS Engine (CosyVoice, Kokoro, Chatterbox, ElevenLabs, etc.)
