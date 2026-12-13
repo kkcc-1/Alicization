@@ -13,7 +13,7 @@
 
 ## <picture><img src="docs/assets/readme/navigation/section-voice.svg" width="36" align="top" alt=""></picture>全场景语音系统
 
-从桌面陪伴、直播互动到[电话客服](https://github.com/kkcc-1/Alicization/tree/customer-service)，ALICE 都能边说边听。语音识别和轮次判断并行进行。你说「嗯嗯」，她会继续讲。你打断她，未播出的回答会被取消，对话历史只保留你听到的部分。
+从桌面陪伴、直播互动到[电话客服](docs/Project-Alicization-Technical-Report.pdf#page=5)，**ALICE-Live** 都能边说边听。语音识别和轮次判断并行进行。你说「嗯嗯」，她会继续讲。你打断她，未播出的回答会被取消，对话历史只保留你听到的部分。
 
 <p align="center">
   <picture>
@@ -27,7 +27,9 @@
 
 从底部的麦克风沿高亮路径向上看。青色是轮次控制，蓝色是文本，绿色是回复音频，紫色是后台任务。
 
-图中的研究配置采用 Qwen3.8-27B 和 EarFix。[V28 混合预设](#部署) 使用 DeepSeek Flash，默认关闭 EarFix。
+**ALICE-Live** 用 Qwen3-ASR-1.7B 识别语音，由 Qwen3.8-27B 生成回答，再通过 Alice-TTS 流式播出。[V28 混合预设](#部署) 使用 DeepSeek Flash 生成回答，默认关闭 EarFix。
+
+**ALICE-Omni** 在语音识别的同时，用 Qwen3-Omni 分析环境声、音乐和说话语气。在 [MMAU、MMAR 和 MMSU 三项离线评测](docs/Project-Alicization-Technical-Report.pdf#page=7)中，ALICE-Omni 的平均准确率为 **74.3%**，ALICE-Live 为 **65.5%**。
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/architecture-overview.png">
@@ -40,11 +42,11 @@
 
 ### 语音评测
 
-**从用户说完到听见回答，中位耗时 589 毫秒**。在 FDB v2 的 400 场对话中，ALICE-Live 研究配置在快、慢两种语速下的中位数相同。[技术报告表 A.2，第 18 页](docs/Project-Alicization-Technical-Report.pdf#page=18)
+在 FDB v2 的 400 场对话中，从用户说完到听见 ALICE-Live 的回答，中位耗时为 **589 毫秒**（仅统计有回复的轮次）。[技术报告表 A.2，第 18 页](docs/Project-Alicization-Technical-Report.pdf#page=18)
 
-部分结果由我们实测，部分引自论文和模型报告。各系统评测协议有所不同，来源与测试条件见[技术报告第 4 页表 2](docs/Project-Alicization-Technical-Report.pdf#page=4)。
+部分结果由我们实测，部分引自论文和模型报告。各系统评测协议有所不同，详见[表 2，第 4 页](docs/Project-Alicization-Technical-Report.pdf#page=4)和[来源与测试条件，第 19 页](docs/Project-Alicization-Technical-Report.pdf#page=19)。
 
-[![38 种全双工及语音智能体配置对比。ALICE-Live 打断响应率为 90.5%，附和后续说率为 98.0%。](docs/assets/readme/voice-comparison.png)](docs/assets/readme/voice-comparison.png)
+[![37 种全双工及语音智能体配置对比。ALICE-Live 打断响应率为 90.5%，附和后续说率为 98.0%。](docs/assets/readme/voice-comparison.png)](docs/assets/readme/voice-comparison.png)
 
 ### 情感语音
 
@@ -52,7 +54,9 @@
   <img src="docs/assets/readme/alice-tts-emotions.webp" width="650" alt="ALICE 的开心、悲伤、惊讶和生气四种表情。">
 </p>
 
-Alice-TTS 能[在一句话中切换情绪](docs/Project-Alicization-Technical-Report.pdf#page=9)，也能耳语、笑出声或叹气。它以 **44.1 kHz** 流式合成语音，实测[首个音频块耗时 84 毫秒](docs/Project-Alicization-Technical-Report.pdf#page=9)。[日语](https://huggingface.co/kkcc-x/Alice-TTS)、[中文](https://huggingface.co/kkcc-x/Alice-TTS-ZH)和[英语](https://huggingface.co/kkcc-x/Alice-TTS-EN)适配器共用 Fish S2-Pro 底座，需申请权重访问权限；每句回复的情绪与笑声/叹气等副语言标记由多语情绪打标器 [Alice-Style-Tagger](https://huggingface.co/kkcc-x/Alice-Style-Tagger)（Apache-2.0，CPU 约 29 ms）自动驱动。
+Alice-TTS 能[在一句话中切换情绪](docs/Project-Alicization-Technical-Report.pdf#page=9)，也能耳语、笑出声或叹气。它以 **44.1 kHz** 流式合成语音。在单语独立测试中，预热参考音频后，[首个音频块耗时 84 毫秒](docs/Project-Alicization-Technical-Report.pdf#page=9)。[日语](https://huggingface.co/kkcc-x/Alice-TTS)、[中文](https://huggingface.co/kkcc-x/Alice-TTS-ZH)和[英语](https://huggingface.co/kkcc-x/Alice-TTS-EN)适配器共用 Fish S2-Pro 底座，需申请权重访问权限；每句回复的情绪与笑声/叹气等副语言标记由多语情绪打标器 [Alice-Style-Tagger](https://huggingface.co/kkcc-x/Alice-Style-Tagger)（Apache-2.0，CPU 约 29 ms）自动驱动。
+
+**日语听感盲测 · 综合 MOS 3.85/5** · [另见自动评测，表 D.1](docs/Project-Alicization-Technical-Report.pdf#page=22)
 
 [![日语盲测比较自然度、情感匹配、说话人相似度和听众偏好。Alice-TTS 综合 MOS 为 3.85。](docs/assets/readme/alice-tts-listening.png)](docs/assets/readme/alice-tts-listening.png)
 
@@ -67,9 +71,9 @@ Alice-TTS 能[在一句话中切换情绪](docs/Project-Alicization-Technical-Re
   <img src="docs/assets/readme/memory-flow.svg" alt="对话提交后分两路异步写入，离线整理核对原话。下次提问时，五路 CPU 检索将当前角色的证据交给对话模型。" width="100%">
 </picture>
 
-**实时检索**在本地 CPU 上查询五路索引，无需调用大模型。**离线整理**在会话间隙用原始对话核对新事实，你一开口就暂停。[技术报告图 2，第 8 页](docs/Project-Alicization-Technical-Report.pdf#page=8) · [高清静态图](docs/assets/alice-memory-architecture.png)
+**ALICE Memory Fast** 在本地 CPU 上查询五路索引，无需调用大模型。**离线整理**在会话间隙用原始对话核对新事实，你一开口就暂停。[技术报告图 2，第 8 页](docs/Project-Alicization-Technical-Report.pdf#page=8) · [高清静态图](docs/assets/alice-memory-architecture.png)
 
-**LoCoMo10 · CPU 单线程预热后检索中位耗时 26.5 毫秒** · 第 1–4 类共 1,540 道题 · [技术报告表 4，第 8 页](docs/Project-Alicization-Technical-Report.pdf#page=8)
+**LoCoMo10 · CPU 单线程预热后检索中位耗时 26.5 毫秒** · 第 1–4 类共 1,540 道题 · [技术报告表 4 的 A 组，第 8 页](docs/Project-Alicization-Technical-Report.pdf#page=8)
 
 [![ALICE Memory Fast 搭配 GPT-4o-mini 在 LoCoMo10 上的总体准确率为 77.08%，检索中位耗时为 26.5 毫秒。](docs/assets/readme/memory-retrieval.png)](docs/assets/readme/memory-retrieval.png)
 
@@ -85,7 +89,7 @@ Alice-TTS 能[在一句话中切换情绪](docs/Project-Alicization-Technical-Re
 
 ### 主动关怀
 
-ALICE 遵守免打扰时段，你先开口时她会让你先说。在 [128 次隐私测试](docs/Project-Alicization-Technical-Report.pdf#page=9)中，没有出现跨角色记忆泄漏。
+ALICE 遵守免打扰时段，你先开口时她会让你先说。128 次隐私测试中没有出现跨角色记忆泄漏。[技术报告表 5，第 9 页](docs/Project-Alicization-Technical-Report.pdf#page=9)
 
 [![对比启用和关闭 ALICE 模块时的主动搭话时机、角色扮演、情感支持和隐私表现。](docs/assets/readme/companion-comparison.png)](docs/assets/readme/companion-comparison.png)
 

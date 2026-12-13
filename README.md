@@ -13,7 +13,7 @@
 
 ## <a name="full-duplex-voice-system"></a><picture><img src="docs/assets/readme/navigation/section-voice.svg" width="36" align="top" alt=""></picture>Full-Duplex Voice
 
-ALICE listens while speaking in desktop chats, live streams and [phone calls](https://github.com/kkcc-1/Alicization/tree/customer-service). Speech recognition and turn detection run in parallel. Say “mm-hmm” and she continues. Interrupt her and she stops, keeping only what you heard in the conversation history.
+**ALICE-Live** listens while speaking in desktop chats, live streams and [phone calls](docs/Project-Alicization-Technical-Report.pdf#page=5). Speech recognition and turn detection run in parallel. Say “mm-hmm” and she continues. Interrupt her and she stops, keeping only what you heard in the conversation history.
 
 <p align="center">
   <picture>
@@ -27,7 +27,9 @@ ALICE listens while speaking in desktop chats, live streams and [phone calls](ht
 
 Follow the highlights from the microphone up. Teal tracks turn control, blue follows text, green follows audio, and purple traces a background task.
 
-The research stack shown here uses Qwen3.8-27B and EarFix. The [V28 hybrid preset](#setup) uses DeepSeek Flash and leaves EarFix off.
+**ALICE-Live** transcribes speech with Qwen3-ASR-1.7B, generates replies with Qwen3.8-27B and streams them through Alice-TTS. The [V28 hybrid preset](#setup) uses DeepSeek Flash for dialogue and leaves EarFix off.
+
+**ALICE-Omni** runs Qwen3-Omni alongside speech recognition to pick up sounds, music and tone of voice. In [offline tests on MMAU, MMAR and MMSU](docs/Project-Alicization-Technical-Report.pdf#page=7), it averaged **74.3%** accuracy compared with **65.5%** for ALICE-Live.
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/architecture-overview.png">
@@ -40,11 +42,11 @@ The research stack shown here uses Qwen3.8-27B and EarFix. The [V28 hybrid prese
 
 ### Voice benchmarks
 
-**589 ms to first audible reply** · Across 400 FDB v2 conversations, ALICE-Live reached this median at both speaking speeds. [Table A.2, p. 18](docs/Project-Alicization-Technical-Report.pdf#page=18)
+Across 400 FDB v2 conversations, ALICE-Live took a median of **589 ms** from the end of user speech to the first audible reply, counting only turns it answered. [Table A.2, p. 18](docs/Project-Alicization-Technical-Report.pdf#page=18)
 
-We combined our measurements with results from papers and model reports. Protocols vary across systems. See [Table 2, p. 4](docs/Project-Alicization-Technical-Report.pdf#page=4) for details.
+We combined our measurements with published results. Protocols vary by system. [Table 2, p. 4](docs/Project-Alicization-Technical-Report.pdf#page=4) · [Sources and protocols, p. 19](docs/Project-Alicization-Technical-Report.pdf#page=19)
 
-[![Full-duplex and voice-agent results across 38 configurations, including ALICE-Live with 90.5% interruption response and 98.0% backchannel resumption](docs/assets/readme/voice-comparison.png)](docs/assets/readme/voice-comparison.png)
+[![Full-duplex and voice-agent results across 37 configurations, including ALICE-Live with 90.5% interruption response and 98.0% backchannel resumption](docs/assets/readme/voice-comparison.png)](docs/assets/readme/voice-comparison.png)
 
 ### Expressive speech
 
@@ -52,7 +54,9 @@ We combined our measurements with results from papers and model reports. Protoco
   <img src="docs/assets/readme/alice-tts-emotions.webp" width="650" alt="ALICE expressing joy, sadness, surprise and anger.">
 </p>
 
-Alice-TTS can [switch emotions mid-sentence](docs/Project-Alicization-Technical-Report.pdf#page=9), whisper, laugh or sigh. It streams speech at **44.1 kHz**. In our tests, the [first audio chunk arrived in 84 ms](docs/Project-Alicization-Technical-Report.pdf#page=9). The [Japanese](https://huggingface.co/kkcc-x/Alice-TTS), [Chinese](https://huggingface.co/kkcc-x/Alice-TTS-ZH) and [English](https://huggingface.co/kkcc-x/Alice-TTS-EN) adapters share one Fish S2-Pro base and require model access, driven automatically per clause by the [Alice-Style-Tagger](https://huggingface.co/kkcc-x/Alice-Style-Tagger) emotion & paralinguistic classifier (Apache-2.0, CPU ~29 ms).
+Alice-TTS can [switch emotions mid-sentence](docs/Project-Alicization-Technical-Report.pdf#page=9), whisper, laugh or sigh. It streams speech at **44.1 kHz**. In a standalone, single-language test with a warm reference, the [first audio chunk arrived in 84 ms](docs/Project-Alicization-Technical-Report.pdf#page=9). The [Japanese](https://huggingface.co/kkcc-x/Alice-TTS), [Chinese](https://huggingface.co/kkcc-x/Alice-TTS-ZH) and [English](https://huggingface.co/kkcc-x/Alice-TTS-EN) adapters share one Fish S2-Pro base and require model access, driven automatically per clause by the [Alice-Style-Tagger](https://huggingface.co/kkcc-x/Alice-Style-Tagger) emotion & paralinguistic classifier (Apache-2.0, CPU ~29 ms).
+
+**Japanese listening test · 3.85/5 overall MOS** · [Separate automated evaluation, Table D.1](docs/Project-Alicization-Technical-Report.pdf#page=22)
 
 [![Japanese listening test comparing naturalness, emotion, speaker similarity and listener preferences. Alice-TTS averaged 3.85 out of 5.](docs/assets/readme/alice-tts-listening.png)](docs/assets/readme/alice-tts-listening.png)
 
@@ -67,9 +71,9 @@ Full-duplex voice cannot wait hundreds of milliseconds for memory lookup. Unlike
   <img src="docs/assets/readme/memory-flow.svg" alt="Committed turns feed two asynchronous writers. Dreaming checks past quotes. Five CPU retrieval channels bring evidence from the active persona to the next reply." width="100%">
 </picture>
 
-**Fast recall** searches five local indexes on the CPU without an LLM call. **Dreaming** checks new facts against earlier conversations between sessions and pauses when you speak. [Figure 2, p. 8](docs/Project-Alicization-Technical-Report.pdf#page=8) · [Full resolution](docs/assets/alice-memory-architecture.png)
+**ALICE Memory Fast** searches five local indexes on the CPU without an LLM call. **Dreaming** checks new facts against earlier conversations between sessions and pauses when you speak. [Figure 2, p. 8](docs/Project-Alicization-Technical-Report.pdf#page=8) · [Full resolution](docs/assets/alice-memory-architecture.png)
 
-**LoCoMo10 · 26.5 ms median retrieval** · One CPU thread, warm cache, 1,540 questions (categories 1–4) · [Table 4, p. 8](docs/Project-Alicization-Technical-Report.pdf#page=8)
+**LoCoMo10 · 26.5 ms median retrieval** · One CPU thread, warm cache, 1,540 questions (categories 1–4) · [Table 4, Panel A, p. 8](docs/Project-Alicization-Technical-Report.pdf#page=8)
 
 [![ALICE Memory Fast on LoCoMo10 with GPT-4o-mini. Overall accuracy is 77.08% and median retrieval time is 26.5 ms.](docs/assets/readme/memory-retrieval.png)](docs/assets/readme/memory-retrieval.png)
 
@@ -85,7 +89,7 @@ With [background agents](AGENT_GUIDE.md#recipe-g--add-a-tool-or-configure-acp-ba
 
 ### Proactive check-ins
 
-ALICE respects quiet hours and yields when you speak. In [128 privacy tests](docs/Project-Alicization-Technical-Report.pdf#page=9), no memories crossed from one persona to another.
+ALICE respects quiet hours and yields when you speak. No memories crossed between personas in 128 privacy tests. [Table 5, p. 9](docs/Project-Alicization-Technical-Report.pdf#page=9)
 
 [![Companion evaluations with and without ALICE modules, including proactive timing, role-play, emotional support and privacy.](docs/assets/readme/companion-comparison.png)](docs/assets/readme/companion-comparison.png)
 
