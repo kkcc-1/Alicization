@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1200 594" width="1200" height="594" role="img" aria-labelledby="title description">
 <title id="title">Project notebook</title>
-<desc id="description">Japanese expressive TTS works well. We’re smoothing out sudden shifts in timbre in Chinese and English. Vision (30%) — Let ALICE respond to what’s on your screen or in your camera feed. Companion benchmark — Publish a benchmark for proactive, full-duplex AI companions. Agent tasks — Improve how ALICE runs tasks in desktop apps like Codex and Claude. Desktop clients — Release apps for Windows and macOS.</desc>
+<desc id="description">Japanese expressive TTS works well. We’re smoothing out sudden shifts in timbre in Chinese and English. Vision (30%) — Let ALICE respond to what’s on your screen or in your camera feed. Companion benchmark — Publish a benchmark for proactive, full-duplex AI companions. Desktop clients (50%) — Release apps for Windows and macOS. Let users send tasks to Codex and Claude from either app.</desc>
 <defs>
   <style>
     text{font-family:"Inter","Segoe UI","Helvetica Neue",Arial,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC","DejaVu Sans",sans-serif;fill:#293959}
@@ -49,22 +49,23 @@
     <path d="M-11 13V5m9 8V-2m9 15V-9" stroke="#7b75cc" stroke-width="5"/>
     <path fill="#ffdc84" d="m22-16 4.7 9.4L37-5 29.5 2 31 12 22 7 13 12 14.5 2 7-5 17.5-6.5Z" stroke-width="2.5"/>
   </g>
-  <g id="agent" class="pen">
-    <path fill="#e2f6f5" d="M-30-20Q-30-25-24-25H22Q28-25 28-19V12Q28 18 22 18H-23Q-30 18-30 12Z"/>
-    <path d="M-29-13H27M-22-19h.5m6 0h.5m6 0h.5M-18-5l8 7-8 7M-4 9H5"/>
-    <path fill="#a8d9ef" d="M11 7 35 16 25 20 21 31Z" stroke-width="2.6"/>
-  </g>
   <g id="desktop" class="pen">
     <path fill="#d9e6fb" d="M-30-19Q-30-24-24-24H24Q30-24 30-19V16H-30Z"/>
     <path fill="#fff" d="M-23-17H23V10H-23Z" stroke-width="2.2"/>
     <path fill="#c2d5f4" d="M-30 16H30L37 22Q37 26 33 26H-33Q-37 26-37 22Z"/>
-    <path fill="#ffce91" d="M-5-29H5V-12H14L0 2-14-12H-5Z" stroke-width="2.7"/>
+    <path d="M-15-10l8 7-8 7M0 4H8" stroke-width="3.2"/>
+    <path fill="#ffce91" d="M13-6 35 3 25 7 21 17Z" stroke-width="2.6"/>
   </g>
   <g id="box" fill="#fffefa" stroke="#7992c7" stroke-width="3" stroke-linejoin="round"><path d="M-13-9Q-13-14-9-13L9-14Q14-14 14-9L13 10Q13 14 9 14L-10 13Q-14 13-13 9Z"/></g>
-  <g id="progress">
+  <g id="vision-progress">
     <rect x="0" y="-7" width="130" height="14" rx="7" fill="#e2eafb"/>
     <rect x="0" y="-7" width="39" height="14" rx="7" fill="#5381d9"/>
     <text x="142" y="8" font-size="24" font-weight="700" style="fill:#3659ac">30%</text>
+  </g>
+  <g id="desktop-progress">
+    <rect x="0" y="-7" width="130" height="14" rx="7" fill="#e2eafb"/>
+    <rect x="0" y="-7" width="65" height="14" rx="7" fill="#5381d9"/>
+    <text x="142" y="8" font-size="24" font-weight="700" style="fill:#3659ac">50%</text>
   </g>
 </defs>
 <rect x="6" y="12" width="1188" height="578" rx="27" fill="#a8bfec" stroke="#758ec4" stroke-width="2"/>
@@ -100,31 +101,27 @@
 <g transform="translate(709 52) rotate(3) scale(0.77)"><use xlink:href="#rays"/></g>
 <g transform="translate(987 50) rotate(-3) scale(1.06)"><use xlink:href="#logo"/></g>
 <g transform="translate(1150 43) rotate(0) scale(0.62)"><use xlink:href="#flower"/></g>
-<g transform="translate(535 173) rotate(7) scale(1)"><path d="M-38-4Q-28-42 2-38T38 1Q35 38 1 38T-38-4Z" fill="#e4f2ff"/></g>
-<g transform="translate(535 171) rotate(-5) scale(0.87)"><use xlink:href="#vision"/></g>
-<text x="588" y="159" class="task">Vision</text>
-<text x="588" y="191" class="body">Let ALICE respond to what’s on your</text>
-<text x="588" y="220" class="body">screen or in your camera feed.</text>
-<g transform="translate(1135 150) rotate(-2) scale(1)"><use xlink:href="#box"/></g>
-<g transform="translate(708 149) rotate(0) scale(1)"><use xlink:href="#progress"/></g>
-<path d="M500 239 Q733 241 1146 238" class="rule" stroke-dasharray="4 7"/>
-<g transform="translate(535 289) rotate(7) scale(1)"><path d="M-38-4Q-28-42 2-38T38 1Q35 38 1 38T-38-4Z" fill="#f2ebff"/></g>
-<g transform="translate(535 287) rotate(6) scale(0.87)"><use xlink:href="#benchmark"/></g>
-<text x="588" y="275" class="task">Companion benchmark</text>
-<text x="588" y="307" class="body">Publish a benchmark for proactive,</text>
-<text x="588" y="336" class="body">full-duplex AI companions.</text>
-<g transform="translate(1135 266) rotate(3) scale(1)"><use xlink:href="#box"/></g>
-<path d="M500 355 Q733 357 1146 354" class="rule" stroke-dasharray="4 7"/>
-<g transform="translate(535 405) rotate(7) scale(1)"><path d="M-38-4Q-28-42 2-38T38 1Q35 38 1 38T-38-4Z" fill="#dcf5f0"/></g>
-<g transform="translate(535 403) rotate(-4) scale(0.87)"><use xlink:href="#agent"/></g>
-<text x="588" y="391" class="task">Agent tasks</text>
-<text x="588" y="423" class="body">Improve how ALICE runs tasks in</text>
-<text x="588" y="452" class="body">desktop apps like Codex and Claude.</text>
-<g transform="translate(1135 382) rotate(-4) scale(1)"><use xlink:href="#box"/></g>
-<path d="M500 471 Q733 473 1146 470" class="rule" stroke-dasharray="4 7"/>
-<g transform="translate(535 521) rotate(7) scale(1)"><path d="M-38-4Q-28-42 2-38T38 1Q35 38 1 38T-38-4Z" fill="#fff0dd"/></g>
-<g transform="translate(535 519) rotate(2) scale(0.87)"><use xlink:href="#desktop"/></g>
-<text x="588" y="507" class="task">Desktop clients</text>
-<text x="588" y="539" class="body">Release apps for Windows and macOS.</text>
-<g transform="translate(1135 498) rotate(2) scale(1)"><use xlink:href="#box"/></g>
+<g transform="translate(535 186) rotate(7) scale(1)"><path d="M-38-4Q-28-42 2-38T38 1Q35 38 1 38T-38-4Z" fill="#e4f2ff"/></g>
+<g transform="translate(535 184) rotate(-5) scale(0.87)"><use xlink:href="#vision"/></g>
+<text x="588" y="172" class="task">Vision</text>
+<text x="588" y="204" class="body">Let ALICE respond to what’s on your</text>
+<text x="588" y="233" class="body">screen or in your camera feed.</text>
+<g transform="translate(1135 163) rotate(-2) scale(1)"><use xlink:href="#box"/></g>
+<g transform="translate(890 162) rotate(0) scale(1)"><use xlink:href="#vision-progress"/></g>
+<path d="M500 264 Q733 266 1146 263" class="rule" stroke-dasharray="4 7"/>
+<g transform="translate(535 327) rotate(7) scale(1)"><path d="M-38-4Q-28-42 2-38T38 1Q35 38 1 38T-38-4Z" fill="#f2ebff"/></g>
+<g transform="translate(535 325) rotate(6) scale(0.87)"><use xlink:href="#benchmark"/></g>
+<text x="588" y="313" class="task">Companion benchmark</text>
+<text x="588" y="345" class="body">Publish a benchmark for proactive,</text>
+<text x="588" y="374" class="body">full-duplex AI companions.</text>
+<g transform="translate(1135 304) rotate(3) scale(1)"><use xlink:href="#box"/></g>
+<path d="M500 405 Q733 407 1146 404" class="rule" stroke-dasharray="4 7"/>
+<g transform="translate(535 468) rotate(7) scale(1)"><path d="M-38-4Q-28-42 2-38T38 1Q35 38 1 38T-38-4Z" fill="#fff0dd"/></g>
+<g transform="translate(535 466) rotate(2) scale(0.87)"><use xlink:href="#desktop"/></g>
+<text x="588" y="454" class="task">Desktop clients</text>
+<text x="588" y="486" class="body">Release apps for Windows and macOS.</text>
+<text x="588" y="515" class="body">Let users send tasks to Codex and</text>
+<text x="588" y="544" class="body">Claude from either app.</text>
+<g transform="translate(1135 445) rotate(-2) scale(1)"><use xlink:href="#box"/></g>
+<g transform="translate(890 444) rotate(0) scale(1)"><use xlink:href="#desktop-progress"/></g>
 </svg>

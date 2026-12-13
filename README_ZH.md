@@ -93,7 +93,7 @@ ALICE 遵守免打扰时段，你先开口时她会让你先说。在 [128 次�
 
 <picture>
   <source media="(max-width: 700px)" srcset="docs/assets/readme/notebook/notebook-zh-mobile.svg">
-  <img src="docs/assets/readme/notebook/notebook-zh.svg" width="100%" alt="现在的问题：日语情感语音已较稳定，中文和英文仍有音色跳变，正在优化。待办清单：让 ALICE 根据屏幕和摄像头画面与你互动（已完成 30%）；发布全双工主动陪伴 AI Benchmark；优化桌面端调用 Codex、Claude 等应用执行任务的流程；发布 Windows 和 macOS 桌面客户端。">
+  <img src="docs/assets/readme/notebook/notebook-zh.svg" width="100%" alt="现在的问题：日语情感语音已较稳定，中文和英文仍有音色跳变，正在优化。待办清单：让 ALICE 根据屏幕和摄像头画面与你互动（已完成 30%）；发布全双工主动陪伴 AI Benchmark；发布 Windows 和 macOS 桌面客户端，支持在客户端内调用 Codex 和 Claude 执行任务（已完成 50%）。">
 </picture>
 
 ---

@@ -93,7 +93,7 @@ ALICE respects quiet hours and yields when you speak. In [128 privacy tests](doc
 
 <picture>
   <source media="(max-width: 700px)" srcset="docs/assets/readme/notebook/notebook-mobile.svg">
-  <img src="docs/assets/readme/notebook/notebook.svg" width="100%" alt="Current issue — Japanese expressive TTS works well. We’re fixing sudden shifts in timbre in Chinese and English. To-do list — Add screen and camera interaction (30% complete). Publish a benchmark for proactive, full-duplex AI companions. Improve desktop tasks with Codex and Claude. Release Windows and macOS clients.">
+  <img src="docs/assets/readme/notebook/notebook.svg" width="100%" alt="Current issue — Japanese expressive TTS works well. We’re fixing sudden shifts in timbre in Chinese and English. To-do list — Add screen and camera interaction (30% complete). Publish a benchmark for proactive, full-duplex AI companions. Release Windows and macOS clients that let users send tasks to Codex and Claude directly from either app (50% complete).">
 </picture>
 
 ---
