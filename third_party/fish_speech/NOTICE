@@ -1,0 +1,39 @@
+Project Alicization — Customer-Service Branch
+Copyright 2026 kkcc-1 (https://github.com/kkcc-1/Alicization)
+Uses the Fish Audio Materials (Fish Audio S2-Pro) in stock base-only inference mode.
+
+This model is licensed under the Fish Audio Research License, Copyright © 39 AI, INC. All Rights Reserved.
+(LICENSE: research and non-commercial use; any commercial use requires a separate license
+from Fish Audio, https://fish.audio, business@fish.audio.)
+
+Built with Fish Audio.
+
+Fish Audio Materials used by this branch
+  - Fish Audio S2-Pro model weights and codec, https://huggingface.co/fishaudio/s2-pro
+    (revision 1de9996b6be38b745688de084d87a5633f714e4e). They are NOT redistributed here:
+    the TTS worker downloads them from Fish Audio's repository on first use.
+  - fish_speech/: minimal inference subset from https://github.com/fishaudio/fish-speech at
+    commit befe4001745417f8c42131739d862b8a6fdbd15a (Fish Audio Research License).
+
+How the Fish Audio Materials were changed
+  - This customer-service branch runs stock Fish Audio S2-Pro in `--base-only` zero-shot
+    mode with the bundled CC0 LJSpeech reference voice (`voices/alice_ljspeech_cc0/en/`);
+    no LoRA adapters are loaded on this branch, and the base S2-Pro weights are unchanged.
+  - fish_speech/models/text2semantic/llama.py: the teacher-forcing forward pass scales audio
+    embeddings the same way generation does; gradient checkpointing uses use_reentrant=False;
+    loading refuses incomplete pretrained weights.
+  - fish_speech/models/text2semantic/lora.py: loralib is imported only inside the LoRA training helpers.
+  - fish_speech/__init__.py, fish_speech/models/__init__.py: added (regular packages).
+  - fish_speech/models/dac/modded_dac.py: enforced `weights_only=True` on `torch.load`,
+    translated Chinese comments and CLI output messages to English.
+  - fish_speech/models/text2semantic/inference.py: enforced `weights_only=True` on `torch.load`,
+    translated Chinese comments to English, and replaced the default CLI demo text with
+    "Hello, thank you for calling customer support.".
+  - Only the modules required for inference are included (model, LoRA helpers, tokenizer,
+    conversation template, codec and its config); training loops, datasets, callbacks, schedulers,
+    and unused utilities are omitted.
+
+First-party Project Alicization TTS code
+  src/emotts/ and src/alicization/tts/ are original Project Alicization software by kkcc-1
+  (Apache License 2.0, see root LICENSE and NOTICE). Their use together with the Fish Audio
+  Materials is governed by the Fish Audio Research License (LICENSE).

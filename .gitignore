@@ -1,0 +1,42 @@
+.venv/
+.venv-voxturn/
+envs/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+
+# Local secrets, certificates, downloaded weights, and runtime recordings/logs
+.env
+.env.*
+!.env.example
+/runtime/
+/models/
+/deploy/
+/downloads/
+/outputs/
+/exp/
+*.pem
+*.key
+*.crt
+
+# Audio files (only keep bundled CC0 reference voice)
+*.wav
+!voices/alice_ljspeech_cc0/en/ref.wav
+*.pcm
+*.flac
+*.mp3
+*.log
+*.jsonl
+*.sqlite*
+*.safetensors
+*.onnx
+*.pth
+/sessions/
+/turns/
+/results/
+/trajectories/
+
+# Local pipeline overrides
+configs/pipeline/local/

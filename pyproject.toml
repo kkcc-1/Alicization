@@ -1,0 +1,81 @@
+[project]
+name = "alicization-customer-service"
+version = "0.1.0"
+description = "Dedicated full-duplex telephony customer-service voice agent for ALICE (Project Alicization) — research & tau2-bench voice-v1 reproduction"
+requires-python = ">=3.12,<3.13"
+license = { text = "Apache-2.0" }
+dependencies = [
+    "numpy",
+    "scipy",
+    "soundfile",
+    "fastapi",
+    "uvicorn[standard]",
+    "websockets",
+    "pyyaml",
+    "onnxruntime",
+    "httpx",
+]
+
+[project.optional-dependencies]
+serve = [
+    "python-multipart",
+]
+tts = [
+    "torch",
+    "torchaudio",
+    "safetensors",
+    "huggingface-hub",
+    "transformers",
+    "einops",
+    "loguru",
+    "tqdm",
+    "click",
+    "hydra-core",
+    "omegaconf",
+    # Runtime deps for Fish S2-Pro DAC codec (install descript-audio-codec + descript-audiotools
+    # with --no-deps because descript-audiotools==0.7.2 pins legacy protobuf<3.20,
+    # conflicting with vLLM protobuf>=5.29.6).
+    "argbind",
+    "ffmpy",
+    "flatten-dict",
+    "importlib-resources",
+    "ipython",
+    "julius",
+    "librosa",
+    "markdown2",
+    "matplotlib",
+    "pyloudnorm",
+    "pystoi",
+    "randomname",
+    "rich",
+    "tensorboard",
+    "torch-stoi",
+]
+asr = [
+    "sherpa-onnx",
+    "kaldi-native-fbank",
+]
+asr-hf = [
+    # Optional Hugging Face ASR backend only (conflicts with vLLM transformers pin;
+    # not needed by the default qwen-vllm launcher in scripts/start_customer_service.sh).
+    "qwen-asr",
+]
+gpu = [
+    "vllm",
+    "peft>=0.13",
+]
+dev = ["ruff"]
+
+[project.scripts]
+alicization = "alicization.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/alicization", "src/emotts"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"

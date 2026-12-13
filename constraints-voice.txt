@@ -1,0 +1,12 @@
+# Core inference versions for Python 3.12 and CUDA 13.0.
+vllm==0.32.0
+torch==2.13.0+cu130
+torchaudio==2.11.0+cu130
+transformers==5.19.0
+huggingface-hub==1.33.0
+peft==0.21.2
+onnxruntime==1.26.0
+sherpa-onnx==2.0.2
+kaldi-native-fbank==1.23.3
+httpx==0.28.1
+websockets==17.4

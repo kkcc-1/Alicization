@@ -1,0 +1,27 @@
+# Native DeepSeek V4.1 Flash (reasoning_effort: max) — ultra-fast reasoning brain with reasoning_content round-trip.
+name: tau_deepseek_flash_max
+mode: cascade
+backend:
+  base_url: https://api.deepseek.com/v1
+  model: deepseek-flash
+  api_key_env: DEEPSEEK_API_KEY
+  api_mode: chat
+  supports_audio: false
+  connect_timeout_s: 5
+  read_timeout_s: 120
+  keepwarm_s: 20
+  keepwarm_path: /models
+max_tokens_field: max_tokens
+max_tokens_floor: 16384
+reasoning_effort: max
+pass_reasoning_content: true
+sampling_keys: []
+reminder_role: system
+tool_note: ""
+tool_max_tokens: 16384
+asr:
+  socket: null
+normalize: false
+max_concurrency: 8
+stream_usage: true
+warmup: false

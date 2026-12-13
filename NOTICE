@@ -1,0 +1,44 @@
+Project Alicization — Dedicated Customer-Service Voice Agent (customer-service branch)
+Copyright 2026 Project Alicization Contributors
+
+This product includes original orchestration source code and built-in turn-classifier
+models licensed under the Apache License, Version 2.0 (see LICENSE). Commercial use,
+modification, and redistribution of Project Alicization's original source code are
+permitted under the terms of the Apache License, Version 2.0.
+
+========================================================================
+Third-Party Components, Pretrained Weights & Assets (Original Licenses)
+========================================================================
+
+All third-party code, vendored modules, pretrained model weights, and voice assets
+bundled in or referenced by this branch strictly follow their respective original
+upstream licenses.
+
+1. Fish Audio S2-Pro Base Weights & third_party/fish_speech/
+   - Built with Fish Audio.
+   - Copyright (c) 39 AI, INC.
+   - Licensed under the Fish Audio Research License (third_party/fish_speech/LICENSE,
+     third_party/fish_speech/NOTICE) — non-commercial and research use only.
+   - Commercial deployment requires replacing the TTS backend or obtaining a
+     separate commercial license from Fish Audio (https://fish.audio).
+
+2. Bundled Default Customer-Service Voice (voices/alice_ljspeech_cc0/en/)
+   - Source: The LJ Speech Dataset v1.1 (Linda Johnson, LibriVox)
+   - License: Public Domain (CC0) — open-source and directly usable, including
+     for commercial deployments.
+   - Recording LJ001-0001 from https://keithito.com/LJ-Speech-Dataset/
+
+3. VoxTurn v1 (AustinXiao/voxturn)
+   - Licensed under CC BY-NC 4.0 (non-commercial research only; fetched from HF).
+   - Commercial deployment should disable VoxTurn or replace with a commercially
+     licensed turn-taking model.
+
+4. Permissive Third-Party Components
+   - Qwen3-ASR-1.7B, Qwen3-ASR-0.6B-hf, Qwen3.8-27B, Sherpa-ONNX Zipformer-EN,
+     CAM++ (FunAudioLLM/CosyVoice-300M): Apache License 2.0
+   - Silero VAD ONNX: MIT License
+   - Smart Turn v3.2 ONNX (pipecat-ai/smart-turn-v3): BSD-2-Clause License
+
+Non-Affiliation Notice: Project Alicization, digital human ALICE, and Alice-TTS
+are an independent open-source project and are not affiliated with Yandex Alice,
+Microsoft VibeVoice, Fish Audio (39 AI, INC.), or any commercial anime/game IP.

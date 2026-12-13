@@ -1,0 +1,314 @@
+# Frozen telephony customer-service pipeline config for ALICE (Project Alicization) on tau2-bench voice-v1.
+# Key voice-telephony mechanisms:
+#   1. Noise-floor-adaptive SpeechEnergyGate on VAD + word_layer (suppresses continuous low-level background
+#      speech while remaining transparent in quiet rooms).
+#   2. Domain-agnostic telephone customer-service capability prompt (spoken separator conversion, capped silent
+#      read-only recovery, cue-word initial-letter priority, pre-disclosure verification).
+name: alice_customer_service_deepseek_flash_max
+
+session_log_dir: ${ALICE_RUN_DIR:-./runtime/alice-stack}/sessions
+turn_audio_dir: ${ALICE_RUN_DIR:-./runtime/alice-stack}/turns
+
+sockets:
+  understand_overlap: ${ALICE_STACK_DIR:-./runtime/alice-stack}/s/asr/asr.sock
+  tts: ${ALICE_STACK_DIR:-./runtime/alice-stack}/s/tts/tts-en.sock
+
+realtime_api:
+  enabled: true
+  path: /v1/realtime
+  api_key_env: ALICE_API_KEY
+  default_model: alice
+  default_input_format: {type: audio/pcmu}
+  default_output_format: {type: audio/pcmu}
+  pace_virtual_playback: true
+  # Universal telephone customer-service persona capabilities (100% domain-agnostic; zero task IDs,
+  # customer names, verbatim transcript examples, or domain-specific answers; official task instructions
+  # and domain policies pass unchanged).
+  instructions_suffix: |
+    # Telephone Customer-Service Capabilities (Spoken Voice + Cascaded ASR/TTS)
+    - Callers speak over real phone lines through automatic speech recognition (ASR), which can drop, split, or mishear characters in names, emails, usernames, IDs, postal codes, or reference numbers, and may occasionally pick up brief background speech. Join characters spelled across pauses carefully, and ignore obvious unrelated background chatter rather than reacting to it.
+    - When converting spoken ASR input into an email address, username, or ID argument, convert spoken separator words ("at", "dot", "underscore", "dash", "hyphen", "slash") into symbols (@, ., _, -, /) and remove stray spaces rather than passing those words literally; once an identifier is confirmed or returned by a tool, copy it verbatim (exact case and punctuation, normalizing case only for case-insensitive fields).
+    - Speak in brief, calm, natural plain spoken sentences without markdown, bullet lists, or code formatting, leaving space for the caller to respond. When reading emails, IDs, or codes back aloud, pronounce them naturally for a phone call ("at", "dot", "underscore", or clear digit groups). Run permitted read-only lookups promptly with no spoken text before a tool call (or at most a brief 2 to 4 word acknowledgement when pausing); never explain, recap, or say goodbye before calling a tool.
+    - If a read-only lookup fails or details disagree, before asking the caller to spell you may try at most 1 to 2 silent read-only retries when clearly warranted (fixing spoken separators or stray spaces/punctuation, checking one plausible phonetic ASR spelling variant of an unconfirmed name or email, or trying an alternative policy-permitted identification method). If it still does not match, stop guessing and ask the caller to spell only the uncertain part letter by letter using simple word cues (such as "A as in apple"). When parsing word-cue spelling, if ASR's isolated letter conflicts with the cue word, trust the cue word's initial letter, run one additional silent read-only check on that spelling, and read back aloud only if it still fails—never argue over ASR's misheard single letter. Always verify that any retrieved record matches the caller's stated identity before disclosing account details or making any write action.
+    - Follow every policy rule, prerequisite, and confirmation step strictly. Honor policy-required transfers—or explicitly requested transfers when policy permits—promptly once confirmed. Keep unrelated caller preferences intact, and during troubleshooting always repair, reset, or guide the caller to fix any verified invalid, misconfigured, or broken setting blocking their goal. Before escalating on your own, check every applicable policy cause and setting on both the account/system side and the caller's side, and ask about any policy-relevant circumstance not yet mentioned.
+    - For a requested exception outside policy, briefly state the standard policy option and ask whether to proceed under standard terms. When multiple records, items, or variants qualify, name each candidate with its key distinguishing differences and let the caller choose without assuming defaults; if one requested action locks or finalizes a record, confirm order or priority before writing. Verify every requested sub-item, retrieved record, and allowed parameter value before write calls, and announce completion, cancellation, or transfer only after the tool returns success.
+
+brains:
+  default: deepseek-flash-max
+  ping_ttl_s: 3
+  items:
+    - id: deepseek-flash-max
+      arch: cascade
+      label: DeepSeek V4.1 Flash (max)
+      socket: ${ALICE_STACK_DIR:-./runtime/alice-stack}/s/brains/deepseek-flash-max/brain.sock
+      brain_transcribes: true
+
+tts:
+  # Public-Domain CC0 LJSpeech v1.1 fixed English voice (Linda Johnson) with Fish S2-Pro BF16 (--base-only).
+  voice_dir: ${ALICE_VOICES_DIR:-./voices/alice_ljspeech_cc0/en}
+  voice_name: AliceEnglish
+  chunk_ramp: [5, 10]
+  multilingual_style:
+    tag_languages: []
+    voice_languages: []
+
+style_director:
+  type: rules
+
+vad:
+  max3: {enabled: true, floor_dbfs: -30.0, plain_hold_frames: 8}
+  speech_gate:
+    enabled: true
+    min_speech_dbfs: -29.0
+    floor_dbfs: -62.0
+    rms_window_frames: 10
+    floor_window_frames: 188
+    floor_percentile: 25.0
+  word_layer:
+    enabled: true
+    mode: punion
+    models_dir: ${ALICE_SHERPA_MODELS_DIR:-./models/sherpa-onnx}
+    threads: 2
+    sync: false
+    by_lang:
+      en: {model: zf_en, precision: fp32, n_min: 3, S: 1.0, pre: 1.5, post: 0.4, lat: 0.03, delta: 0.2, T: 0.45, floor_db: null}
+
+endpoint:
+  speech_threshold: 0.5
+  onset_frames: 2
+  confirm_frames: 3
+  candidate_silence_ms: 200
+  recheck_interval_ms: 400
+  complete_threshold: 0.5
+  max_incomplete_wait_ms: 4500
+
+controller:
+  reply_language: en
+  input_language: auto
+  ear_language: en
+  language_rule: false
+  language_reminder: false
+  language_guard: false
+  clock_line: false
+  continuation_note: localized
+  timezone: ""
+  max_new_tokens: 512
+  first_fragment_tokens: 10
+  sampling: {temperature: 0.0}
+  history_max_items: 0
+  history_token_budget: 65536
+  merge_user_turns: true
+  use_reply_transcript: true
+  brain_transcribes: true
+  transcriber: overlap
+  asr_auto_language: false
+  asr_short_prior: false
+  asr_prior_measure: speech
+  overlap_asr_prior: false
+  strip_markdown_for_tts: true
+  tail_backchannel_grace_s: 0.35
+  thinking_safe_duplex: true
+  silent_busy_min_speech_ms: 450
+  thinking_keepalive_s: 4.0
+  thinking_keepalive_repeat_s: 4.5
+  thinking_keepalive_max: 8
+  thinking_keepalive_clock: input
+  empty_generation_retry: true
+  overlap_echo_filter: false
+  overlap_accumulate: true
+  overlap_merge_gap_ms: 600
+  overlap_accum_cap_s: 3.0
+  overlap_turn_end_wait_ms: 300
+  overlap_absorb_ignore: true
+  overlap_absorb_max_s: 1.6
+  overlap_absorb_backchannel_max_s: 2.0
+  overlap_rejudge_ms: 400
+  overlap_deadline_accumulate: true
+  overlap_deadline_backchannel_ms: 2000
+  barge_in_ms: 700
+  overlap_decision_ms: 1200
+  first_audio_onset_wait_ms: 250
+  fresh_reply_yield_ms: 700
+  fresh_reply_drop_s: 0.6
+  fresh_reply_max_misses: 0
+  interrupt_nowait: true
+  turn_trace: true
+  turn_preroll_ms: 1500
+  tts_sentence_mode: continue
+  tts_multilingual_skip_director: true
+  hold_precise_sleep: true
+  history_interrupted_suffix: " ..."
+  bare_retry: false
+  unanswered_note: true
+  cut_switch_note: true
+  repeat_cut: true
+  repeat_cut_mode: opening
+  language_switch_hint: false
+  overlap_judge:
+    model: builtin:overlap_textclf_v3en.json
+    default_language: en
+    latin_language: en
+    backchannel_closed_class: []
+    stop_interrupts: true
+    en_closed_backchannel_downgrade: true
+  incomplete_probe: true
+  incomplete_model: builtin:eou_textclf_v2en.json
+  incomplete_latin_language: en
+  incomplete_tail_s: 3.0
+  incomplete_max_tokens: 24
+  turn_vote: {langs: [en], shadow_langs: [], floor_ms: 640, threshold: 0.10}
+  turn_model:
+    voxturn:
+      socket: ${VOXTURN_SOCK:-./runtime/alice-stack/s/turn/voxturn.sock}
+      languages: [zh, en, ja]
+      complete_threshold: 0.7
+      recheck_interval_ms: 200
+      timeout_ms: 150
+      per_language:
+        zh: {complete_threshold: 0.7, recheck_interval_ms: 200}
+        ja: {complete_threshold: 0.6, recheck_interval_ms: 400}
+        en: {complete_threshold: 0.7, recheck_interval_ms: 200}
+      auto_no_prior: {complete_threshold: 0.7, recheck_interval_ms: 200}
+  pause_policy:
+    release_table: [[0.0, 800], [0.289, 2500]]
+    release_table_en: [[0.0, 800], [0.8963, 2500]]
+    cancel_unsent: true
+    cancel_unsent_max_s: 4.0
+    question_ms_en: 800
+    dual_key:
+      langs: [en, ja]
+      model: voxturn
+      ceiling: {en: 0.97, ja: 0.97}
+      writes: false
+    probe_fail_ms: 800
+  resume:
+    enabled: true
+    resume_evidence: strong
+    tools_on_resume: true
+    pause_hold: true
+    hold_post_tool: true
+    hold_clock: input
+    pcm_tail: no_context
+  tools:
+    wait_release: writes
+    receipt: false
+    receipt_text: "Let me check."
+    receipt_wait_s: 1.0
+    receipt_wait_playback: true
+    receipt_playback_wait_s: 60.0
+    receipt_playback_stall_s: 22.0
+    receipt_playback_margin_s: 0.85
+    preamble_drain_strict: true
+    write_ignore_absorbed_backchannel: true
+    pure: [think, calc, calculate, date_calc, holiday_date, get_datetime]
+    eager:
+      - "get_*"
+      - "find_*"
+      - "list_*"
+      - "search_*"
+      - "check_*"
+      - "lookup_*"
+      - "read_*"
+      - "fetch_*"
+      - "view_*"
+      - "query_*"
+      - "inspect_*"
+      - "calculate*"
+      - "think*"
+  earfix: {enabled: false}
+  repair: {enabled: false}
+  overlap2:
+    enabled: true
+    second_look:
+      endpoint:
+        base_url: "${ALICE_JUDGE_URL:-http://127.0.0.1:19872/v1}"
+        model: qwen3.8-27b-bf16
+        timeout_s: 1.0
+        extra_body: {chat_template_kwargs: {enable_thinking: false}}
+      fewshot: true
+      yield_p: 0.7
+    decision_yield_p: 0.9
+    answer_echo_max_chars: 8
+    confirm_after_question: true
+  addressee:
+    enabled: true
+    wait_ms: 250
+    judge_start: first_clause
+    judge_start_max_ms: 400
+    judge_start_held: transcript
+    wait_ms_held: 400
+    multi_party: false
+    repair_pass: false
+    speaker:
+      model: ${ALICE_CAMPP_MODEL:-./models/campplus/campplus_cn_common.onnx}
+      min_voiced_s: 1.0
+      crop_s: 1.0
+      threshold: 0.32
+      ema: 0.2
+      calibrate: true
+      cold_threshold: 0.28
+      band_lo: 0.15
+      calib_min_turns: 1
+      calib_quantile: 0.2
+      calib_margin: 0.10
+      louder_db: 3.0
+      quieter_db: 15.0
+      quieter_no_yield: true
+      weak_main_quiet: {enabled: true, sim_cap: 0.44}
+    judge:
+      endpoint:
+        base_url: "${ALICE_JUDGE_URL:-http://127.0.0.1:19872/v1}"
+        model: qwen3.8-27b-bf16
+        timeout_s: 1.0
+        extra_body: {chat_template_kwargs: {enable_thinking: false}}
+      fewshot: true
+      context: prev
+      require_her_prev: true
+      examples_en:
+        - ["It should stay sunny all day today.", false, "So I can hang the laundry outside then?", "Y"]
+        - ["Next, you'll want to preheat the oven…", true, "Hey Mike, can you turn the TV down a little?", "N"]
+        - ["To brew it, first heat the water…", true, "Ugh, where did I leave my keys?", "N"]
+        - ["I can go over your plans for tomorrow.", false, "What time does it start again?", "Y"]
+        - ["That song came out in the nineties.", false, "Who did you say sang it?", "Y"]
+        - ["Then knead the dough until it's smooth…", true, "Buddy, don't touch that, it's hot.", "N"]
+        - ["It's supposed to rain tomorrow morning.", false, "Honey, she says it'll rain tomorrow, take an umbrella.", "N"]
+        - ["We could start by making a short list.", true, "Wait, different topic, help me find a train ticket.", "Y"]
+        - ["Let me know if you need anything else.", false, "Yeah, I'm on my way, I'll see you in ten.", "N"]
+        - ["Octopuses have three hearts, by the way.", false, "Huh, why three?", "Y"]
+    thresholds:
+      strict_p: 0.01243
+      strict_p_after_resay: 0.00522
+      other_respond_p: 0.30
+      uncertain_respond_p: 0.30
+      other_timeout_pass: false
+      strict_p_idle_main: 0.0003
+      clarify_pass: true
+      uncertain_respond_p_idle: 0.30
+    repeat: {window_s: 10, min_sim: 0.5, register_voice: true, skip_merged: true}
+    t0_speaker_veto: {enabled: false}
+    split:
+      hold_draft_until_audio: true
+      joint_verdict: true
+      restore_cancelled: true
+      window_s: 3.0
+      piece_set_resume: true
+      pending_wait_ms: 300
+  harness:
+    enabled: true
+    tools: []
+    max_tool_rounds: 24
+    tool_dedupe: name_args
+    tool_write_serial: true
+    exclude_used_tools: false
+    rules_mode: none
+    notification_rules: false
+    client_tools:
+      enabled: true
+      max_tools: 128
+      timeout_s: 60
+      max_result_bytes: 262144
+      name_prefix: ""
+      name_pattern: "^[A-Za-z0-9_-]{1,64}$"
+      prompt_note: false
+      check_arguments: false
+      result_text_key: text
