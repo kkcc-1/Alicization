@@ -1,0 +1,17 @@
+# Pause handling v2 (W10, internal architecture): overlay on the new-ear turn-taking (ears_qwen3asr.yaml).
+# The candidate picks it up with ONE line in harness_candidate.yaml: `extends: ears_qwen3asr.yaml` -> `extends: pause_v2.yaml`.
+#  - release_table: the first reply audio waits until this much silence (ms, from the user's last voiced frame) has passed
+#    when the end-of-utterance classifier's p is at least the row's value; W8 held a flagged reply until 1.8 s after
+#    turn_end (~2.0 s of silence), which let 2-second mid-clause pauses through
+#  - cancel_unsent: the user resumes before any reply audio went out -> the reply is dropped silently and regenerated
+#    with the continuation (W8 did this only while holding or within 300 ms of turn_end)
+#  - question_ms: a Japanese transcript that ends in a question mark is released at once (the classifier flags
+#    elliptical questions such as 「おすすめは？」 as unfinished)
+extends: ears_qwen3asr.yaml
+controller:
+  pause_policy:
+    release_table: [[0.289, 2500]]        # the classifier's cost-tuned threshold (ja), as before; longer release
+    release_table_zh: [[0.554, 2500]]     # zh: the model's own 2 % false-alarm point (extra.fa2_threshold); 0.224 held 19 % of zh_sent
+    cancel_unsent: true
+    cancel_unsent_max_s: 4.0
+    question_ms: 0                        # ja transcript ending in ？ = a question: never held (「〜のコツは？」 p=.81)

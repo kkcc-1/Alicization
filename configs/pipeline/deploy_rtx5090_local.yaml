@@ -1,0 +1,83 @@
+# Local Single-GPU Profile (100% Local Zero-Cloud Stack — Default Qwen3.8-27B).
+#
+# ZERO external cloud APIs (no DeepSeek / Gemini / OpenAI / Anthropic / OpenRouter routes).
+# Every LLM call (main brain, reasoning solver, memory consolidation, translation) targets the
+# local loopback vLLM server on 127.0.0.1:${QWEN38_PORT:-18882} with single-GPU QoS
+# (local_gpu_qos: true) deferring background calls while TTS is active or client buffer < 0.60 s.
+#
+# Measured VRAM (Technical Report Table 7):
+#   * Local 4-bit 27B LLM alone: 26.8 GiB steady.
+#   * Single-card 27B 4-bit full stack: 43.1 GiB steady / 46.1 GiB peak -- needs a 48 GB card or two-card split.
+#   * Single-card 27B FP8 / BF16 full stack: fits 80 GB (FP8) or >= 100 GB (BF16).
+#   * Single-card 4B full stack (Qwen3-4B-Instruct-2507-FP8): 28.2 GiB steady / 30.7 GiB peak -- fits 32 GB.
+#   Components: unified trilingual Alice-TTS (BF16 slow + FP32 unmerged LoRA + codec offload, max_seq=2048);
+#   Qwen3-ASR-1.7B FP8 per-channel + 512 MiB KV + --coalesce; optional VoxTurn or CPU SmartTurn v3.2 ONNX.
+#
+# Launch sequentially with: PROFILE=local bash scripts/deploy_rtx5090.sh start
+# (on a card under 48 GB the script refuses 27B; use
+#  LOCAL_LLM_MODEL=Qwen/Qwen3-4B-Instruct-2507-FP8 LOCAL_LLM_SERVED_NAME=qwen3-4b, or PROFILE=hybrid)
+extends: deploy_v28_proactive_companion.yaml
+name: deploy_rtx5090_local
+
+brains:
+  default: ${DEPLOY_DEFAULT_BRAIN:-qwen38}
+  ping_ttl_s: 3
+  items:
+    - id: qwen38
+      arch: cascade
+      label: Qwen3.8-27B
+      note: 本地 vLLM · 默认
+      socket: ${DESK_DEPLOY:-./deploy}/s/brains/qwen38/brain.sock
+      brain_transcribes: true
+      spoken_time: true
+
+controller:
+  style_dedicated_executor: true
+  style_prefetch: true
+  prefix_prime: true
+  async_turn_score: true
+  local_gpu_qos: true
+  local_gpu_low_buffer_s: 0.60
+  perf_trace: true
+
+  repair:
+    enabled: false
+    escalate:
+      enabled: false
+      llm: null
+
+  harness:
+    web_search:
+      enabled: false
+      llm: null
+      grounded: null
+    memory:
+      kwargs:
+        dir: ${DESK_DEPLOY:-./deploy}/data/memory
+        consolidate:
+          llm:
+            preset: vllm-local
+            base_url: "http://127.0.0.1:${QWEN38_PORT:-18882}/v1"
+            model: "${LOCAL_LLM_SERVED_NAME:-qwen3.8-27b}"
+            extra_body: {chat_template_kwargs: {enable_thinking: false}}
+        background: {gate: true, max_concurrent: 1, yield_wait_s: 5, cooldown_s: 30}
+    office:
+      enabled: false
+    reason:
+      enabled: true
+      llm:
+        preset: vllm-local
+        base_url: "http://127.0.0.1:${QWEN38_PORT:-18882}/v1"
+        model: "${LOCAL_LLM_SERVED_NAME:-qwen3.8-27b}"
+        extra_body: {chat_template_kwargs: {enable_thinking: false}}
+
+translate:
+  enabled: true
+  target: zh
+  default_on: true
+  llm:
+    preset: vllm-local
+    base_url: "http://127.0.0.1:${QWEN38_PORT:-18882}/v1"
+    model: "${LOCAL_LLM_SERVED_NAME:-qwen3.8-27b}"
+    extra_body: {chat_template_kwargs: {enable_thinking: false}}
+  fallback_llm: null

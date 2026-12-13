@@ -1,0 +1,50 @@
+# Desk assistant with Persona & Memory System v2.2 (Long-Horizon + Offline Dreaming).
+#
+# Extends configs/pipeline/desk_persona_memory_v2.yaml (V25 v2.1) with the three-way converged P0 + P1 upgrades:
+# - P0 zero-LLM long-horizon fixes: 3-zone priority preload (identity / pinned care+health / heat-ranked rest),
+#   re-mention TTL renewal (confirmed_ts), retrieval hit observability, cold raw-turn archival (protects 40 ms
+#   op=patch budget at 10k-50k turns), scoped consolidation prompt, full mem_ops audit, strict summary guard
+# - P0/P1 offline dreaming (AUTH['dream'] = 0, lowest authority, reversible mem_ops with run_id, defers when busy):
+#   D1 evidence-anchored verify (visible evidence view, shadow or quarantine),
+#   D2 cross-session duplicate/contradiction reconcile (memory_conflicts excluded from affirmative preload),
+#   D3 pure derived read-only SQLite topic projections with server-side expansion (zero extra hot-path LLM)
+# - Aligned selfcheck (diagnostic-only opening=0, gate-aware, persona-scoped, failed-probe cap)
+extends: desk_persona_memory_v2.yaml
+name: desk_persona_memory_v22
+
+controller:
+  harness:
+    memory:
+      kwargs:
+        retrieve:
+          archive_turns_after_days: 30
+          expand_topics: true
+          record_hits: true
+        preload:
+          priority_zones: true
+          topic_index: false
+        consolidate:
+          prompt: v22
+          confirm_on_duplicate: true
+          scoped_prompt: true
+          scoped_max_facts: 40
+          audit_ops: true
+          strict_summary_guard: true
+        selfcheck:
+          enabled: false
+          align_v2: true
+          opening: 0
+          max_failed: 100
+        dream:
+          enabled: true
+          shadow: true
+          verify_on_session_end: true
+          reconcile_enabled: true
+          reconcile_min_sessions: 5
+          reconcile_min_sim: 0.78
+          reconcile_max_pairs: 12
+          topics_enabled: true
+          topics_min_members: 2
+          topics_use_llm: false
+          max_calls_per_user_day: 4
+          policy_version: dream-v1

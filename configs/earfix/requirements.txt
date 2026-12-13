@@ -1,0 +1,17 @@
+# envs/earfix: the earfix worker's environment (python -m alicization.earfix.worker; internal architecture).
+# Python 3.12. Build:
+#   source scripts/env.sh
+#   uv venv ./.venv --python 3.12
+#   uv pip install --python ./.venv/bin/python -r configs/earfix/requirements.txt
+# Licences: sudachipy, sudachidict-core, opencc: Apache-2.0; pypinyin, jieba, rapidfuzz: MIT; httpx, h2, numpy: BSD;
+# pyyaml: MIT. Never install these into the shared .venv / envs/asr / envs/stepaudio.
+sudachipy==0.7.0
+sudachidict-core==20261015
+pypinyin==0.55.0
+jieba==0.42.1
+opencc==1.4.2
+rapidfuzz==3.14.6
+httpx==0.28.1
+h2==4.4.1
+pyyaml==6.0.3
+numpy==2.5.4

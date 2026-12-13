@@ -1,0 +1,59 @@
+# Proactive Companion AI + ACP Background Agents + Long-Task Presence Check (Desk Profile).
+#
+# Combines Proactive Companion (Memory, Crisis Guard, Persona Fillers, Proactive Engine) with:
+#   - Decoupled multi-backend ACP AgentTaskHost (Claude Code, Codex, AGY + Desktop client_agent.*)
+#   - Adaptive 3-Level Routing (L0 Direct / L1 Strong Reasoning `think` / L2 Deep Task `handoff`)
+#   - Batch-Aware Long-Task Presence Check ("你在吗？" -> affirm -> speak summary; harness.presence_check is the single
+#     presence authority so conversational_ux.presence_check_enabled is explicitly disabled here).
+#
+# Benchmark isolation: NEVER reference this file in Artificial Analysis (BBA), Full-Duplex-Bench,
+# tau-voice, or proactive benchmark suites. Starting with ALICIZATION_BENCH=1 refuses this config at startup.
+extends: desk_v28_proactive_companion.yaml
+name: desk_v28_proactive_companion_acp
+
+controller:
+  conversational_ux:
+    # Keep fillers, echo stripping, and crisis guard active; delegate long-task presence check solely to harness.
+    presence_check_enabled: false
+  harness:
+    reason:
+      enabled: true
+
+    background_agents:
+      enabled: true
+      state_path: ${DESK_DEPLOY:-./deploy}/data/agent_sessions.sqlite3
+      default_cwd: ${DESK_AGENT_CWD:-./deploy/workspace}
+      allowed_cwd_roots:
+        - ${DESK_AGENT_CWD:-./deploy/workspace}
+      default_backend: ${DESK_BACKEND:-claude}
+      require_subscription: true
+      strict_asking_mode: true
+      announce_permissions: all
+      max_active_tasks: 3
+      handoff_recent_turns: 3
+      prompt_note:
+        claude: >-
+          [Working Rules] For read-only inspection use Read / Glob / Grep tools instead of Bash (shell, writes, and
+          network actions require voice approval). Never read or print .env, secrets, API keys, or tokens. Report
+          only outputs and file changes you actually observed. End with a concise spoken-ready conclusion.
+        codex: >-
+          [Working Rules] Never read or print .env, secrets, API keys, or tokens. Report only outputs and file
+          changes you actually observed. End with a concise spoken-ready conclusion without dumping file paths or raw logs.
+        agy: >-
+          [Working Rules] Never read or print .env, secrets, API keys, or tokens. Report only outputs and file
+          changes you actually observed. End with a concise spoken-ready conclusion without dumping file paths or raw logs.
+
+    presence_check:
+      enabled: true
+      idle_s: 60.0
+      min_task_s: 60.0
+      long_idle_s: 180.0
+      confirm_window_s: 20.0
+      max_pings: 1
+      batch_grace_s: 120.0
+      ttl_s: 14400.0
+
+    client_agents:
+      enabled: true
+      command_timeout_s: 30.0
+      max_backends: 8

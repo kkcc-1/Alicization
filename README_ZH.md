@@ -1,0 +1,110 @@
+![Project Alicization — ALICE](docs/assets/readme/alicization-banner.webp)
+
+<p align="center">
+  <strong>ALICE</strong> 是一位全双工语音伙伴，拥有长期记忆和个人 Agent。
+</p>
+<p align="center">
+  <a href="#部署"><img src="docs/assets/readme/navigation/setup-zh.svg" alt="开始部署"></a>
+  <a href="docs/Project-Alicization-Technical-Report.pdf" title="技术报告 (PDF)"><img src="docs/assets/readme/navigation/report-zh.svg" alt="技术报告"></a>
+  <a href="#情感语音"><img src="docs/assets/readme/navigation/tts.svg" alt="Alice-TTS"></a>
+  <a href="AGENT_GUIDE.md"><img src="docs/assets/readme/navigation/customize-zh.svg" alt="模块定制"></a>
+  <a href="README.md"><img src="docs/assets/readme/navigation/language-zh.svg" alt="English"></a>
+</p>
+
+## <picture><img src="docs/assets/readme/navigation/section-voice.svg" width="36" align="top" alt=""></picture>全场景语音系统
+
+从桌面陪伴、直播互动到[电话客服](https://github.com/kkcc-1/Alicization/tree/customer-service)，ALICE 都能边说边听。语音识别和轮次判断并行进行。你说「嗯嗯」，她会继续讲。你打断她，未播出的回答会被取消，对话历史只保留你听到的部分。
+
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/readme/voice-flow-static.png">
+    <img src="docs/assets/readme/voice-flow.svg" alt="语音经识别、对话和合成后播出。轮次判断并行控制播放，后台任务和会后记忆整理异步执行。" width="780">
+  </picture>
+</p>
+
+<details open>
+<summary><strong>完整系统架构动画 · 技术报告图 1</strong></summary>
+
+从底部的麦克风沿高亮路径向上看。青色是轮次控制，蓝色是文本，绿色是回复音频，紫色是后台任务。
+
+图中的研究配置采用 Qwen3.8-27B 和 EarFix。[V28 混合预设](#部署) 使用 DeepSeek Flash，默认关闭 EarFix。
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/architecture-overview.png">
+  <img src="docs/assets/readme/system-flow.svg" alt="从图底部的语音输入开始，跟随并行轮次控制、记忆、工具、流式合成和虚拟形象播放的完整路径。" width="100%">
+</picture>
+
+[论文原图，第 3 页](docs/Project-Alicization-Technical-Report.pdf#page=3) · [高清静态图](docs/assets/architecture-overview.png) · [模块地图](AGENT_GUIDE.md#1-quick-module-map-where-everything-lives)
+
+</details>
+
+### 语音评测
+
+**从用户说完到听见回答，中位耗时 589 毫秒**。在 FDB v2 的 400 场对话中，ALICE-Live 研究配置在快、慢两种语速下的中位数相同。[技术报告表 A.2，第 18 页](docs/Project-Alicization-Technical-Report.pdf#page=18)
+
+部分结果由我们实测，部分引自论文和模型报告。各系统评测协议有所不同，来源与测试条件见[技术报告第 4 页表 2](docs/Project-Alicization-Technical-Report.pdf#page=4)。
+
+[![38 种全双工及语音智能体配置对比。ALICE-Live 打断响应率为 90.5%，附和后续说率为 98.0%。](docs/assets/readme/voice-comparison.png)](docs/assets/readme/voice-comparison.png)
+
+### 情感语音
+
+<p align="center">
+  <img src="docs/assets/readme/alice-tts-emotions.webp" width="650" alt="ALICE 的开心、悲伤、惊讶和生气四种表情。">
+</p>
+
+Alice-TTS 能[在一句话中切换情绪](docs/Project-Alicization-Technical-Report.pdf#page=9)，也能耳语、笑出声或叹气。它以 **44.1 kHz** 流式合成语音，实测[首个音频块耗时 84 毫秒](docs/Project-Alicization-Technical-Report.pdf#page=9)。[日语](https://huggingface.co/kkcc-x/Alice-TTS)、[中文](https://huggingface.co/kkcc-x/Alice-TTS-ZH)和[英语](https://huggingface.co/kkcc-x/Alice-TTS-EN)适配器共用 Fish S2-Pro 底座，需申请权重访问权限；每句回复的情绪与笑声/叹气等副语言标记由多语情绪打标器 [Alice-Style-Tagger](https://huggingface.co/kkcc-x/Alice-Style-Tagger)（Apache-2.0，CPU 约 29 ms）自动驱动。
+
+[![日语盲测比较自然度、情感匹配、说话人相似度和听众偏好。Alice-TTS 综合 MOS 为 3.85。](docs/assets/readme/alice-tts-listening.png)](docs/assets/readme/alice-tts-listening.png)
+
+## <picture><img src="docs/assets/readme/navigation/section-memory.svg" width="36" align="top" alt=""></picture>记忆系统
+
+全双工实时语音对话无法接受动辄几百毫秒的记忆检索延迟。与通用文本记忆框架不同，ALICE 记忆系统专为**带有人物模板约束的语音伙伴**设计——在保证人设一致、减少 OOC 和按角色隔离保密记忆的前提下，将本地 CPU 检索压到 **26.5 ms**（查询阶段零大模型调用）。
+
+「我改喝咖啡了。」下次问起你喝什么，ALICE 能找到这次更新和你当时的原话。你可以置顶一条记忆，也可以让她忘掉。
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/alice-memory-architecture.png">
+  <img src="docs/assets/readme/memory-flow.svg" alt="对话提交后分两路异步写入，离线整理核对原话。下次提问时，五路 CPU 检索将当前角色的证据交给对话模型。" width="100%">
+</picture>
+
+**实时检索**在本地 CPU 上查询五路索引，无需调用大模型。**离线整理**在会话间隙用原始对话核对新事实，你一开口就暂停。[技术报告图 2，第 8 页](docs/Project-Alicization-Technical-Report.pdf#page=8) · [高清静态图](docs/assets/alice-memory-architecture.png)
+
+**LoCoMo10 · CPU 单线程预热后检索中位耗时 26.5 毫秒** · 第 1–4 类共 1,540 道题 · [技术报告表 4，第 8 页](docs/Project-Alicization-Technical-Report.pdf#page=8)
+
+[![ALICE Memory Fast 搭配 GPT-4o-mini 在 LoCoMo10 上的总体准确率为 77.08%，检索中位耗时为 26.5 毫秒。](docs/assets/readme/memory-retrieval.png)](docs/assets/readme/memory-retrieval.png)
+
+## <picture><img src="docs/assets/readme/navigation/section-agent.svg" width="36" align="top" alt=""></picture>个人 Agent
+
+「六点提醒我……还是改成七点吧。」ALICE 会等你说完再设提醒。在 [81 段工具调用测试](docs/Project-Alicization-Technical-Report.pdf#page=6)中，加入轮次控制后，违规次数从 **18 次降到 0 次**。8 次停顿测试均未提前执行写入。
+
+<p align="center">
+  <img src="docs/assets/readme/alice-agent.webp" width="760" alt="ALICE 听取请求、并行处理任务、返回结果。">
+</p>
+
+开启[后台 Agent](AGENT_GUIDE.md#recipe-g--add-a-tool-or-configure-acp-background-agents) 后，ALICE 可以把编程任务交给 Claude Code 或 Codex，继续和你聊天，等有了结果再告诉你。你可以指定工作目录并审批权限。
+
+### 主动关怀
+
+ALICE 遵守免打扰时段，你先开口时她会让你先说。在 [128 次隐私测试](docs/Project-Alicization-Technical-Report.pdf#page=9)中，没有出现跨角色记忆泄漏。
+
+[![对比启用和关闭 ALICE 模块时的主动搭话时机、角色扮演、情感支持和隐私表现。](docs/assets/readme/companion-comparison.png)](docs/assets/readme/companion-comparison.png)
+
+---
+
+## 部署
+
+把仓库地址和下面这段话交给你的编程 Agent。
+
+> 请按 [AGENT_GUIDE.md](AGENT_GUIDE.md) 部署 https://github.com/kkcc-1/Alicization 。先运行预检并默认安装满血版；如果无法安装满血版，必须先明确告知我不是满血版、列出所有降级项与影响并征得我同意后再继续。启动后请核验实际模型并测试一次语音回复，最后给我一份完整的配置报告。
+
+**准备环境**需要 Linux、Python 3.12、兼容 NVIDIA 显卡（本地默认 Qwen3.8-27B 需 ≥ 48 GB 显存；24–32 GB 显卡可配可选 DeepSeek API Key 跑混合档），以及 Alice-TTS 的 Hugging Face 访问权限。请在本地配置密钥。
+
+**请注意**，部署所用 GPU 的性能会明显影响语音交互的流畅度，因显存限制改用小模型或量化模型也可能降低推理能力。上文 ALICE-Live 的本地语音评测均采用[未量化配置](docs/Project-Alicization-Technical-Report.pdf#page=4)。
+
+**默认 V28 陪伴版（满血体验优先）**直接启用完整主栈——本地 **Qwen3.8-27B**、Qwen3-ASR-1.7B、三语 Alice-TTS + [Alice-Style-Tagger](https://huggingface.co/kkcc-x/Alice-Style-Tagger) 情绪打标器、VoxTurn、EarFix 专名纠错、CAM++ 声纹旁人过滤、重叠打断与回复修复、以及记忆 V4.1（与评测主配置一致，按显卡显存自动匹配 ≥ 96 GB 原生 BF16 / 80 GB FP8 / 48 GB AWQ-INT4）。24–32 GB 显存显卡可改用 `PROFILE=hybrid`（DeepSeek Flash API）或 32 GB 本地 4B 预设。小 ASR 可能听错人名和数字，4B 处理多步指令的能力也可能下降。
+
+[手动安装](docs/DEPLOY_ZH.md) · [核验运行配置](AGENT_GUIDE.md#verify-the-running-stack) · [网页使用指南](docs/DEPLOY_ZH.md#网页使用指南)
+
+[Apache-2.0](LICENSE) · [NOTICE](NOTICE) · [第三方许可](THIRD_PARTY_NOTICES.md) · [引用](CITATION.cff) · [参与贡献](CONTRIBUTING.md) · [安全](SECURITY.md)
+
+**Built with Fish Audio** · 商用时请替换 [Alice-TTS](third_party/fish_speech/LICENSE.md)、[Kujira 角色及衍生品牌图标](web/assets/kujira/credits.html)、测试音色和可选的 VoxTurn 模型，或单独取得授权。

@@ -1,0 +1,10 @@
+Package: @livliv-dev/player
+Version: 0.6.2
+License: Apache-2.0 (see LICENSE and NOTICE in this directory)
+Upstream Repository: https://github.com/livliv-dev/player
+Upstream Commit (characters): 58a5a4f
+NPM Tarball: https://registry.npmjs.org/@livliv-dev/player/-/player-0.6.2.tgz
+NPM Tarball SHA-256: 408b1259d675ff04d20207e64978337a901d2abc9b8f489fd3da6c79fe5628b6
+Included Files: Unmodified core ES module entry (index.js) and its 8 direct runtime chunks (113.5 KiB total, zero external dependencies).
+Excluded Files: Optional webcam face-tracking (MediaPipe CDN), VRM/Three.js, PNGTuber, and voice modules are not bundled.
+Modifications: None (upstream dist files are unmodified).

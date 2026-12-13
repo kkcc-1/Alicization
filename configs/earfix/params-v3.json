@@ -1,0 +1,158 @@
+{
+  "schema": "earfix-final-params/v3",
+  "chosen_on": "EarFix-v1.1 dev (2026-11-14); test numbers in the hand-back",
+  "match": {
+    "min_phones": 5,
+    "max_distance": 0.25
+  },
+  "lexicon": {
+    "domain_L1c": "configs/earfix/domain-l1c.json",
+    "domain_L1c_sha256": "59a9535a221a476ba17599d73b55682f7a3a7d07a41b9517e2ac13a437967cfa",
+    "note": "L0 here is the evaluation's persona + memory words; in the product L0 = persona card + the user's own words"
+  },
+  "judges": {
+    "no_context": {
+      "prompt": "alicization.earfix.choose.build_messages (library default, unchanged)",
+      "context_turns": 0,
+      "rewrite_only": {
+        "hi": 0.5
+      },
+      "two_thresholds": {
+        "lo": 0.25,
+        "hi": 0.3
+      },
+      "dev_v11": {
+        "rewrite_only_fixed": 169,
+        "two_fixed": 175,
+        "n": 200
+      },
+      "default": true
+    },
+    "context_p3": {
+      "system": "A speech recogniser transcribed what the user said. It sometimes mishears names and special terms as similar-sounding words. Decide which correction, if any, matches what the user most likely said, judging from meaning, the situation and what each candidate is. Answer with a single digit only.",
+      "persona_line": "ユーザーは、デスクトップの音声コンパニオン「アリス（ALICE）」と、日本語か中国語でおしゃべりしています。話題は日常、仕事、技術や趣味など何でもあります。",
+      "previous_line_when_none": "よければ、お話を聞かせてくださいね。",
+      "source_notes": {
+        "memory": "ユーザーの記憶にある名前（知人・よく話題にする場所や会社など）",
+        "character": "アニメ・ゲームのキャラクター名（一般の辞書）",
+        "work": "アニメ・ゲームなどの作品名（一般の辞書）",
+        "term": "アニメ・ゲームのファン用語（一般の辞書）",
+        "otaku_term": "アニメ・ゲームのファン用語（一般の辞書）",
+        "work_or_character": "アニメ・ゲームの作品名かキャラクター名（一般の辞書）",
+        "person": "実在の人名（一般の辞書：声優・作者など）",
+        "place": "作品の中の地名（一般の辞書）",
+        "org": "作品の中の組織名（一般の辞書）"
+      },
+      "self_names": [
+        "アリス",
+        "ALICE",
+        "爱丽丝"
+      ],
+      "relations_from": "configs/personas/alice.yaml relations[].who (first sentence)",
+      "example_messages": [
+        {
+          "role": "system",
+          "content": "A speech recogniser transcribed what the user said. It sometimes mishears names and special terms as similar-sounding words. Decide which correction, if any, matches what the user most likely said, judging from meaning, the situation and what each candidate is. Answer with a single digit only."
+        },
+        {
+          "role": "user",
+          "content": "【状況】ユーザーは、デスクトップの音声コンパニオン「アリス（ALICE）」と、日本語か中国語でおしゃべりしています。話題は日常、仕事、技術や趣味など何でもあります。\n【アリスの直前の言葉】よければ、お話を聞かせてくださいね。\n【ユーザーの発話（音声認識の結果）】爱丽思，你今天心情怎么样？\n【選択肢】\n0: どれでもない（聞こえたとおりで正しい）\n1: 「爱丽思」は本当は「爱丽丝」（ai4 li4 si1） ― アリス自身の名前\n答え（数字一文字）："
+        }
+      ],
+      "rewrite_only": {
+        "hi": 0.8
+      },
+      "two_thresholds": {
+        "lo": 0.45,
+        "hi": 0.8
+      },
+      "dev_v11": {
+        "rewrite_only_fixed": 160,
+        "two_fixed": 171,
+        "n": 200
+      },
+      "default": false
+    }
+  },
+  "decision_rule": "p = max non-zero option prob; p >= hi and p > p('0') -> rewrite span with the entry's writing in the sentence language (note.apply_rewrite(..., lang=)); lo <= p (< hi, or p <= p('0')) -> keep text, add note_line; else nothing",
+  "note_line": {
+    "default": false,
+    "ja": "（聞き取りメモ：「{heard}」は「{write}（{reading}）」の聞き違いかもしれません）",
+    "zh": "（听写提示：「{heard}」可能是「{write}」的误听）"
+  },
+  "curate_default": {
+    "add_terms": true,
+    "add_aliases": false
+  },
+  "revision": "v3 (2026-11-14): coordinator decision after round 4 - judge default S (switch; context judge threshold 0.7 when a persona candidate is present, else no-context 0.5). By the pre-written rule N would be chosen; S chosen for product reasons (same cost, persona traps 0/16 changed, fixes her own name). Chinese tightening and terms-only curation kept.",
+  "defaults": {
+    "judge": "S",
+    "judge_prompt": "alicization.earfix.choose.build_messages (library default), context_turns 0",
+    "rewrite_threshold": 0.5,
+    "rewrite_rule": "p = max non-zero option prob; rewrite when p >= 0.5 and p > p('0'); write the entry in the sentence language (note.apply_rewrite(..., lang=))",
+    "note": false,
+    "match": {
+      "ja_and_default": {
+        "min_phones": 5,
+        "max_distance": 0.25
+      },
+      "zh": {
+        "persona_and_user_layers": {
+          "min_phones": 5,
+          "max_distance": 0.15
+        },
+        "domain_L1": {
+          "min_phones": 5,
+          "max_distance": 0.1
+        },
+        "how": "for a Chinese transcript run find_candidates per layer with its config, merge (alias hits first, then distance), keep 3 distinct entries; the layers are persona/L0, the user's own lexicon, and the domain L1c"
+      }
+    },
+    "curate": {
+      "add_terms": true,
+      "add_aliases": false,
+      "model": "local Qwen3.8 (earfix.curate.extract_terms)"
+    }
+  },
+  "two_thresholds_default": false,
+  "test_v11_numbers": {
+    "text_fixed_base_retrieval": 80.5,
+    "text_fixed_zh_tightened": 79.0,
+    "zh_C_hit_pct": [
+      75.9,
+      27.6
+    ],
+    "dialog_zh_hit_pct_dev": [
+      60.0,
+      9.1
+    ]
+  },
+  "persona_judge": {
+    "default": "S",
+    "modes": {
+      "N": {
+        "desc": "no-context judge only",
+        "no_context_threshold": 0.5
+      },
+      "S": {
+        "desc": "switch: if any candidate entry is from the persona lexicon (category persona), judge with the context prompt (judges.context_p3), else N",
+        "context_threshold": 0.7,
+        "no_context_threshold": 0.5
+      },
+      "U": {
+        "desc": "union: run both; rewrite if either passes its threshold; different picks -> higher probability",
+        "context_threshold": 0.85,
+        "no_context_threshold": 0.5,
+        "latency": "max of the two (calls in parallel)"
+      }
+    },
+    "chosen_on": "EarFix-v1.1 dev, controls rewritten <=1 %, traps <=3 %; test numbers are optimistic (comparison added after seeing N and context results on test)",
+    "results": "results/e8/pj-summary.json",
+    "config_hint": {
+      "persona_judge": {
+        "mode": "switch",
+        "rewrite_min_prob": 0.7
+      }
+    }
+  }
+}

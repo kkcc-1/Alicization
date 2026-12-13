@@ -1,0 +1,41 @@
+# 24–32 GB GPU Fallback — Profile H (V28 Proactive Companion + DeepSeek Flash API + Local Audio).
+#
+# Keeps V28 Proactive Companion, Memory v4.1, web search, auto-search, VoxTurn (optional on 32 GB),
+# and unified trilingual Alice-TTS while disabling the local-Qwen3.8-27B judge hooks so 24–32 GB
+# cards run cleanly with ~18.5–23.5 GiB steady VRAM.
+#
+# Launch with: PROFILE=hybrid DEPLOY_DEFAULT_BRAIN=flash bash scripts/deploy_rtx5090.sh start
+extends: deploy_v28_proactive_companion.yaml
+name: deploy_rtx5090_hybrid
+
+brains:
+  default: ${DEPLOY_DEFAULT_BRAIN:-flash}
+  ping_ttl_s: 3
+  items:
+    - id: flash
+      arch: cascade
+      label: DeepSeek Flash
+      note: API · 24–32 GB 混合档
+      socket: ${DESK_DEPLOY:-./deploy}/s/brains/flash/brain.sock
+      brain_transcribes: true
+      gate_host: api.deepseek.com
+
+controller:
+  local_gpu_qos: true
+  local_gpu_low_buffer_s: 0.60
+  earfix:
+    enabled: false
+  overlap2:
+    enabled: false
+  addressee:
+    enabled: false
+    speaker:
+      model: null
+  repair:
+    enabled: false
+  harness:
+    reason:
+      enabled: false
+
+translate:
+  fallback_llm: null

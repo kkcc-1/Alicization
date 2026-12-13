@@ -1,0 +1,1024 @@
+{
+ "format": "livliv-model",
+ "version": 4,
+ "name": "Kujira",
+ "meta": {
+  "generator": {
+   "name": "livliv.ai"
+  },
+  "created": "2026-11-05T09:51:41Z",
+  "author": {
+   "name": "上善无形, ZipZipPipe"
+  },
+  "license": {
+   "id": "CC-BY-NC-SA-4.0",
+   "url": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+   "text": "CC BY-NC-SA 4.0: see CREDITS.md beside the characters."
+  },
+  "watermark": {
+   "kind": "livliv",
+   "center": false
+  }
+ },
+ "requires": [],
+ "files": {
+  "avatar": "avatar.webp"
+ },
+ "canvas": [
+  1024,
+  1536
+ ],
+ "profile": {
+  "id": "anime_half",
+  "facing": "front",
+  "glasses": false
+ },
+ "rig": {
+  "parts": [
+   {
+    "kind": "cheek",
+    "id": "cheek_L",
+    "center": [
+     418.5,
+     445.5
+    ],
+    "radius": [
+     63.0,
+     85.8
+    ],
+    "core": 0.4,
+    "reach": 18.2,
+    "inward": 0.4,
+    "press": 0.45,
+    "squish": 0.5,
+    "hz": 5,
+    "damp": 0.3,
+    "cuts": [
+     {
+      "axis": "y",
+      "from": 429.0,
+      "to": 450.4
+     },
+     {
+      "axis": "x",
+      "from": 508.0,
+      "to": 450.4
+     }
+    ],
+    "mask": {
+     "origin": [
+      352,
+      356
+     ],
+     "step": 4,
+     "size": [
+      34,
+      45
+     ],
+     "data": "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"
+    }
+   },
+   {
+    "kind": "cheek",
+    "id": "cheek_R",
+    "center": [
+     610.8,
+     433.0
+    ],
+    "radius": [
+     65.7,
+     100.8
+    ],
+    "core": 0.4,
+    "reach": 20.7,
+    "inward": 0.4,
+    "press": 0.45,
+    "squish": 0.5,
+    "hz": 5,
+    "damp": 0.3,
+    "cuts": [
+     {
+      "axis": "y",
+      "from": 404.0,
+      "to": 429.2
+     },
+     {
+      "axis": "x",
+      "from": 524.5,
+      "to": 582.0
+     }
+    ],
+    "mask": {
+     "origin": [
+      544,
+      332
+     ],
+     "step": 4,
+     "size": [
+      35,
+      52
+     ],
+     "data": "DBYkN05le42YnZqRgnBcSDYmGxIMCAYEAwIDBAgQHjFMa40MFSM0SV9zhJCWlY+EdWRRQDElGxQPCwgGBAQFCREfM01tjwwVIjNGWm19iZGTkIh8bl5PQDMpIBkTDwsIBwcLEiA0T2+RDRYjM0ZabHyJkpaVkIh9cGJURzsxKCAZEw4LCgwUITZRcZMQGic4TGBzg5GaoKGfmZCGem1gU0g8MigfFxEODxYjN1NzlBQgL0JXbICRn6mvsrGtp5+UiXxwYlVIOi4iGRMSGCQ5VHSWGig7UGd9kqSxu8LFxcO+uK+lmo2AcWFQPy8iGRYaJjpVdZciM0hgeZGmt8XO1NfY1tPOyL+1qpyMemZRPSwgGhwnOlZ2lytAWHKNpbrK1t7j5ufm5ODc1c3CtaWRe2JLNiYeHig7VnaYNk5ohJ+3ytnk6u/x8fHw7erl3tXJuaSMcVY+LCEgKTxXd5hDXXmVsMbY5e3z9vf4+Pf28/Dr49fHsph7XkMvJCIqPVh3mVFtiaW+0+Lt9Pj6+/z8+/r59vLr4NC6n4FiRjElIys+WHiaYn6atMvd6vP4+/39/v79/fz69u/l1L6ig2NHMSUjLD9aept0j6rC1uXw9/v9/v7+/v7+/fv48ebVvqKCYkUwJSMtQFx8nYehus/g7PT5/P7+//////79/Pjx5dS8n35eQy8kJC5CXn+fm7PI2ujx+Pv9/v///////v379+/j0LiaeVo/LCMkMEVigqOwxNXk7vb6/f7////////+/fr17d/LspNzVTsqIiUySGaGp8PT4ez0+fz9/v///////v78+fPp2sWqi2xONyciJjVNaour1eHq8vj7/f7////////+/fr27+PSu6CBYkcyJSEoOVFwkbDj6/L3+v3+/v///////v37+PLp28iwk3VYPywiISo9V3aXte7z9/r8/v7///////7+/Pn17eHRu6GFZ0w2Jh8hLUFdfZ279vj7/P7+/////////v379/Dm18SskXRZQC0hHSIxR2SEpMH6/P3+/v////////79/Pjz6t3LtZyAZEo0JRwcJDVNa4yrx/39/v7//////////v369u7j076mim5TPCoeGRwnOlRzlLLM/v7///////////79/Pjy6dvIsZZ6XkUwIRkXHStBXXycutL//////////////v369u7j0r2kh2pPOCYbFRcgMUhmhqXB2P////////////79/Pjz6tzKspd6XUQvHxYUGSU4UW+Prsjd/////////////v369u/k1cCojG5TOicbFBUcK0Bbepq30OL///////////79/Pjz6t3MtpyAZEkzIhgUFyEySmaGpcDX5////////////v369u7j1MGqj3RZQCweFhUbJztVc5Kvyd3r//////////7+/Pnz6tzLtZyCZ044JxsWGCAwRmGAnrrS4+///////////v379/Dl1sKqj3RbQzAiGRcbJzlSb42rxdrp8//////////+/fv27uLQuqGFalE7Kh4YGSEwRV99m7fP4e72//////////79+vXt4M63nH9kSzYnHRoeKDpSboypw9jn8vj//////////v369u3gzrabfmJJNScfHiQyRmB9m7bO4O31+v/////////+/fv27uLQuZ6CZUw4KiMkLT5UcI2pw9jn8fj8//////////79+/fw5NO9o4ZqUT0vKi05S2SAnbjO4O31+v3//////////v37+PHm1sGni25VQjYyOEZbdZGsxdnn8vj8/f/////////+/fv38ebWwaiMcFhGPDxEVWyHorvR4u71+v3+/////////v79+vbv5NO+pYluWElCRlJmfpiyydvp8vj8/v7///////7+/fv48+rezLadgmlWS0lRYXeQqsHV5O/2+/3+///////+/v37+PTt49TBqpF4YlNMT1xwiKK6z9/s9Pn8/v7//////v79+/j07eTXxrKagmtZTk5WaH+Yssja6PH4+/3+//////79/Pv48+3k18i1n4dwXE9KT11zjKe/1OPu9vr9/v////7+/fz69/Ls4tbHtZ+Jcl1NRUVQY3yYs8rd6vP5/P7+/////fz7+fXw6uDUxbOeiHFcSz87QVBng6C70uPv9vv9/v/////8+vfz7ufd0cKwm4VvWkc5MjI8TmiGpcHX5/L4/P7+//////j18evj2cy9q5eCbFdENSonKzdMaIinw9np8/n8/v//////8u3m3tPGtqWSfWhUQTElHx4kM0lmhqbC2enz+fz+///////o4djMvq+dindjUD4uIhkVFx8vRmKDo7/W5/L5/P7//////9nQxLamlIFvXEo6Kx8WEQ8SGypBXX2dutLk8Pf7/f7/////xbqrm4p4ZlRDNCccFA4LCg4XJjtWdZWzzN/s9fr9/v////4="
+    }
+   }
+  ],
+  "yaw": 0.33,
+  "pitch": 0.24,
+  "roll": 0.55,
+  "bulge": 0.85,
+  "hair": {
+   "front": [
+    140,
+    11,
+    0.022,
+    70,
+    7
+   ],
+   "back": [
+    28.8,
+    4.26,
+    0.06,
+    14.4,
+    2.71
+   ]
+  },
+  "hair_limit": 0.25,
+  "wind": 1,
+  "breath": 1,
+  "sway": 1,
+  "brow": 0.06,
+  "body": {
+   "yaw": 0.455,
+   "roll": 0.3,
+   "breath": 1.3,
+   "bust": 0
+  },
+  "bulge_extent": [
+   1.4,
+   1.35,
+   1,
+   1,
+   0.4
+  ],
+  "neck": {
+   "twist": 0.35,
+   "reach": 0.45
+  },
+  "jaw": 0.02
+ },
+ "anchors": {
+  "head": {
+   "cx": 518.5,
+   "cy": 362,
+   "rx": 152.5,
+   "ry": 193
+  },
+  "face": [
+   364,
+   277,
+   673,
+   574
+  ],
+  "neck_y": 553,
+  "top_y": 18,
+  "bottom_y": 1535,
+  "hair_root_y": 169,
+  "eyes": [
+   [
+    399,
+    386,
+    469,
+    431
+   ],
+   [
+    562,
+    363,
+    635,
+    406
+   ]
+  ],
+  "brows": [
+   [
+    398,
+    317,
+    462,
+    341
+   ],
+   [
+    540,
+    301,
+    630,
+    321
+   ]
+  ],
+  "brow_lines": [
+   {
+    "x": [
+     369.2,
+     380.3,
+     391.3,
+     402.4,
+     413.4,
+     424.5,
+     435.5,
+     446.6,
+     457.6,
+     468.7,
+     479.7,
+     490.8
+    ],
+    "bottom": [
+     341,
+     341,
+     341,
+     340,
+     333,
+     329,
+     326,
+     324,
+     324,
+     323,
+     323,
+     323
+    ],
+    "lid": [
+     385.4,
+     385.4,
+     380,
+     385,
+     380,
+     375,
+     373,
+     374,
+     377,
+     387,
+     367.4,
+     367.4
+    ]
+   },
+   {
+    "x": [
+     499.5,
+     515,
+     530.6,
+     546.1,
+     561.7,
+     577.2,
+     592.8,
+     608.3,
+     623.9,
+     639.4,
+     655,
+     670.5
+    ],
+    "bottom": [
+     321,
+     321,
+     321,
+     310,
+     308,
+     306,
+     309,
+     310,
+     316,
+     318,
+     318,
+     318
+    ],
+    "lid": [
+     359,
+     359,
+     359,
+     348,
+     363,
+     353,
+     346,
+     350,
+     355,
+     356,
+     356,
+     356
+    ],
+    "cap": [
+     1.5,
+     1.5,
+     1.5,
+     1.5,
+     23.2,
+     23.2,
+     23.2,
+     23.2,
+     23.2,
+     23.2,
+     23.2,
+     23.2
+    ]
+   }
+  ],
+  "jaw": {
+   "top": 460,
+   "chin": 553,
+   "half": 0,
+   "open": 0,
+   "round": 0,
+   "wide": 0
+  },
+  "chest": {
+   "cx": 518.5,
+   "cy": 909,
+   "rx": 258.324,
+   "ry": 106.92
+  }
+ },
+ "expressions": [
+  {
+   "id": "smile",
+   "label": {
+    "zh": "笑",
+    "zh-Hant": "笑",
+    "en": "Smile",
+    "ja": "笑顔"
+   },
+   "hotkey": "1"
+  },
+  {
+   "id": "shy",
+   "label": {
+    "zh": "害羞",
+    "zh-Hant": "害羞",
+    "en": "Shy",
+    "ja": "照れ"
+   },
+   "hotkey": "2"
+  },
+  {
+   "id": "angry",
+   "label": {
+    "zh": "生气",
+    "zh-Hant": "生氣",
+    "en": "Angry",
+    "ja": "怒り"
+   },
+   "hotkey": "3"
+  },
+  {
+   "id": "sad",
+   "label": {
+    "zh": "难过",
+    "zh-Hant": "難過",
+    "en": "Sad",
+    "ja": "悲しい"
+   },
+   "hotkey": "4"
+  },
+  {
+   "id": "puffed",
+   "label": {
+    "zh": "鼓脸",
+    "zh-Hant": "鼓臉",
+    "en": "Puffed cheeks",
+    "ja": "ふくれっ面"
+   },
+   "hotkey": "5"
+  },
+  {
+   "id": "x_c748d9",
+   "label": {
+    "zh": "无语",
+    "zh-Hant": "無語",
+    "en": "Speechless",
+    "ja": "あきれ"
+   },
+   "hotkey": "6"
+  },
+  {
+   "id": "surprised",
+   "label": {
+    "zh": "惊讶",
+    "zh-Hant": "驚訝",
+    "en": "Surprised",
+    "ja": "驚き"
+   },
+   "hotkey": "7"
+  },
+  {
+   "id": "x_e9e777",
+   "label": {
+    "zh": "眨眼",
+    "zh-Hant": "眨眼",
+    "en": "Wink",
+    "ja": "ウインク"
+   },
+   "hotkey": "8"
+  },
+  {
+   "id": "laugh",
+   "label": {
+    "zh": "大笑",
+    "zh-Hant": "大笑",
+    "en": "Laughing",
+    "ja": "大笑い"
+   },
+   "hotkey": "9"
+  },
+  {
+   "id": "x_92dd39",
+   "label": {
+    "zh": "委屈",
+    "zh-Hant": "委屈",
+    "en": "Wronged",
+    "ja": "しょんぼり"
+   }
+  },
+  {
+   "id": "x_0b0b98",
+   "label": {
+    "zh": "得意",
+    "zh-Hant": "得意",
+    "en": "Smug",
+    "ja": "ドヤ顔"
+   }
+  },
+  {
+   "id": "x_ad5b9e",
+   "label": {
+    "zh": "困",
+    "zh-Hant": "睏",
+    "en": "Sleepy",
+    "ja": "眠い"
+   }
+  },
+  {
+   "id": "x_1d1974",
+   "label": {
+    "zh": "心动",
+    "zh-Hant": "心動",
+    "en": "Smitten",
+    "ja": "ときめき"
+   }
+  }
+ ],
+ "layers": [
+  {
+   "id": "back_hair",
+   "texture": "textures/back_hair.webp",
+   "x": 1,
+   "y": 14,
+   "w": 1021,
+   "h": 1376,
+   "group": "hair_back",
+   "depth": -0.35
+  },
+  {
+   "id": "body",
+   "texture": "textures/body.webp",
+   "x": 11,
+   "y": 400,
+   "w": 1007,
+   "h": 1136,
+   "group": "body",
+   "depth": 0
+  },
+  {
+   "id": "neck_shadow",
+   "texture": "textures/neck_shadow.webp",
+   "x": 448,
+   "y": 516,
+   "w": 141,
+   "h": 69,
+   "group": "head",
+   "depth": 0,
+   "role": "neck_shadow"
+  },
+  {
+   "id": "inner_hair",
+   "texture": "textures/inner_hair.webp",
+   "x": 222,
+   "y": 585,
+   "w": 570,
+   "h": 214,
+   "group": "hair_inner",
+   "depth": 0
+  },
+  {
+   "id": "face",
+   "texture": "textures/face.webp",
+   "x": 371,
+   "y": 165,
+   "w": 291,
+   "h": 395,
+   "group": "head",
+   "depth": 0
+  },
+  {
+   "id": "eye_L_skin",
+   "texture": "textures/eye_L_skin.webp",
+   "x": 389,
+   "y": 373,
+   "w": 101,
+   "h": 69,
+   "group": "head",
+   "depth": 0
+  },
+  {
+   "id": "eye_L_closed",
+   "texture": "textures/eye_L_closed.webp",
+   "x": 374,
+   "y": 344,
+   "w": 139,
+   "h": 110,
+   "group": "head",
+   "depth": 0,
+   "role": "lid_L"
+  },
+  {
+   "id": "eye_L",
+   "texture": "textures/eye_L.webp",
+   "mask": "textures/eye_L_mask.webp",
+   "x": 374,
+   "y": 352,
+   "w": 139,
+   "h": 102,
+   "group": "head",
+   "depth": 0,
+   "role": "eye_L",
+   "pivot": [
+    434,
+    413.9
+   ]
+  },
+  {
+   "id": "iris_L",
+   "texture": "textures/iris_L.webp",
+   "x": 412,
+   "y": 369,
+   "w": 64,
+   "h": 71,
+   "group": "head",
+   "depth": 0,
+   "role": "iris_L",
+   "pivot": [
+    434,
+    413.9
+   ],
+   "clip": "eye_L",
+   "range": [
+    13.3,
+    7.65
+   ]
+  },
+  {
+   "id": "eye_R_skin",
+   "texture": "textures/eye_R_skin.webp",
+   "x": 539,
+   "y": 349,
+   "w": 107,
+   "h": 68,
+   "group": "head",
+   "depth": 0
+  },
+  {
+   "id": "eye_R_closed",
+   "texture": "textures/eye_R_closed.webp",
+   "x": 527,
+   "y": 322,
+   "w": 135,
+   "h": 107,
+   "group": "head",
+   "depth": 0,
+   "role": "lid_R"
+  },
+  {
+   "id": "eye_R",
+   "texture": "textures/eye_R.webp",
+   "mask": "textures/eye_R_mask.webp",
+   "x": 527,
+   "y": 337,
+   "w": 130,
+   "h": 92,
+   "group": "head",
+   "depth": 0,
+   "role": "eye_R",
+   "pivot": [
+    598.5,
+    389.66
+   ]
+  },
+  {
+   "id": "iris_R",
+   "texture": "textures/iris_R.webp",
+   "x": 561,
+   "y": 348,
+   "w": 64,
+   "h": 69,
+   "group": "head",
+   "depth": 0,
+   "role": "iris_R",
+   "pivot": [
+    598.5,
+    389.66
+   ],
+   "clip": "eye_R",
+   "range": [
+    13.870000000000001,
+    7.3100000000000005
+   ]
+  },
+  {
+   "id": "mouth",
+   "texture": "textures/mouth.webp",
+   "frames": [
+    "textures/mouth_f0.webp",
+    "textures/mouth_f1.webp",
+    "textures/mouth_f2.webp",
+    "textures/mouth_f3.webp",
+    "textures/mouth_f4.webp"
+   ],
+   "visemes": [
+    "closed",
+    "half",
+    "open",
+    "round",
+    "wide"
+   ],
+   "x": 468,
+   "y": 449,
+   "w": 112,
+   "h": 71,
+   "group": "head",
+   "depth": 0,
+   "role": "mouth",
+   "pivot": [
+    518.5,
+    460
+   ]
+  },
+  {
+   "id": "expr_smile",
+   "texture": "textures/expr_smile.webp",
+   "talk": "textures/expr_smile_talk.webp",
+   "x": 375,
+   "y": 311,
+   "w": 289,
+   "h": 245,
+   "group": "head",
+   "depth": 0,
+   "role": "expr",
+   "expression": "smile"
+  },
+  {
+   "id": "expr_shy",
+   "texture": "textures/expr_shy.webp",
+   "talk": "textures/expr_shy_talk.webp",
+   "brow_tex": "textures/expr_shy_newbrows.webp",
+   "x": 372,
+   "y": 276,
+   "w": 292,
+   "h": 287,
+   "group": "head",
+   "depth": 0,
+   "role": "expr",
+   "expression": "shy",
+   "brows": "redrawn"
+  },
+  {
+   "id": "expr_angry",
+   "texture": "textures/expr_angry.webp",
+   "talk": "textures/expr_angry_talk.webp",
+   "brow_tex": "textures/expr_angry_newbrows.webp",
+   "x": 372,
+   "y": 276,
+   "w": 292,
+   "h": 255,
+   "group": "head",
+   "depth": 0,
+   "role": "expr",
+   "expression": "angry",
+   "brows": "redrawn"
+  },
+  {
+   "id": "expr_sad",
+   "texture": "textures/expr_sad.webp",
+   "talk": "textures/expr_sad_talk.webp",
+   "brow_tex": "textures/expr_sad_newbrows.webp",
+   "x": 372,
+   "y": 276,
+   "w": 292,
+   "h": 255,
+   "group": "head",
+   "depth": 0,
+   "role": "expr",
+   "expression": "sad",
+   "brows": "redrawn"
+  },
+  {
+   "id": "expr_puffed",
+   "texture": "textures/expr_puffed.webp",
+   "talk": "textures/expr_puffed_talk.webp",
+   "brow_tex": "textures/expr_puffed_newbrows.webp",
+   "x": 369,
+   "y": 274,
+   "w": 269,
+   "h": 269,
+   "group": "head",
+   "depth": 0.0,
+   "role": "expr",
+   "expression": "puffed",
+   "brows": "redrawn"
+  },
+  {
+   "id": "expr_x_c748d9",
+   "texture": "textures/expr_x_c748d9.webp",
+   "talk": "textures/expr_x_c748d9_talk.webp",
+   "brow_tex": "textures/expr_x_c748d9_newbrows.webp",
+   "x": 369,
+   "y": 274,
+   "w": 292,
+   "h": 269,
+   "group": "head",
+   "depth": 0.0,
+   "role": "expr",
+   "expression": "x_c748d9",
+   "brows": "redrawn"
+  },
+  {
+   "id": "expr_surprised",
+   "texture": "textures/expr_surprised.webp",
+   "talk": "textures/expr_surprised_talk.webp",
+   "brow_tex": "textures/expr_surprised_newbrows.webp",
+   "x": 369,
+   "y": 272,
+   "w": 292,
+   "h": 271,
+   "group": "head",
+   "depth": 0.0,
+   "role": "expr",
+   "expression": "surprised",
+   "brows": "redrawn"
+  },
+  {
+   "id": "expr_x_e9e777",
+   "texture": "textures/expr_x_e9e777.webp",
+   "talk": "textures/expr_x_e9e777_talk.webp",
+   "brow_tex": "textures/expr_x_e9e777_newbrows.webp",
+   "x": 369,
+   "y": 274,
+   "w": 292,
+   "h": 167,
+   "group": "head",
+   "depth": 0.0,
+   "role": "expr",
+   "expression": "x_e9e777",
+   "brows": "redrawn"
+  },
+  {
+   "id": "expr_laugh",
+   "texture": "textures/expr_laugh.webp",
+   "talk": "textures/expr_laugh_talk.webp",
+   "brow_tex": "textures/expr_laugh_newbrows.webp",
+   "x": 369,
+   "y": 273,
+   "w": 292,
+   "h": 270,
+   "group": "head",
+   "depth": 0.0,
+   "role": "expr",
+   "expression": "laugh",
+   "brows": "redrawn"
+  },
+  {
+   "id": "expr_x_92dd39",
+   "texture": "textures/expr_x_92dd39.webp",
+   "talk": "textures/expr_x_92dd39_talk.webp",
+   "brow_tex": "textures/expr_x_92dd39_newbrows.webp",
+   "x": 369,
+   "y": 274,
+   "w": 269,
+   "h": 269,
+   "group": "head",
+   "depth": 0.0,
+   "role": "expr",
+   "expression": "x_92dd39",
+   "brows": "redrawn"
+  },
+  {
+   "id": "expr_x_0b0b98",
+   "texture": "textures/expr_x_0b0b98.webp",
+   "talk": "textures/expr_x_0b0b98_talk.webp",
+   "brow_tex": "textures/expr_x_0b0b98_newbrows.webp",
+   "x": 369,
+   "y": 274,
+   "w": 292,
+   "h": 269,
+   "group": "head",
+   "depth": 0.0,
+   "role": "expr",
+   "expression": "x_0b0b98",
+   "brows": "redrawn"
+  },
+  {
+   "id": "expr_x_ad5b9e",
+   "texture": "textures/expr_x_ad5b9e.webp",
+   "talk": "textures/expr_x_ad5b9e_talk.webp",
+   "brow_tex": "textures/expr_x_ad5b9e_newbrows.webp",
+   "x": 369,
+   "y": 274,
+   "w": 292,
+   "h": 269,
+   "group": "head",
+   "depth": 0.0,
+   "role": "expr",
+   "expression": "x_ad5b9e",
+   "brows": "redrawn"
+  },
+  {
+   "id": "expr_x_1d1974",
+   "texture": "textures/expr_x_1d1974.webp",
+   "talk": "textures/expr_x_1d1974_talk.webp",
+   "brow_tex": "textures/expr_x_1d1974_newbrows.webp",
+   "x": 369,
+   "y": 274,
+   "w": 292,
+   "h": 269,
+   "group": "head",
+   "depth": 0.0,
+   "role": "expr",
+   "expression": "x_1d1974",
+   "brows": "redrawn"
+  },
+  {
+   "id": "side_hair",
+   "texture": "textures/side_hair.webp",
+   "x": 89,
+   "y": 429,
+   "w": 869,
+   "h": 839,
+   "group": "hair_side",
+   "depth": 0.1
+  },
+  {
+   "id": "front_hair",
+   "texture": "textures/front_hair.webp",
+   "x": 358,
+   "y": 161,
+   "w": 322,
+   "h": 383,
+   "group": "hair_front",
+   "depth": 0.07
+  },
+  {
+   "id": "brows",
+   "texture": "textures/brows.webp",
+   "x": 391,
+   "y": 295,
+   "w": 246,
+   "h": 54,
+   "group": "head",
+   "depth": 0
+  },
+  {
+   "id": "expr_puffed_brows",
+   "texture": "textures/expr_puffed_brows.webp",
+   "x": 388,
+   "y": 293,
+   "w": 231,
+   "h": 58,
+   "group": "head",
+   "depth": 0.0,
+   "role": "expr_brows",
+   "expression": "puffed"
+  },
+  {
+   "id": "expr_x_c748d9_brows",
+   "texture": "textures/expr_x_c748d9_brows.webp",
+   "x": 388,
+   "y": 293,
+   "w": 231,
+   "h": 58,
+   "group": "head",
+   "depth": 0.0,
+   "role": "expr_brows",
+   "expression": "x_c748d9"
+  },
+  {
+   "id": "expr_surprised_brows",
+   "texture": "textures/expr_surprised_brows.webp",
+   "x": 388,
+   "y": 293,
+   "w": 231,
+   "h": 58,
+   "group": "head",
+   "depth": 0.0,
+   "role": "expr_brows",
+   "expression": "surprised"
+  },
+  {
+   "id": "expr_x_e9e777_brows",
+   "texture": "textures/expr_x_e9e777_brows.webp",
+   "x": 388,
+   "y": 293,
+   "w": 231,
+   "h": 58,
+   "group": "head",
+   "depth": 0.0,
+   "role": "expr_brows",
+   "expression": "x_e9e777"
+  },
+  {
+   "id": "expr_laugh_brows",
+   "texture": "textures/expr_laugh_brows.webp",
+   "x": 388,
+   "y": 293,
+   "w": 231,
+   "h": 58,
+   "group": "head",
+   "depth": 0.0,
+   "role": "expr_brows",
+   "expression": "laugh"
+  },
+  {
+   "id": "expr_x_92dd39_brows",
+   "texture": "textures/expr_x_92dd39_brows.webp",
+   "x": 388,
+   "y": 293,
+   "w": 231,
+   "h": 58,
+   "group": "head",
+   "depth": 0.0,
+   "role": "expr_brows",
+   "expression": "x_92dd39"
+  },
+  {
+   "id": "expr_x_0b0b98_brows",
+   "texture": "textures/expr_x_0b0b98_brows.webp",
+   "x": 388,
+   "y": 293,
+   "w": 231,
+   "h": 58,
+   "group": "head",
+   "depth": 0.0,
+   "role": "expr_brows",
+   "expression": "x_0b0b98"
+  },
+  {
+   "id": "expr_x_ad5b9e_brows",
+   "texture": "textures/expr_x_ad5b9e_brows.webp",
+   "x": 388,
+   "y": 293,
+   "w": 231,
+   "h": 58,
+   "group": "head",
+   "depth": 0.0,
+   "role": "expr_brows",
+   "expression": "x_ad5b9e"
+  },
+  {
+   "id": "expr_x_1d1974_brows",
+   "texture": "textures/expr_x_1d1974_brows.webp",
+   "x": 388,
+   "y": 293,
+   "w": 231,
+   "h": 58,
+   "group": "head",
+   "depth": 0.0,
+   "role": "expr_brows",
+   "expression": "x_1d1974"
+  },
+  {
+   "id": "expr_sad_brows",
+   "texture": "textures/expr_sad_brows.webp",
+   "x": 391,
+   "y": 295,
+   "w": 246,
+   "h": 54,
+   "group": "head",
+   "depth": 0,
+   "role": "expr_brows",
+   "expression": "sad"
+  },
+  {
+   "id": "expr_angry_brows",
+   "texture": "textures/expr_angry_brows.webp",
+   "x": 391,
+   "y": 295,
+   "w": 246,
+   "h": 54,
+   "group": "head",
+   "depth": 0,
+   "role": "expr_brows",
+   "expression": "angry"
+  },
+  {
+   "id": "expr_shy_brows",
+   "texture": "textures/expr_shy_brows.webp",
+   "x": 391,
+   "y": 295,
+   "w": 246,
+   "h": 54,
+   "group": "head",
+   "depth": 0,
+   "role": "expr_brows",
+   "expression": "shy"
+  }
+ ]
+}

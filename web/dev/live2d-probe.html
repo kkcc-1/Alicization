@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>LivLiv character probe</title>
+<style>html,body{margin:0;background:transparent}canvas{display:block}</style>
+</head>
+<body>
+<canvas id="c" width="900" height="1000"></canvas>
+<script type="module">
+// Dev page: renders the bundled Kujira (p01) character (or an optional ?model=... URL) through the real
+// web/js/live2d.js Character adapter so runtime loading, expressions, mouthOpen, and framing can be verified
+// headlessly. Example: ?emotion=joy&mouth=0.6&zoom=1.04&w=900&h=1000
+import { Character, DEFAULT_MODEL_URL, resolveCharacterModelUrl } from '../js/live2d.js';
+import { KUJIRA_BUST } from '../js/presets.js';
+
+(async () => {
+  const q = new URLSearchParams(location.search);
+  const canvas = document.getElementById('c');
+  const w = +(q.get('w') || 900), h = +(q.get('h') || 1000);
+  canvas.width = w;
+  canvas.height = h;
+  canvas.style.width = `${w}px`;
+  canvas.style.height = `${h}px`;
+
+  const modelParam = q.get('model') || q.get('character');
+  const modelUrl = modelParam ? resolveCharacterModelUrl(modelParam, { allowCrossOrigin: true }) : DEFAULT_MODEL_URL;
+  const focus = Object.assign({}, KUJIRA_BUST.focus);
+  if (q.has('zoom')) focus.zoom = +q.get('zoom');
+  if (q.has('dx')) focus.dx = +q.get('dx');
+  if (q.has('dy')) focus.dy = +q.get('dy');
+  if (q.get('head') === '1') focus.head = true;
+
+  const ch = await Character.load({
+    canvas,
+    modelUrl,
+    focus,
+    expressions: KUJIRA_BUST.expressions,
+    idleMotion: q.get('idle') === '1',
+    eyeBlink: false,
+  });
+
+  const emotion = q.get('emotion');
+  if (emotion) ch.setEmotion(emotion);
+  if (q.has('mouth')) ch.setMouth(+q.get('mouth'));
+
+  // Advance ~0.9 s in 30 ms steps so LivLiv's expression easing (dt * 8) converges cleanly.
+  const steps = +(q.get('steps') || 30);
+  for (let k = 0; k < steps; k++) ch.step(30);
+
+  window.__probe = {
+    ok: true,
+    engine: 'livliv',
+    modelName: ch.model?.name || null,
+    sourceSize: [ch.sourceWidth, ch.sourceHeight],
+    params: ch.paramIds.length,
+    expressions: (ch.model?.expressions || []).map((e) => e.id),
+    emotion: ch.emotion,
+    mouth: ch.mouth,
+    frames: ch.frames,
+    view: ch.player?.view ? { ...ch.player.view } : null,
+  };
+})().catch((e) => {
+  window.__probe = { ok: false, error: String((e && e.stack) || e) };
+});
+</script>
+</body>
+</html>

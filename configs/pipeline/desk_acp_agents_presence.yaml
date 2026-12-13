@@ -1,0 +1,56 @@
+# Overlay enabling ACP Background Agents (Claude Code, Codex, AGY),
+# Adaptive 3-Level Routing (L0 Direct / L1 Strong Reasoning / L2 Deep Task),
+# Long-Task Presence Check, and Desktop Client Agents.
+#
+# Benchmark isolation: NEVER reference this file in Artificial Analysis (BBA), Full-Duplex-Bench,
+# tau-voice, or proactive benchmark suites. Starting with ALICIZATION_BENCH=1 refuses this config at startup.
+extends: deploy_v26_v41.yaml
+name: desk_acp_agents_presence
+
+controller:
+  harness:
+    # Level 1: strong reasoning solver with rule-based prefilter (inherits parameters from desk.yaml)
+    reason:
+      enabled: true
+
+    # Process-level decoupled multi-backend ACP task host (Claude Code + Codex + AGY)
+    background_agents:
+      enabled: true
+      state_path: ${DESK_DEPLOY:-./deploy}/data/agent_sessions.sqlite3
+      default_cwd: ${DESK_AGENT_CWD:-./deploy/workspace}
+      allowed_cwd_roots:
+        - ${DESK_AGENT_CWD:-./deploy/workspace}
+      default_backend: ${DESK_BACKEND:-claude}
+      require_subscription: true
+      strict_asking_mode: true
+      announce_permissions: all
+      max_active_tasks: 3
+      handoff_recent_turns: 3
+      prompt_note:
+        claude: >-
+          [Working Rules] For read-only inspection use Read / Glob / Grep tools instead of Bash (shell, writes, and
+          network actions require voice approval). Never read or print .env, secrets, API keys, or tokens. Report
+          only outputs and file changes you actually observed. End with a concise spoken-ready conclusion.
+        codex: >-
+          [Working Rules] Never read or print .env, secrets, API keys, or tokens. Report only outputs and file
+          changes you actually observed. End with a concise spoken-ready conclusion without dumping file paths or raw logs.
+        agy: >-
+          [Working Rules] Never read or print .env, secrets, API keys, or tokens. Report only outputs and file
+          changes you actually observed. End with a concise spoken-ready conclusion without dumping file paths or raw logs.
+
+    # Long-task presence-check gate: asks "你在吗？" only when user was idle and task ran long
+    presence_check:
+      enabled: true
+      idle_s: 60.0
+      min_task_s: 60.0
+      long_idle_s: 180.0
+      confirm_window_s: 20.0
+      max_pings: 1
+      batch_grace_s: 120.0
+      ttl_s: 14400.0
+
+    # Desktop Electron local ACP bridge (separate async client_agent.* WS family)
+    client_agents:
+      enabled: true
+      command_timeout_s: 30.0
+      max_backends: 8

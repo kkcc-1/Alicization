@@ -1,0 +1,31 @@
+# Desk assistant with Persona & Memory System v4.1 (Dual-Mode: V4.1-Fast Real-Time Voice + V4.1-SOTA Additive).
+#
+# Extends configs/pipeline/desk_persona_memory_v40.yaml with V2 upgrades (zero re-ingest):
+# - V4.1-Fast (0 online LLM calls, <40 ms warm CPU P95):
+#     * F1: EN anchored "last week" + read-time baked-range reconcile + "N weekends ago" + arithmetic duration glosses.
+#     * F2: Query-focused sentence snippet gate (<=160 chars, top-8 cards, firewall-guarded visible_turn_text).
+#     * F3: Verbatim reserve skips reaction/question turns; perspective maps "the assistant"; explicit speaker/date neighbor turns.
+#     * F4: Entity-coverage tail selection (freezes top-6 anchors, greedily covers unseen entities with guarded cosine>=0.985 dedup).
+#     * F5: Corpus-DF <= 5% single-term FTS anchor allowance + advice request stopword filtering.
+#     * Strict signed day-offset two-clause temporal join + sibling-atom docs.tier & visible_turn_text turn_before_ts firewall.
+# - V4.1-SOTA (<=2 online LLM calls via store.search_sota()):
+#     * Fast-Anchored Additive SOTA: freezes Stage-0 top-6 verbatim, returns Stage-0 on early_exit/sufficient/absent_premise,
+#       splices <=5 verified high-value new cards discovered via firewall-filtered visible_entity_inventory + entity_seed +
+#       clean body-only FP32 CrossEncoder with max-over-subquery scoring + Stage-2 holistic verification & single late hydration.
+extends: desk_persona_memory_v40.yaml
+name: desk_persona_memory_v41
+
+controller:
+  harness:
+    memory:
+      kwargs:
+        retrieve:
+          v41_fast: true
+          coverage_select: true
+          coverage_head: 6
+          coverage_alpha: 0.15
+          coverage_dup_cos: 0.985
+          coverage_pool: 48
+          sota_fast_anchor_head: 6
+          sota_max_splice: 5
+          sota_entity_inventory_max: 250

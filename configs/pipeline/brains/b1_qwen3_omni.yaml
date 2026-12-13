@@ -1,0 +1,26 @@
+# B1: Qwen3-Omni-30B-A3B-Instruct (thinker only, text out) on local vLLM; the turn's audio goes straight in.
+name: b1_qwen3_omni
+mode: audio
+server:                       # started by scripts/brain_stack.sh when not already up
+  script: scripts/serve_qwen3_omni.sh
+  gpu: 0
+  port: 18861
+  gmu: 0.30
+backend:
+  base_url: http://127.0.0.1:18861/v1
+  model: qwen3-omni           # --served-model-name
+  api_key_env: null
+  supports_audio: true
+  connect_timeout_s: 3
+  read_timeout_s: 30
+  extra_body: {}              # the Instruct checkpoint has no thinking mode
+sampling_keys: [temperature, top_p, top_k, repetition_penalty, seed]
+reminder_role: system         # the template accepts system turns anywhere
+language_enforcement:
+  regex: true                 # vLLM structured_outputs regex on the forced regeneration (not with tools)
+asr:
+  socket: null                # W1a ASR worker; override with --asr-socket / BRAIN_ASR_SOCKET
+  via_backend: true           # without one, transcribe / phrase go to Qwen3-Omni itself
+normalize: true
+max_concurrency: 8
+warmup: true

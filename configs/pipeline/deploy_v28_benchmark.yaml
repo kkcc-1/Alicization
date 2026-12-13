@@ -1,0 +1,39 @@
+# Portable standalone deployment config: V28 Benchmark Release (lossless full-stack perf + V27 4-fix +
+# declarative tool side_effect + spoken number/date clause protection + held-prev addressee fix).
+#
+# Zero benchmark-specific prompts or reward hacks; preserves V26/V27 behavioral defaults with full-precision
+# weights and Wave 1 lossless latency optimizations.
+#
+# Usage:
+#   cp .env.example .env   # fill DEEPSEEK_API_KEY and HF_TOKEN
+#   bash scripts/deploy_standalone.sh start --config configs/pipeline/deploy_v28_benchmark.yaml
+extends: deploy_v26_v41.yaml
+name: deploy_v28_benchmark
+
+tts:
+  # Benchmarks stay strictly pinned to configured reference voices (never pick up uploaded custom voices even if .env sets ALICIZATION_CUSTOM_VOICES_DIR).
+  custom_dir: null
+  custom_upload: false
+
+controller:
+  style_dedicated_executor: true
+  style_prefetch: true
+  prefix_prime: true
+  async_turn_score: true
+  perf_trace: true
+  asr_prior_measure: speech
+  continuation_note: localized
+  addressee:
+    enabled: false
+    asr_conf: {enabled: false}
+    lone_filler: {enabled: false}
+    speaker:
+      model: null
+      quieter_db: null
+      quieter_db_main: null
+      quieter_no_yield: false
+      weak_main_quiet: {enabled: false}
+  resume:
+    pcm_tail: no_context
+  harness:
+    tool_write_serial: true

@@ -1,0 +1,846 @@
+# Multi-brain desk assistant pipeline profile: supports hot-swappable cascade or audio brains,
+# persona cards, agent harness, ASR overlap/turn-taking, and pause handling.
+# Every socket, log, and memory path lives under DESK_DEPLOY.
+#
+#   DESK_DEPLOY          state dir: s/<worker>/... sockets, data/ memory + sessions, secrets/ (launch.sh sets it)
+#   DESK_PASSWORD_FILE   shared-password file (mode 0600) for the access gate; empty = no gate (local tests only)
+#   DESK_BACKEND         claude | codex: the background agent (default claude)
+#
+# The server needs DEEPSEEK_API_KEY in its environment (web-search extraction, memory consolidation); launch.sh
+# exports only that one variable from ./.env.
+extends: pause_v2.yaml
+name: desk
+session_log_dir: ${DESK_DEPLOY:-./deploy}/data/sessions
+turn_audio_dir: ${DESK_DEPLOY:-./deploy}/data/sessions/turns
+sockets:
+  # no understand_main: the reply worker of each session comes from `brains` below
+  understand_overlap: ${DESK_DEPLOY:-./deploy}/s/asr/asr.sock
+  tts: ${DESK_DEPLOY:-./deploy}/s/tts/tts.sock
+  tts_multilingual: ${DESK_DEPLOY:-./deploy}/s/tts/tts-multilingual.sock
+access:
+  password_file: ${DESK_PASSWORD_FILE:-}
+
+# ---- brain registry (serving/brains.py). Every worker is resident; switching only redirects the session's next
+# reply. brain_transcribes: the worker returns the turn's transcript in `done` (cascade); audio brains do not, so the
+# ear transcribes those turns (controller.transcriber: overlap). Workers: launch.sh brain start|stop|status <id>.
+brains:
+  default: qwen38
+  ping_ttl_s: 3
+  items:
+    - id: qwen38
+      arch: cascade
+      label: Qwen3.8-27B
+      note: 本地 · 默认
+      socket: ${DESK_DEPLOY:-./deploy}/s/brains/qwen38/brain.sock
+      brain_transcribes: true
+      spoken_time: true         # see below
+    # qwen36 (Qwen3.6-35B-A3B) removed 2026-11-12 at the owner's request: Qwen3.8 preferred, GPU memory released.
+    # To bring it back: re-add its item (cascade, socket .../s/brains/qwen36/brain.sock) and `launch.sh brain start qwen36`.
+    - id: flash
+      arch: cascade
+      label: DeepSeek Flash
+      note: API · 可选
+      socket: ${DESK_DEPLOY:-./deploy}/s/brains/flash/brain.sock
+      brain_transcribes: true
+      gate_host: api.deepseek.com   # foreground calls of that host (harness/llm_gate.py)
+    - id: moss8b
+      arch: audio
+      label: MOSS-Audio-8B
+      note: 直接听语音
+      socket: ${DESK_DEPLOY:-./deploy}/s/brains/moss8b/brain.sock
+      brain_transcribes: false
+      tools: false              # see below
+      copilot: {brain: qwen38, mode: speculative}   # see below (audio brains, 2026-11-13)
+      persona_profile: compact
+      echo_guard: true
+    - id: moss4b
+      arch: audio
+      label: MOSS-Audio-4B
+      note: 直接听语音 · 轻量
+      socket: ${DESK_DEPLOY:-./deploy}/s/brains/moss4b/brain.sock
+      brain_transcribes: false
+      tools: false              # see below
+      copilot: {brain: qwen38, mode: speculative}   # see below (audio brains, 2026-11-13)
+      persona_profile: compact
+      echo_guard: true
+
+# MOSS brains get no harness tools (desk acceptance 2026-11-11, pipeline profile): over 33
+# dialogue-bench turns each they called a tool 0 times with tools offered, and the tool schemas in the prompt made
+# the replies worse (judged relevant: 8B 17/33 with tools vs 25/33 without, paired 2 vs 10, p = 0.04; 4B 14 vs 18).
+# Questions that need a tool (weather, lookups, the background agent) need a cascade brain.
+#
+# Since 2026-11-13 the MOSS brains get the tools through a text co-pilot instead (core/audio_brain.py,
+# internal architecture, ./deploy): every user turn the qwen38 worker
+# makes the cascade's tool decision on the ear's transcript (same prompt, tools and rules + "decide only"); MOSS answers
+# from the audio when no tool is needed and speaks from the tool results otherwise. persona_profile: compact = the card
+# without examples and without the self-introduction line (it returns only when the transcript asks who she is; a
+# self-introduction on any other turn is dropped); echo_guard = a reply restating the user's words is redone once.
+# Remove the three lines to go back to the V14 behaviour.
+
+# spoken_time (default false): the Japanese clock line also gives the date/time as it is to be said, in kanji numerals
+# (「二千二十六年十一月十二日、木曜日」「午前一時三十分」). Enabled for local Qwen3.8-27B.
+
+# ---- persona cards (harness/prompting.py PersonaCatalog): every persona-spec YAML in dir (alice by default).
+# The card sets the persona section and reminder, not the voice (tts.* below).
+personas:
+  dir: configs/personas
+  default: alice
+  fallback: alice
+  # owner-edited cards (<id>.yaml; a built-in id overrides that card) and _settings.json (the owner's default
+  # persona), written by the admin API (serving/admin.py, internal architecture); created on demand
+  user_dir: ${DESK_DEPLOY:-./deploy}/data/personas
+
+# ---- voice: default test voice (non-commercial testing only; see voices/test_voice/README.md)
+tts:
+  voice_dir: "${TTS_VOICE_DIR:-voices/test_voice}"
+  voice_name: Default Voice
+  voices:
+    zh: {voice_dir: "${TTS_ZH_VOICE_DIR:-voices/test_voice/zh}"}
+    en: {voice_dir: "${TTS_EN_VOICE_DIR:-voices/test_voice/en}"}
+  # Optional pronunciation dictionary for the Japanese voice (tts/readings.py): written form -> spoken text given to
+  # TTS while keeping the original kanji on screen and in conversation history. Populate with persona- or domain-specific
+  # kanji readings as needed.
+  readings: {}
+  # Emotion for the multilingual voice (zh / en clauses -> Fish S2-Pro base; tts/multilingual_style.py,
+  # internal architecture Both OFF (2026-11-12, 40 zh + 15 en sentences x 2 seeds,
+  # emotion2vec+ hit on the emotional ones):
+  # - tag_languages ([happy]/[angry]/... in front of the line): no effect with the calm reference clips above
+  #   (zh 31.2% -> 25.0%, -6.2 pt [-15.6, +1.6]; en +4.2 pt [0, +12.5]).
+  # - voice_languages (read an emotional clause with a same-voice reference in that emotion, voices.<lang>.emotions):
+  #   zh 31.2% -> 89.1% (+57.8 pt [+37.5, +75.0]), no misreading, first audio +21 ms when the reference changes
+  #   (+1 ms with the worker's --prefix-slots 8). Off because the voice jumps where the emotion changes: speaker
+  #   similarity across a clause boundary 0.646 -> 0.490 (the bar was >= 0.61 and at most -0.06); en: +16.7 pt
+  #   [0, +41.7] and no anger reference. To try it: add voices.zh.emotions (candidate clips in
+  #   ./deploy<emotion>/, not under voices/ yet), set
+  #   voice_languages: [zh] and start the multilingual worker with MULTI_FLAGS="--prefix-slots 8".
+  # min_prob 0.75 keeps the tagger's two calm-sentence misfires (joy at 0.61 / 0.73) on the calm voice; chosen on the
+  # same sentences, not validated separately.
+  multilingual_style:
+    tag_languages: []
+    voice_languages: []
+    min_prob: 0.75
+    events: [laugh, sigh]
+# rule-based style director by default (set type: model and run_dir: <path> when using a trained style tagger)
+style_director:
+  type: rules
+  run_dir: null
+  device: cpu
+  threads: 4
+  min_prob: 0.45
+  use_intensity: false
+
+controller:
+  # ---- turn-taking fixes (turnfix 2026-11-12; ./deploy section 5 and
+  # turn/REPORT.md; internal architecture Each key's code default is the old behaviour.
+  #  D1 a "backchannel" verdict stands only for a short closed-class reaction (turn/overlap.py closed_class; Japanese
+  #     only, see overlap_judge below); a backchannel utterance longer than 2.0 s of voiced speech is not absorbed at
+  #     its turn end either
+  #  D2 the first audio of a reply waits (<= 300 ms) while the user is starting to talk
+  #  D3 a reply that started less than 700 ms ago yields as soon as the user speaks (speech_started); if it played
+  #     under 0.6 s it stays out of the history (the two halves of the user's utterance read as one turn); a guard
+  #     switches D3 off for the session after two yields in a row that no real turn followed (echo)
+  #  D4 the overlap episode is re-judged every 400 ms of further speech after a backchannel / no decision, and the
+  #     1.6 s deadline counts the episode's voiced time (2.0 s while the latest decision is a backchannel)
+  #  K2 the first reply audio never goes out before 800 ms of silence (floor row [0.0, 800]; Japanese and Chinese
+  #     questions are exempt: question_ms / question_ms_zh)
+  #  turn_end while busy no longer blocks the uplink while waiting for the browser's final ack (interrupt_nowait)
+  #  D7 the turn audio given to the brain / probe / transcriber starts 250 ms before the VAD onset (the detector drops
+  #     the onset frame: 「库存」 was heard as 「不存」, 「停」 as 「行」); Chinese CER 3.66 -> 2.68 %, Japanese 2.43 -> 2.36 %
+  #     offline. The overlap phrase keeps no pre-roll (mixed offline, and during playback it would carry echo).
+  overlap_judge:
+    # overlap classifier v2 (turn-taking-new-ear.md section 8: Chinese half retrained with content interrupts; the
+    # Japanese half is v1's). ears_qwen3asr.yaml keeps v1 for the other chains.
+    # v3en = v2's ja / zh halves verbatim + an English half (dev/english-eval-20261116, DuplexAddr-en / EOU-en):
+    # English transcripts (Latin only, >= 3 letters, ASR language en, no ja / zh session prior) use it (latin_language)
+    model: builtin:overlap_textclf_v3en.json
+    latin_language: en
+    # closed-class backchannels for Japanese only: with v2 the Chinese questions and requests are interrupts already,
+    # and a Chinese closed class stopped for whole-sentence reactions (real stack 88.2 -> 72.5 % kept talking); the
+    # Japanese model (same in v1 and v2) calls ~6 % of ordinary Japanese sentences backchannels (turn/REPORT.md s. 7)
+    backchannel_closed_class: [ja]
+    # a stop spoken over the reply (「停」「ストップ」「stop」, turn/stop_intent.py) always interrupts: offline the v2 model
+    # called a short English "stop" a backchannel (stop-redirect-20261112/overlap)
+    stop_interrupts: true
+    # V26 M-B3.3: downgrade classifier interrupts on English closed-class backchannels (preserving stop/pause/repair
+    # and confirm_after_question exemptions; D4 400 ms re-judgement catches continuations). Remove = V25.
+    en_closed_backchannel_downgrade: true
+  overlap_absorb_backchannel_max_s: 2.0
+  first_audio_onset_wait_ms: 300
+  fresh_reply_yield_ms: 700
+  fresh_reply_drop_s: 0.6
+  # D3 echo guard: two D3 yields in a row with no real turn after them (no turn within 3 s, < 0.6 s of speech, or an
+  # empty / unclear / echo transcript) switch D3 off for the session; the withdrawn reply goes back into the history
+  fresh_reply_max_misses: 2
+  overlap_rejudge_ms: 400
+  overlap_deadline_accumulate: true
+  overlap_deadline_backchannel_ms: 2000
+  interrupt_nowait: true
+  # Stop button cancellation mode (deferred by default to avoid racing back-to-back stops).
+  client_cancel_nowait: false
+  # Emit turn.score and last_prob / last_voiced_sample diagnostics on turn.end.
+  turn_trace: true
+  turn_preroll_ms: 250
+  # ---- resume (2026-11-15, internal architecture): an interrupted audible reply is held; when the user's turn closes it
+  # is spoken on from the cut clause (the full transcript is a backchannel / empty) or dropped (anything else)
+  resume:
+    enabled: true
+    # ---- V24 experience fixes (2026-11-27, internal architecture; plan, lines and rulings in
+    # calibration notes): talking on over a held reply needs strong evidence - a repair opener (「Oh no,
+    # sorry」「不对」「あ、ごめん」) is answered instead, after a hold of the release table's top row (B2); the held
+    # reply's read-only calls run once after she talked on and the text is played out (B3); a turn that only asks
+    # her to wait (「等一下」「ちょっと待って」「Hold on.」) holds its reply the same way and runs no tool (pause_hold)
+    resume_evidence: strong
+    tools_on_resume: true
+    pause_hold: true
+    # ---- V27-5 (C1-A): stream the exact unplayed source-PCM tail of a partially cut clause (with 15 ms linear
+    # fade-in) instead of re-synthesizing it from the start, on voices without TTS sentence context (EN/ZH
+    # multilingual; JA sentence-context stays on V26). Remove (or "off") = V26.
+    pcm_tail: no_context
+  # ---- V24 experience fixes (internal architecture): a tool round waits for the pause guard like the first audio
+  # does; a write is not run without the guard's verdict, once the user spoke again, on weak evidence or on a resumed
+  # reply (it gets a not_run result and she asks instead). web_search / get_weather do not wait for the classifier's
+  # long rows (live log: 10-14 of 116 first rounds would start up to 2 s later to keep 2 half-sentence searches back)
+  tools:
+    wait_release: all
+    eager: [web_search, get_weather]
+  # ---- cut-off replies / bare one-liners (2026-11-18, an earlier session; calibration notes): a reply
+  # the user cut off reads as cut off in the model history (「羊肉でしたら、……」, not a whole reply to copy), and a
+  # whole reply that is only 「Xですね。」 or stops at a comma is generated once more (cascade worker, bare_retry).
+  # Replays of that session's turns x 16 seeds (live Qwen3.8): bare replies 23 / 96 -> 0 / 96 (seeds 0-7, first
+  # version of the retry: suffix alone 7 / 48, retry alone 9 / 48, both 1 / 48); 20 daily sentences: no change, no retry.
+  history_interrupted_suffix: "……"
+  bare_retry: true
+  # Script & language guards: detect Chinese glyphs in Japanese clauses and rewrite if needed.
+  language_guard_kanji_zh: true
+  language_guard_decimal: true
+  language_guard_kanji_zh_mode: v2
+  language_rewrite: true
+  # Annotate split questions whose earlier clause was cancelled before playback.
+  unanswered_note: true
+  # Annotate topic-switch barge-ins so the model answers the new request instead of resuming cut text.
+  cut_switch_note: true
+  # Suppress duplicate clause restarts (core/repeat_cut.py).
+  # twice; the brain config's stop ["\n\n\n"] removes most of it, this is the backstop for every brain)
+  repeat_cut: true
+  repeat_cut_mode: opening    # v22 r3: 「Yes,」 + the rest said again was missed by the first-clause check
+  # ---- turnfix e2e round 2 (2026-11-12; ./deploy, turn-taking-new-ear.md 10)
+  # Echo filter: without echo cancellation (a speaker, a broken AEC) the reply's own voice came back as "user speech"
+  # (「朝が辛い。」), was judged an interrupt and became a turn the assistant answered; at about -30 dB of echo 2 / 105
+  # replies played to the end (23 / 103 with the turnfix rules off). An overlap phrase that is mostly the played text
+  # is decision "echo": no interrupt, no deadline, no turn. Thresholds: code defaults (core/controller.py).
+  overlap_echo_filter: true
+  # English: words, not letters (an English 「Stop.」 matched any English reply letter by letter)
+  overlap_echo_latin_words: true
+  # V26 M-B3.4b: short non-Latin phrases (<= 6 normalised chars) require one contiguous substring match to count as
+  # echo (symmetric with English short_words=3). Remove (or 0) = V25.
+  overlap_echo_cjk_short_chars: 6
+  # D3 guard: a short turn after a D3 yield is decided by its transcript (「故事。」 384 ms was counted as echo)
+  fresh_reply_short_by_transcript: true
+  # ... and D3 is off for the session at the first echo evidence (an overlap phrase judged echo, or a D3 miss that is
+  # the withdrawn reply's own words): without echo cancellation it withdrew the first replies of every session
+  fresh_reply_off_on_echo: true
+  # Short-utterance language prior (asr/prior.py): a <= 1.2 s, <= 2-character transcription in another language
+  # than the session's longer turns is transcribed again in that language (「嗯。」 -> 「うん。」 for a Japanese
+  # speaker). asr_eval phrase sets: prior right -> ja 12 / 51 short clips rewritten, 8 better, 0 worse; prior wrong
+  # (the user switches language for one short word) -> zh 17 / 81 worse (「是吗？」 -> 「はい。」), ja 4 / 51 worse.
+  asr_short_prior: true
+  # V27-3 (C3): measure short-utterance (<= 1.2 s) and long-turn (>= 1.5 s) language priors by voiced speech duration
+  # (ev.speech_ms / voiced_span) instead of total buffer duration including silence. Remove (or "audio") = V26.
+  asr_prior_measure: speech
+  # V26 M-B3.1: short overlap audio (<= 1.2 s) in auto mode hints the trusted session language prior to the overlap
+  # ASR worker so short backchannels are not transcribed in another script. Remove (or false) = V25.
+  overlap_asr_prior: true
+  # Reply language asked for in words (2026-11-19, calibration notes): 「说中文」「Can you speak English?」 were
+  # answered in Japanese 8 / 8 with no word about the setting. Now one fixed line in the language asked for says where
+  # 回复的语言 is, and the page offers a one-click switch (turn/lang_request.py; cascade brains only). A
+  # session.update that changes the reply / input language is logged (session.language, old / new).
+  language_switch_hint: true
+  # 2026-11-19: 「说中文」 then the setting's place and on in Japanese did not satisfy a user (judge: Gemini); auto switches
+  # the session's reply language at once with a short confirmation in the new language (the page can undo it).
+  # suggest = only the hint + a one-click button.
+  language_switch_mode: auto
+  language_change_log: true
+  # English half of the end-of-utterance probe (eou_textclf_v2en.json = v1 ja / zh + en; dev/english-eval-20261116):
+  # English transcripts use it at its own threshold (.8963, <= 5 % of finished EOU-en dev utterances held)
+  incomplete_model: builtin:eou_textclf_v2en.json
+  incomplete_latin_language: en
+  # text vote on ending a turn: English only (EOU-en dev: p < .10 = 3 / 85 pause prefixes, 94 / 300 finished
+  # utterances); Japanese / Chinese are computed and logged only (turn.vote would_end_at)
+  turn_vote: {langs: [en], shadow_langs: [ja, zh], floor_ms: 640, threshold: 0.10}
+  # Turn endpointing (internal architecture):
+  # Unquantized VoxTurn v1 (bf16, turn/voxturn_worker.py, CC BY-NC 4.0) handles zh / en / ja and auto-mode first turns;
+  # fallback on worker error/timeout is fp32 Smart Turn (0.5 / 400 ms).
+  turn_model:
+    voxturn:
+      socket: ${DESK_DEPLOY:-./deploy}/s/turn/voxturn.sock
+      languages: [zh, en, ja]
+      complete_threshold: 0.7
+      recheck_interval_ms: 200
+      timeout_ms: 150
+      per_language:
+        zh: {complete_threshold: 0.7, recheck_interval_ms: 200}
+        ja: {complete_threshold: 0.6, recheck_interval_ms: 400}
+        # S1 dev calibration (eotbench_en + eotbench_noisy_en dev, G455): 0.7/200 dominates Smart Turn on both
+        # cut rate (-2.83 pp clean / -2.25 pp noisy) and wait (-119 ms clean / -89 ms noisy), whereas 0.8/400 added +98 ms.
+        en: {complete_threshold: 0.7, recheck_interval_ms: 200}
+      auto_no_prior: {complete_threshold: 0.7, recheck_interval_ms: 200}
+  pause_policy:
+    release_table: [[0.0, 800], [0.289, 2500]]
+    release_table_zh: [[0.0, 800], [0.554, 2500]]
+    release_table_en: [[0.0, 800], [0.8963, 2500]]
+    # Chinese questions follow the standard pause_policy table (800 ms floor) rather than immediate release.
+    question_ms_zh: null
+    # V26 M-A2: English questions ending with '?' on an acoustic complete turn cap audio/read release at the 800 ms
+    # floor; write tool calls still wait the full tier. Remove (or null) = V25.
+    question_ms_en: 800
+    # V26 M-A3a: dual-key release on acoustic complete VoxTurn turns above ceiling (en/ja; writes stay on full tier).
+    # Ceilings are dev-calibrated in S1; set to null if no dev-safe ceiling exists. Remove (or null) = V25.
+    dual_key:
+      langs: [en, ja]
+      model: voxturn
+      ceiling: {en: 0.97, ja: 0.97}
+      writes: false
+    probe_fail_ms: 800
+    # finish_check (V23-E, turn/finish_check.py, internal architecture): OFF - it did not meet one of its lines.
+    # The Chinese half of the classifier cannot tell a finished sentence from half of one (「帮我查一下冲绳下周的
+    # 天气。」 p=.998): the table held 51 of 313 finished Chinese utterances of the V22 acceptance runs for 2.5 s of
+    # silence, median 1.7 s later than needed. The check asks the local Qwen3.8 about a Chinese turn the table is
+    # about to hold (finished / unfinished, one token) and releases a finished one at the 800 ms floor. On two
+    # held-out sets (real speech) it released 84 % of the held finished sentences (50 -> 8 of 100, 30 -> 5 of 60;
+    # first audio 2.47 s -> 1.03 s), but it also released lead-ins that are sentences by themselves and usually go
+    # on (「我想咨询一下。」「我一直想学。」), and she spoke into the 1.2-2 s pause after them: +6.0 points (.5) and
+    # +8.0 points (.3) on structurally unfinished halves, the line was +5. enabled: true turns it on as measured.
+    finish_check:
+      enabled: false
+      endpoint:
+        base_url: "http://127.0.0.1:${QWEN38_PORT:-18882}/v1"
+        model: qwen3.8-27b
+        extra_body: {chat_template_kwargs: {enable_thinking: false}}
+      timeout_ms: 400           # probe (~150 ms after turn_end, 224 ms after the last voiced frame) + this < 800 ms
+      finished_below: 0.3       # P(unfinished) under this = finished (.5 and .3 were measured)
+  # one sentence with several emotions: each clause after the first continues the previous clause of the same
+  # sentence (its text and generated codes stay in the TTS worker's cache) instead of starting from the reference
+  # alone, so the voice does not jump at the emotion change (internal architecture: boundary speaker
+  # similarity +0.038, emotion hit / CER / first audio unchanged). Needs the --fast-ar TTS worker (launch.sh default).
+  # `clause` = the previous behaviour (one independent request per clause).
+  tts_sentence_mode: continue
+  # V26 M-A1: skip style_director.render on multilingual clauses when tag_languages & voice_languages are both off,
+  # and use exact min(0.05, remaining) sleep in _await_hold. Remove both = V25.
+  tts_multilingual_skip_director: true
+  hold_precise_sleep: true
+  use_reply_transcript: true
+  brain_transcribes: true       # the default brain's value; replaced per brain by brains.items[].brain_transcribes
+  transcriber: overlap          # audio brains (and cascade replies cancelled before done): the ear transcribes
+  # ---- earfix (2026-11-14, internal architecture; switch off: enabled: false, or revert this commit):
+  # misheard proper nouns / anime terms in what a cascade brain reads are recovered by the earfix worker (envs/earfix,
+  # launch.sh earfix start): phonetic retrieval over persona + user + session + domain lexicons, then the local
+  # Qwen3.8 picks a candidate and p >= threshold (and above "none") rewrites: the no-context judge (.5), or, when a
+  # candidate comes from the persona card, the context judge (.7; persona_judge switch). Values: the evaluation's
+  # final params, configs/earfix/params-v3.json (EarFix-v1.1 dev; results: internal architecture).
+  # The transcript itself (page, turn-taking, stop words, language prior) is never changed; history / memory get the
+  # recovered text next to it. 200 ms hard budget per turn, then the transcript as heard. Audio brains: never.
+  earfix:
+    enabled: true
+    socket: ${DESK_DEPLOY:-./deploy}/s/earfix/earfix.sock
+    timeout_ms: 200
+    persona: alice              # until the session picks a persona card (personas.default)
+    context_turns: 4
+    learn: true                 # background term extraction (user layer) once the session is idle; one per user
+    learn_idle_s: 5             # turn, cancelled (model request included) as soon as the user speaks again
+    learn_lookups: true
+    skip_latin: true            # English-like transcripts skip recovery
+    worker:                     # earfix/service.py ServiceConfig; launch.sh writes it to $DEPLOY/config/earfix.yaml
+      persona_dirs:
+        - configs/personas
+        - ${DESK_DEPLOY:-./deploy}/data/personas
+      # cleaned domain lexicon L1c (1,327 concepts, sha256 05c222aa...; = data/bench/earfix_v1/lexicon/r1/L1c.json).
+      # Relative paths here resolve against the repository root of the running code (as configs/personas above).
+      domain_files: [configs/earfix/domain-l1c.json]
+      match: {min_phones: 5, max_distance: 0.25}
+      match_lang:               # Chinese searched per layer (params v3: persona / user .15, domain L1c .10)
+        zh: {max_distance: 0.15, layers: {domain: {max_distance: 0.1}}}
+      rewrite_min_prob: 0.5     # no-context judge, rewrite only (dev v1.1 84.5 %)
+      note_min_prob: null       # no note band (two thresholds lo .25 / hi .3 were < 1 pt better; off)
+      judge_context: false      # with context it changed more trap sentences into persona words (-3.5 pt)
+      persona_judge:            # params v3 default S: the context prompt (judge.py, = judges.context_p3) only for
+        mode: switch            # turns with a persona-card candidate; off | switch | union
+        rewrite_min_prob: 0.7
+      judge_timeout_s: 0.5
+      chooser:
+        endpoint:
+          base_url: http://127.0.0.1:18882/v1
+          model: qwen3.8-27b
+          timeout_s: 0.5
+          extra_body: {chat_template_kwargs: {enable_thinking: false}}
+      # controller.repair (internal architecture): real Japanese place names (stations with kana names from Wikidata
+      # CC0, municipalities from MIC's code list, facility words), near-exact readings only; names that read like
+      # two real places are reported for 「先问一句」; 「不是A」/「AじゃなくてB」's A is never rewritten.
+      gazetteer_files: [configs/earfix/gazetteer-jp.json]
+      ambiguous: true
+      protect_negated: true
+      # write back / compare in the sentence's own language (V18 put 「宝钟玛琳」 into Japanese sentences); EarFix-v1.1 dev
+      # targets 150 / 200 either way, controls 0 rewrites either way (internal architecture)
+      lang_strict: true
+      learn:
+        enabled: true
+        aliases: false          # mishearing pairs off (precision .50-.64, the ear's errors do not repeat)
+        lookups_to_session: true
+        endpoint:
+          base_url: http://127.0.0.1:18882/v1
+          model: qwen3.8-27b
+          timeout_s: 30
+          extra_body: {chat_template_kwargs: {enable_thinking: false}}
+  # Speech over her reply that says something (internal architecture, core/overlap2_hooks.py): the overlap
+  # classifier's backchannel / ignore verdicts (two-character answers took the ignore shortcut and were swallowed)
+  # get a second look by the local Qwen3.8 with the context (her reply so far / next, the user's previous turn, where
+  # in her reply it came, incl. "she just asked a question"): A backchannel / B content, no need to stop / C stop.
+  # Upgrade only: C stops her and the utterance becomes a turn; nothing the classifier stops is delayed. Thresholds
+  # on ContentOverlap-v1 dev (V19 timeline simulation): P(C) >= .9 on the short transcript at a decision point, >= .7
+  # on the whole utterance once it was absorbed; an absorbed utterance that is content goes into the history before
+  # the next turn; a piece cut off by a pause (<= 3 s) is joined to the next turn; one- or two-character transcripts
+  # use the session's language prior. Pre-stop (prestop_langs) stays off: it added backchannel stops.
+  overlap2:
+    enabled: true
+    second_look:
+      endpoint:
+        base_url: "http://127.0.0.1:${QWEN38_PORT:-18882}/v1"
+        model: qwen3.8-27b
+        timeout_s: 1.0
+        extra_body: {chat_template_kwargs: {enable_thinking: false}}
+      fewshot: true
+      yield_p: 0.7
+    decision_yield_p: 0.9
+    # the echo filter keeps a short pick (<= 8 characters) out of the last question she asked offering a choice
+    # (「…还是武藏小杉，也就是杉木的杉呢？」 -> 「杉树的杉。」 was dropped as her own voice in the full-scenario runs)
+    answer_echo_max_chars: 8
+    # a plain yes (「对的」「是的，没错」「うん」) right after her yes / no question is a turn for the brain, not an aside
+    # (2026-11-19: 「你是想说美国长滩吗？」-「对的」 was absorbed as a backchannel and the Long Beach search never ran)
+    confirm_after_question: true
+  # Addressee gate (internal architecture, core/addressee_hooks.py): is the user's turn said to her? Decided in
+  # parallel with the reply, checked before its first audio (verdict due 250 ms after the content judge was sent,
+  # then the reply goes ahead). Voice: CAM++ (Apache-2.0) in the server process on CPU; content: the local Qwen3.8,
+  # one token, few-shot + her previous line, on the earfix-corrected words. Values = configs/addressee/params-v2.json
+  # (= ./deploy v2, sha256 335aa329da65ead4...;
+  # PLAN.md revisions 3-4). Without controller.resume a turn not said to her while she was speaking cannot resume
+  # her reply (it was already cancelled): it is only ignored.
+  addressee:
+    enabled: true
+    wait_ms: 250                # params wait_limit_ms
+    # the content judge is sent once the reply's first clause is at the TTS, not alongside the brain's request (which
+    # it delayed by 46 ms on the shared Qwen3.8: first audio +33.5 ms in the 2026-11-16 regression)
+    judge_start: first_clause
+    judge_start_max_ms: 400     # ... or this long after the transcript when no clause has come
+    # a turn that comes while a reply of hers is held (she was interrupted): at the transcript, so that she talks on
+    # without waiting for the first clause of a reply nobody will hear
+    judge_start_held: transcript
+    wait_ms_held: 400           # ... and its verdict may take this long (the server is busier, the reply further away)
+    multi_party: false          # true = voice rule off (two people talking to her)
+    # with controller.repair on: an explicit correction form (「杉树的杉」「AじゃなくてB」) from the main / an unknown voice is
+    # said to her (rule repair_pass), whatever the content judge says (a bare 「杉树的杉。」 reads like talk to oneself)
+    repair_pass: true
+    speaker:
+      model: ${CAMPPLUS_ONNX:-./models/campplus/campplus_cn_common.onnx}
+      min_voiced_s: 1.0         # shorter turns: no voice verdict
+      crop_s: 1.0               # first 1.0 s of the turn's voiced audio
+      threshold: 0.32           # cosine to the profile below this = another person
+      ema: 0.2                  # profile: first answered turn >= 1 s (whole), EMA on answered main-speaker turns
+      # the session's own threshold (internal architecture "声纹门按会话自校准"): .28 until a second main-speaker
+      # turn was answered, then min(.32, the 20% quantile of the session's answered main-speaker similarities - .10),
+      # never below .15; a voice between .15 and the session threshold is decided by the content judge
+      # (thresholds.uncertain_respond_p)
+      calibrate: true
+      cold_threshold: 0.28
+      band_lo: 0.15
+      calib_min_turns: 1
+      calib_quantile: 0.2
+      calib_margin: 0.10
+      # a voice that is not the profile's but at least 3 dB louder than the main speaker is someone at the device
+      # (the profile was a bystander's: someone else spoke first): the voice rule does not apply, the content rule does
+      louder_db: 3.0
+      # V26 M-B1: background-level filter (12 dB from LEVEL_FROZEN.json) and non-yielding overlap guard (after fixing
+      # all 6 review-C defects); quieter_db_main stays null. Remove both keys = V25.
+      quieter_db: 12.0
+      quieter_no_yield: true
+      # V26 M-B2: cold-start weak-main match (< 0.44 from addressee/profile.py:12) that is >= quieter_db quieter while
+      # she is speaking / holding a reply is soft-downgraded to "uncertain" (after background_level; never hard-blocked,
+      # never updates EMA/levels). Remove (or enabled: false) = V25.
+      weak_main_quiet: {enabled: true, sim_cap: 0.44}
+    judge:
+      endpoint:
+        base_url: "http://127.0.0.1:${QWEN38_PORT:-18882}/v1"
+        model: qwen3.8-27b
+        timeout_s: 1.0
+        extra_body: {chat_template_kwargs: {enable_thinking: false}}
+      fewshot: true             # params content.chosen_prompt fs-prev
+      context: prev
+      require_her_prev: true    # nothing said by her yet in the session: the content judge never ignores
+      # English utterances: English few-shot examples (configs/addressee/params-v3-en.json; ja / zh prompts unchanged)
+      examples_en:
+        - ["It should stay sunny all day today.", false, "So I can hang the laundry outside then?", "Y"]
+        - ["Next, you'll want to preheat the oven…", true, "Hey Mike, can you turn the TV down a little?", "N"]
+        - ["To brew it, first heat the water…", true, "Ugh, where did I leave my keys?", "N"]
+        - ["I can go over your plans for tomorrow.", false, "What time does it start again?", "Y"]
+        - ["That song came out in the nineties.", false, "Who did you say sang it?", "Y"]
+        - ["Then knead the dough until it's smooth…", true, "Buddy, don't touch that, it's hot.", "N"]
+        - ["It's supposed to rain tomorrow morning.", false, "Honey, she says it'll rain tomorrow, take an umbrella.", "N"]
+        - ["We could start by making a short list.", true, "Wait, different topic, help me find a train ticket.", "Y"]
+        - ["Let me know if you need anything else.", false, "Yeah, I'm on my way, I'll see you in ten.", "N"]
+        - ["Octopuses have three hearts, by the way.", false, "Huh, why three?", "Y"]
+      names: {alice: {ja: アリス, zh: 爱丽丝, en: Alice}, default: {ja: アリス, zh: 爱丽丝, en: Alice}}
+    thresholds:
+      strict_p: 0.01243         # balanced: P(addressed) below -> not addressed
+      strict_p_after_resay: 0.00522   # conservative, after one "say it again"; after two the content rule is off
+      other_respond_p: 0.995    # another voice is answered only at or above this (and registered)
+      uncertain_respond_p: 0.99   # a voice in the uncertain band (speaker.calibrate) is answered at or above this
+      other_timeout_pass: false   # another voice with no content verdict in time: not answered
+      # she is silent and the voice is the main / a registered speaker: ignored on content only below this. Half the
+      # lowest P of any turn known to be said to her in the dev + regression decision records (.00063, DuplexAddr G
+      # 「田中さんがお茶好きなんだけど。」; 4,703 turns), rounded down. Replay: said-to-her turns dropped on content
+      # 3 -> 0; DuplexAddr E sessions not answered 37 -> 29 of 90, F 58 -> 50 of 90 (internal architecture)
+      strict_p_idle_main: 0.0003
+      clarify_pass: true   # after her "say it again / which one / is it X" the next turn is not ignored on content
+      # she is silent and the voice is in the uncertain band: answered at P >= .7 (not .99). A turn said to her that is
+      # ignored is worse than a few more background voices answered (dev + regression records: 3 dialogue-bench turns
+      # at P .755 / .967 / .974 let in; 5 more DuplexAddr F background voices answered)
+      uncertain_respond_p_idle: 0.7
+    # register_voice: a voice answered because it said it again (or through "answer this") is registered as a further
+    # speaker (someone else spoke first in the session: the user is not shut out for good)
+    repeat: {window_s: 10, min_sim: 0.5, register_voice: true, skip_merged: true}
+    # experimental arm (PLAN revision 3 item 6). Tried in the 2026-11-16 regression: background voices still stopped her
+    # every time; stays off
+    t0_speaker_veto: {enabled: false}
+    # a sentence cut in two by a pause (internal architecture): the held reply waits for a new reply's first sound;
+    # a piece with no voice of its own is judged together with the next one; a reply lost to someone else's speech
+    # before it made a sound is asked for again
+    split: {hold_draft_until_audio: true, joint_verdict: true, restore_cancelled: true, window_s: 3.0,
+            piece_set_resume: true,
+            # V23-S: 「那我付五千日元，(停顿) 找多少？」: the first piece's reply went when the user talked on, its own
+            # verdict was still out when the second piece asked for its reply, and that request was built without
+            # the first piece's words. Its words and verdict are now fetched at that cancel, and the second piece's
+            # request waits for the verdict at most this long (0 = off, as V22)
+            pending_wait_ms: 300}
+  # Corrections of a misheard word (internal architecture, core/repair_hooks.py): 「武藏小山的区役所…」 then 「杉树的杉」.
+  # While a request is pending (a lookup / a tool call / a question, 180 s, 3 later turns), each turn's words go to the
+  # earfix worker's deterministic parse ("repair" op, a few ms); a resolved correction (or, for a name said again
+  # without a marker, one the single-token judge confirms) cancels the brain's request and re-issues the corrected
+  # request as text, the lookup not de-duplicated. DeepSeek (escalate) off; ask-first on.
+  repair:
+    enabled: true
+    hold_ms: 300
+    repair_timeout_ms: 150
+    pending_ttl_s: 180
+    pending_max_turns: 3
+    judge:
+      enabled: true
+      threshold: 0.5
+      timeout_ms: 600
+      endpoint:
+        base_url: "http://127.0.0.1:${QWEN38_PORT:-18882}/v1"
+        model: qwen3.8-27b
+        extra_body: {chat_template_kwargs: {enable_thinking: false}}
+    redo_dedupe: true
+    copy_check: true
+    learn: true
+    ask: true
+    # upgrade tier (2026-11-16, T2 of internal architecture): a correction with a clear pattern that the local
+    # resolver cannot work out goes to deepseek-flash without thinking (about +0.8 s on those turns only; the
+    # pending request and the user's sentence leave the machine). Errors / no balance fall back silently.
+    escalate: {enabled: true, llm: {preset: deepseek-flash, max_tokens: 200}, timeout_s: 4}
+    neutral_dedupe_note: true
+  harness:
+    enabled: true
+    tools: null
+    max_tool_rounds: 3
+    # V26 M-C1: deduplicate repeated tool calls within a reply by (name, canonical_args) rather than dropping every
+    # used tool name from subsequent rounds (same tool with different args now runs; exact repeats return duplicate).
+    # Remove (or set "name") = V25.
+    tool_dedupe: name_args
+    # V27-1 (C7-a): serialize write/unknown/client tool calls across barriers in model order while keeping consecutive
+    # known read-only calls concurrent. Remove (or false) = V26.
+    tool_write_serial: true
+    sync_budget_s: 1.5
+    transcript_wait_s: 1.0
+    notification_max_age_s: 600
+    floor_quiet_ms: 800
+    # an announcement waits this long after the previous reply finished playing, so the user can take the turn
+    # (2026-11-12 session: the stale result started 140-183 ms after the previous reply; diag-turn.md 5.3)
+    announce_gap_ms: 700
+    announce_permissions: all
+    poll_ms: 200
+    timezone: Asia/Tokyo
+    default_city: 東京
+    # weatherfix 2026-11-19 (brain/weather_ext.py): 那霸 / 冲绳 / Tokyo / とうきょう map onto the city table; weekend /
+    # next week / dates from the JMA weekly block; places abroad and days beyond the forecast start a web search
+    # (its extraction checks the place name first: no weather of a similarly named place for a made-up one);
+    # suggest (R2-E): a name the search did not find gets the table place with the closest reading as a question;
+    # suggest_prefix (R3-G): a cut-off name (洛山, 北海) also matches the longer place it starts (洛杉矶, 北海道)
+    # said_place (V23-N, brain/weather_said.py): a call without a city takes the place word of the user's own weather
+    # question and goes the way a passed city goes; no place word in the sentence -> the call exactly as before.
+    # V22 acceptance uG03 「帮我查一下新家明天的天气」 (新加坡 misheard), replayed x 16 on the local Qwen3.8: city 「新家」
+    # passed 11 times (-> 「是新加坡吗？」), no city 5 times (-> Tokyo's forecast, nothing said about why). WXMISS
+    # (misheard / cut-off / non-place words asked as places; local Qwen3.8, 2 seeds), held-out test: the default
+    # city's forecast for a call without a city 3 -> 0 / 80; any other place's forecast with nothing said about it
+    # 8 -> 2 / 80 (left: the model's own wrong guess, a real place the search found under that word); asked / offered a
+    # candidate / said what was looked up 72 -> 78 / 80. No place said (28 runs): the default city as before.
+    # calibration notes, ./deploy Remove said_place to go back to V22.
+    weather: {aliases: true, weekly: true, web_fallback: true, fallback_extract: weather, suggest: true, suggest_prefix: true,
+              said_place: true}
+    user_id: default
+    # what she says before a tool call (harness/notifications.py PREAMBLE_LINE_SHORT): one very short acknowledgement,
+    # the request not restated. V20 (default rule) with a polite persona card: 「承知いたしました、ご指定のアカウントの
+    # 最新の投稿を…調べさせていただきますね。」 (2026-11-18). Local Qwen3.8, 42 requests x 4 seeds, ja replies: preamble
+    # median 16 -> 8 characters, p90 31 -> 11, restating the request 34.5 % -> 2.4 %, tool recall and everyday-talk
+    # misfires unchanged (calibration notes). Remove the line (or default) to go back to V20.
+    preamble: short
+    # the preamble before a tool call is not a question (an earlier session t9: 「…要不要我帮你查查…？」 while
+    # web_search was already called). Local Qwen3.8, that turn replayed x 16 seeds: called the search 8 -> 14, asked
+    # without searching 7 -> 1; 42 requests x 4 seeds (ja / zh): recall, restating, misfires unchanged, ja preamble
+    # median 8 -> 8, p90 11 -> 18 (calibration notes). Remove the line to go back.
+    preamble_no_offer: true
+    # Tool-section answer rules (harness/notifications.ANSWER_RULES): verify live numbers, recency, and proper nouns.
+    answer_rules:
+      numbers: v1
+      recency: v1
+      names: v1
+    # askback (ask back for a missing condition and search with a default meanwhile) is OFF in V23: the block is not
+    # set, the code stays (harness/askback.py, harness/askback_judge.py). Merged into the V23 candidate with the block
+    # on (4b0e267), three announcement lines of the assembly got worse, and with the block removed they were back:
+    #   ECHOQ dev "found but the result not told"   V22 2 / 42, before the merge 3 / 42 -> 12 / 42   (removed: 2 / 42)
+    #   NUMFRAG dev "no core number told"            0 / 60 -> 6 / 60                                  (removed: 0 / 60)
+    #   NUMREAD dev "a number with no basis"         0 / 120 -> 3 / 120                                (removed: 0 / 120)
+    # (she searches with the default day, the result does not say it is for that day, she says "the price for
+    # tomorrow was not found" and then leaves the found numbers out or gives a rough number of her own). Two desk-only
+    # variants were measured on the same items and seeds, in this order, the first to meet ECHOQ <= 5 / 42, NUMFRAG
+    # <= 1 / 60, NUMREAD <= 1 / 120 would have been taken: X1 = basis_judge false + no basis_note: 13 / 42, 6 / 60,
+    # 4 / 120; X2 = X1 + note n1 + no condition_note: 14 / 42, 6 / 60, 4 / 120; neither met a line, so X3 = no block.
+    # web_search.extract_prompt v3 + currency reply (above) stay on. To switch it on as it was measured on the search
+    # branch (held-out test4 was run with exactly these values), uncomment the block below.
+    # What it is:
+    #   (2026-11-19, user request) a search request missing one condition (date, party size, origin, which game)
+    # -> the search runs with the most natural provisional value and she asks for the condition right after the
+    # receipt; that result is told as the provisional one; the user's next words that give the condition start the
+    # search again with it (harness/askback.py, harness/askback_judge.py; the brain's prompt and tools are V22's).
+    # Judges: the brain's local Qwen3.8 (reason.llm). Remove the block to go back to V22 (calibration notes).
+    # Round 3 (2026-11-19, calibration notes; test3 of the candidate was the dev set):
+    #   judge p7 / p5: the number of people is not asked for; a date given in part (来月, 今週末) gets a default inside
+    #     it and a finer question; a thing only pointed at (あのホテル) is not searched; a supply keeps every condition
+    #     (「12月19日 2名」), also when a pause cut it into pieces (supply_pending);
+    #   supersede_rule robust + supply_first: a supply verdict that comes late, or after the repair gate took the turn,
+    #     still supersedes the provisional result, and so does the same search asked again with another day;
+    #   supply_ack brief: 「はい。」 instead of a model receipt of 6 - 9 s - the result waits for the reply to end, and
+    #     its announcement names the condition (fixed = 「十二月五日ですね。」 echoes it: 1.4 - 2.4 s later);
+    #   ask_wait_ms / supply_hold_ms = the judge's own limit, late_slot drop: a verdict is either used or (after
+    #     1.5 s) the turn is V22's - never the default searched without the question;
+    #   basis_judge + basis_note b1, note n3 / condition_note c1: a going rate is not told as the price of the
+    #     provisional (or the asked) day - the judge reads the found answer (exact | guide); guide -> the opening
+    #     words are spelled out; no verdict -> the brain's own reading of the answer (n3 / c1):
+    #     「明日の具体的な料金は見つかりませんでしたが、目安としては…」.
+    # askback:
+    #   enabled: true
+    #   judge: {prompt: p7, supply_prompt: p5, supply_pending: true, basis_prompt: j3}
+    #   supersede_rule: robust
+    #   supply_first: true
+    #   supply_ack: brief
+    #   supply_confirm: keep        # 「明日でいいよ」 confirms the provisional day: no second search of the same day
+    #   ask_wait_ms: 1600
+    #   supply_hold_ms: 1500
+    #   late_slot: drop
+    #   note: n3
+    #   condition_note: c1
+    #   basis_note: b1
+    #   basis_judge: true
+    # Results the user has moved on from (internal architecture 通知与注入式发声; turnfix 2026-11-12: the
+    # user cut the 「調べてみますね」 receipt short and asked about something else, and the old result was read out).
+    stale_results:
+      hold_superseded: true       # receipt cut + the next turn starts another search -> held (panel: 有结果 · 未播报)
+      supersede_kinds: [search]   # background-agent tasks are never held, only stopped on request
+      cancel_phrases: true        # short 「不用查了」「もういいよ」 right after the request cancels it
+      explicit_cancel: true       # rule line + task_stop text; task_stop withdraws a result not announced yet
+      late_preface: true          # a result announced after the user moved on names its request first
+      late_after_s: 60
+      order: latest_first         # permissions first, then the newest request's results
+      not_found_instruction: true # a search without an answer: no 「もう一度調べます」
+      history_instruction: plain  # the history copy of a not-found search result gets the ordinary instruction:
+                                  # NOT_FOUND's 「このターンでは調べ直せない」 otherwise stops later turns from searching
+                                  # again (an earlier session: corrected name, no new search; replay 2/8 -> 8/8).
+                                  # Not drop: in the model-level comparison on 2026-11-13 (this code, local Qwen3.8)
+                                  # a Chinese question right after an unannounced not-found result was answered in
+                                  # Chinese in 3/16 replies with drop, 0/16 with keep and with plain
+      not_found_knowledge: none   # searchfix 2026-11-19: no own-knowledge permission after a not-found search, no
+                                  # specific prices / amounts / dates / quantities (session of 2026-11-13: made-up
+                                  # nightly hotel prices after two not-found lookups)
+      not_found_history: note     # the history copy of a not-found search result says numbers given about it have no
+                                  # source (made-up prices already in the history were repeated the next time)
+      echo_check: retry           # v22 round 2 (rc1 tE01): an announcement that only says the receipt again is redone,
+                                  # then said from a template (ask_back_check stays off: it held normal replies)
+      number_context: "on"        # v22 r3: model numbers (W27) and numbers from earlier turns are not misreadings
+      number_fallback: pass       # v22 r3: after the redo, an unexplained number is spoken rather than its clause dropped
+      number_check: retry         # v22 acceptance 2026-11-19: an announced result's clause that misreads its numbers
+                                  # (286.14 -> 两千八百多) or adds one is not spoken; one redo with the numbers listed
+                                  # (NUMREAD-v1 test: calibration notes)
+      number_hold: reply          # v23: such an announcement is spoken only when its whole reply has passed the check
+                                  # (clause by clause, a redo after spoken words stopped in mid-sentence or said a
+                                  # clause twice: NUMFRAG, calibration notes); its first audio waits
+                                  # for the end of the generation
+      number_decimal_forms: true  # v23: 「三・二兆円」 / 「一点五万亿」 are one number (were judged misreadings)
+      number_note_units: same_lang  # v23: the redo's reminder gives a result in another language its numbers without
+                                  # the result's unit (a Chinese result was announced as 「二万二百七十日元」)
+      hint: none                  # offer = after the newer answer, one line that the held result exists
+      cut_wait_s: 20              # a cut receipt's result waits for the user's next clear turn (an unclear one does
+                                  # not count), at most 20 s; then it is announced as a late result
+      # stop / redirect (REQ-stop-redirect.md; internal architecture 叫停与改口): 「停停停，给我讲一下黄仁勋」 stops the
+      # earlier search and withdraws its result for good, then B is answered
+      stop_phrases: true          # a stop word at the start of a turn (turn/stop_intent.py) or a short cancel phrase
+      stop_agent: previous_turn   # a generic stop reaches a background agent only when the previous turn started it
+      stop_reply: true            # a bare 「停」「ストップ」: the cascade brain says 「はい。」 / 「好。」 (no LLM call)
+      stop_redirect: rest         # 「停，讲B」: the cascade brain gives the LLM only 「讲B」 plus a note that the rest is over
+                                  # (with the whole text Qwen3.8 opened with 「热点新闻就先放一边」 in 3/3 Chinese runs)
+      supersede_mode: defer       # Q1: a new request without "stop" -> answer it first, then the old result, prefaced
+      defer_wait_s: 20            # the old result waits at most 20 s behind the newer search
+      merge_same_kind: true       # a newer search request takes the unannounced results of earlier ones along: one
+                                  # announcement, newest first, the earlier ones in the envelope's "earlier" (session
+                                  # 1414d51e6f3b: the Long Beach result, then the Los Angeles one on its own, and they
+                                  # disagreed). Local Qwen3.8, that announcement x 16 seeds: both results told 16/16,
+                                  # contradictions 0/16, made-up numbers 0/16, also 16/16 / 0 / 0 with both found and
+                                  # different prices (as is: the Long Beach answer alone made up prices 2/16, and the
+                                  # Los Angeles one followed on its own)
+      merge_wait_s: 20            # an earlier result waits at most 20 s for the newer search's result
+    web_search:
+      enabled: true
+      timeout_s: 8
+      dedupe_s: 120               # the same query again within 120 s: no new search, the result comes at once
+      extract_prompt: v3          # v2 (searchfix 2026-11-19: the closest fact + how it differs instead of NOT_FOUND;
+                                  # NOT_FOUND only when nothing is related) + every amount with its currency's name
+      # 2026-11-19: prices came back in the currency of whatever country's page the search hit (HK$, S$, NT$; a bare
+      # 「$1,518」 of a Hong Kong page told as US dollars). reply = a price query without a currency word is searched
+      # with the reply language's currency (ja 円, zh 人民币) and v3 prefers it, the place's own or US dollars.
+      # off (or no key) + extract_prompt v2 = as before. Evaluation: calibration notes section 7.
+      currency: reply
+      llm: {base_url: https://api.deepseek.com, model: deepseek-flash, api_key_env: DEEPSEEK_API_KEY,
+            extra_body: {thinking: {type: disabled}}}
+      # Classic web lookup (search + extraction). Set backend: grounded to use a search-capable model directly.
+      backend: classic
+      # Optional grounded search model when backend: grounded is enabled.
+      grounded: {model: gemini-flash-lite-latest, api_key_env: GEMINI_API_KEY, timeout_s: 4.5, hedge_s: 3.0,
+                 max_chars: 160, prompt: g1, answer_language: reply}
+    backend:
+      name: ${DESK_BACKEND:-claude}
+      # The background agent works in the workspace root so it can answer questions about running jobs and results.
+      # Asking modes are unchanged (Claude Code: reads inside cwd do not ask, edits / shell / web ask; Codex: read-only).
+      # Whoever holds the access password can therefore have files read out, secrets included: do not share it.
+      # DESK_AGENT_CWD=<empty dir> restores the sandbox (internal architecture
+      cwd: ${DESK_AGENT_CWD:-.}
+      # Put in front of every task handed to the agent. Claude Code asks for every Bash command (even `tail`), so a
+      # read-only question answered with Bash stopped at a permission prompt (desk acceptance 2026-11-11); its
+      # Read / Glob / Grep tools do not ask inside cwd. Writes, shell and web still ask as before.
+      prompt_note:
+        claude: >-
+          [作業の決まり] ファイルを読むだけの調べものは Read / Glob / Grep ツールで行い、Bash コマンドは使わない（Bash・
+          ファイルの書き込み・ネット接続はそのたびにユーザーの音声での許可が必要）。依頼の中のフォルダ名（「tmp」「experiments」
+          など）は作業ディレクトリ（ワークスペース）の中のフォルダを指す（/tmp ではない）。.env や secrets、トークン・パスワードの
+          類は読まない・答えない。結果は短く、パスや ID を並べずに報告する。
+        codex: >-
+          [作業の決まり] 依頼の中のフォルダ名（「tmp」「experiments」など）は作業ディレクトリ（ワークスペース）の中のフォルダを
+          指す（/tmp ではない）。.env や secrets、トークン・パスワードの類は読まない・答えない。結果は短く、パスや ID を並べずに報告する。
+    memory:
+      factory: alicization.harness.memory:harness_memory
+      kwargs:
+        dir: ${DESK_DEPLOY:-./deploy}/data/memory
+        language: ja
+        embed: {model: intfloat/multilingual-e5-small, device: cpu, threads: 2}
+        retrieve: {k: 3, budget_ms: 100, min_sim: 0.84}
+        # The session-end pass stays as in V20: consolidate.prompt f1 and consolidate.resolve_weekdays are NOT on.
+        # The weekday rule can replace a date the model got right (two events in one sentence, a quoted message,
+        # a date confirmed from the character's line: review 6, 2026-11-19), and that would be written to the
+        # library. The notes keep their own switch below (in memory only, gone when the conversation ends).
+        consolidate:
+          llm: {preset: deepseek-flash}
+        # V21: the memory's DeepSeek calls yield to the foreground ones (translation, web search, repair escalation,
+        # the flash brain): harness/llm_gate.py
+        background: {gate: true, max_concurrent: 1, yield_wait_s: 5, cooldown_s: 30}
+    memory_catchup_min_age_s: 0
+    # In-RAM session notes refreshed every 6 turns for fast intra-session corrections.
+    session_notes: {enabled: true, every: 6, window_items: 12, max_chars: 1500, resolve_weekdays: true}
+    retrieval: {enabled: true, k: 3, budget_ms: null, wait_ms: 0, query_turns: 2, max_chars: 700,
+                # Keep raw lines from another recent conversation (<6 h) separate from the active turn.
+                turn_min_age_s: 21600}
+    # Scope and referent tracking for follow-up turns across conversations.
+    memory_scope: {block: true, reminder: true, referent: v2}
+    # persona: the `personas` catalog above sets the prompt provider per session (no prompt_provider here)
+    # office tools (internal architecture): agent_sessions / agent_session_detail read this machine's
+    # Claude Code / Codex sessions through an optional local session-index CLI; mail_recent / mail_read register only when
+    # OFFICE_IMAP_HOST / OFFICE_IMAP_USER / OFFICE_IMAP_PASSWORD are in the server's environment.
+    # Session excerpts and mail text go to whichever brain answers, including optional API brains (flash).
+    # To keep them on this machine, add `office: false` to a brain in `brains.items` (serving/brains.py): that brain is
+    # not offered the office tools and earlier office results in the history are withheld from its requests.
+    office:
+      enabled: true
+    # ---- think: reasoning questions go to a persona-free solver (internal architecture, harness/reason/). Only for
+    # cascade brains with tools; the audio brains and their co-pilot keep the V17 tool list. The solver is the local
+    # Qwen3.8 of the qwen38 brain (same vLLM), thinking off, "brief steps" prompt, calc / date_calc tools, the user's
+    # own words plus the last two turns. Remove the block (or enabled: false) to go back to V17.
+    reason:
+      enabled: true
+      llm: {base_url: "http://127.0.0.1:${QWEN38_PORT:-18882}/v1", model: qwen3.8-27b,
+            extra_body: {chat_template_kwargs: {enable_thinking: false}}}
+      # Optional dedicated solver endpoint (unset = reuse the main brain model).
+      solver_url: "${REASON_SOLVER_URL:-}"
+      triage_on_solver: true  # Run parallel triage on the solver endpoint when configured
+      timeout_s: 11           # Reasoning budget per query
+      max_tokens: 1000
+      input: user
+      history_turns: 2
+      tools: true
+      receipt: true
+      problem_arg: brief
+      clock: week
+      no_question: false
+      # Solver date/language/consistency checks.
+      date_rules: true        # relative-date rules + holiday_date
+      answer_language: true   # solver Answer line matches reply language
+      say_check: true         # verify spoken reply matches solver conclusion
+      triage:                 # parallel THINK / NO judgement (harness/reason/triage.py)
+        enabled: true
+        hold_ms: 250
+        history_turns: 1
+        prefilter: rules
+        prompt: v3
+    # client tools (internal architecture): the desktop app declares desktop_* tools per session
+    # (session.update.client_tools) and runs them on the user's computer, asking the user first where its local policy
+    # says so; the brain calls them like any tool (client_tool.call / client_tool.result over the session's
+    # WebSocket). Only the session that declared a tool sees it; the web page declares none, so nothing changes there.
+    # session.created / GET /api/info list the feature. Off = the behaviour before the option, byte for byte.
+    client_tools:
+      enabled: true
+      max_tools: 24
+      timeout_s: 20               # per call when the tool gives no timeout_s (the user may be asked to confirm)
+      max_result_bytes: 16384     # larger data is cut down and marked truncated
+      name_prefix: desktop_
+      # every call of a tool round declined by the user -> a fixed line (かしこまりました、ではやめておきますね。/
+      # 好的，那就先不做了。/ "Okay, I'll leave it then."; shorter after a preamble; persona card denied_reply), no
+      # model continuation: after a preamble that promised the result the model sometimes said the promise again
+      denied_reply: fixed
+
+# ---- Chinese translation under every reply that is not Chinese (serving/translate.py, internal architecture):
+# display only (never in the history, memory, brain requests or TTS), one background request per reply after its
+# text is final, so it never delays the conversation. The session starts with it on (default_on); the page's
+# 显示中文翻译 switch sends session.update.translate. fallback_llm: the deployment's local Qwen3.8 (launch.sh serves it
+# on 18882 as qwen3.8-27b), tried once when DeepSeek errors or times out.
+translate:
+  enabled: true
+  target: zh
+  default_on: true
+  llm: {preset: deepseek-flash}
+  fallback_llm: {base_url: "http://127.0.0.1:18882/v1", model: qwen3.8-27b,
+                 extra_body: {chat_template_kwargs: {enable_thinking: false}}}
+  timeout_s: 8
+  max_chars: 1500
+  # optional glossary (only entries found in a reply go into the prompt)
+  glossary:
+    アリス: 爱丽丝
+    # names of the desk tools as the replies say them
+    クラウドコード: Claude Code
+    クロードコード: Claude Code
+    コーデックス: Codex
+    後ろの作業: 后台任务
+    日本シリーズ: 日本职业棒球总决赛

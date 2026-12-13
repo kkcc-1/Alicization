@@ -1,0 +1,28 @@
+name: Smoke & Config Verification
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  python-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install lightweight serving dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[serve]"
+      - name: Compile, import & preflight smoke check
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          python -m compileall -q src/
+          python -c "import alicization, importlib.util; assert importlib.util.find_spec('emotts') is not None; from alicization.config import load_pipeline_config; cfg = load_pipeline_config('configs/pipeline/deploy_v28_proactive_companion.yaml'); print('OK:', cfg['name'])"
+          python3 scripts/deploy_preflight.py --json > /dev/null

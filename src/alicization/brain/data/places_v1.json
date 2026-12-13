@@ -1,0 +1,2795 @@
+{
+  "source": "compiled from common Chinese / Japanese / English exonyms; no external dataset",
+  "places": [
+    {
+      "zh": "北海道",
+      "ja": "北海道",
+      "en": "Hokkaido",
+      "kind": "pref"
+    },
+    {
+      "zh": "青森",
+      "ja": "青森",
+      "en": "Aomori",
+      "kind": "pref"
+    },
+    {
+      "zh": "岩手",
+      "ja": "岩手",
+      "en": "Iwate",
+      "kind": "pref"
+    },
+    {
+      "zh": "宫城",
+      "ja": "宮城",
+      "en": "Miyagi",
+      "kind": "pref"
+    },
+    {
+      "zh": "秋田",
+      "ja": "秋田",
+      "en": "Akita",
+      "kind": "pref"
+    },
+    {
+      "zh": "山形",
+      "ja": "山形",
+      "en": "Yamagata",
+      "kind": "pref"
+    },
+    {
+      "zh": "福岛",
+      "ja": "福島",
+      "en": "Fukushima",
+      "kind": "pref"
+    },
+    {
+      "zh": "茨城",
+      "ja": "茨城",
+      "en": "Ibaraki",
+      "kind": "pref"
+    },
+    {
+      "zh": "栃木",
+      "ja": "栃木",
+      "en": "Tochigi",
+      "kind": "pref"
+    },
+    {
+      "zh": "群马",
+      "ja": "群馬",
+      "en": "Gunma",
+      "kind": "pref"
+    },
+    {
+      "zh": "埼玉",
+      "ja": "埼玉",
+      "en": "Saitama",
+      "kind": "pref"
+    },
+    {
+      "zh": "千叶",
+      "ja": "千葉",
+      "en": "Chiba",
+      "kind": "pref"
+    },
+    {
+      "zh": "东京",
+      "ja": "東京",
+      "en": "Tokyo",
+      "kind": "pref"
+    },
+    {
+      "zh": "神奈川",
+      "ja": "神奈川",
+      "en": "Kanagawa",
+      "kind": "pref"
+    },
+    {
+      "zh": "新潟",
+      "ja": "新潟",
+      "en": "Niigata",
+      "kind": "pref"
+    },
+    {
+      "zh": "富山",
+      "ja": "富山",
+      "en": "Toyama",
+      "kind": "pref"
+    },
+    {
+      "zh": "石川",
+      "ja": "石川",
+      "en": "Ishikawa",
+      "kind": "pref"
+    },
+    {
+      "zh": "福井",
+      "ja": "福井",
+      "en": "Fukui",
+      "kind": "pref"
+    },
+    {
+      "zh": "山梨",
+      "ja": "山梨",
+      "en": "Yamanashi",
+      "kind": "pref"
+    },
+    {
+      "zh": "长野",
+      "ja": "長野",
+      "en": "Nagano",
+      "kind": "pref"
+    },
+    {
+      "zh": "岐阜",
+      "ja": "岐阜",
+      "en": "Gifu",
+      "kind": "pref"
+    },
+    {
+      "zh": "静冈",
+      "ja": "静岡",
+      "en": "Shizuoka",
+      "kind": "pref"
+    },
+    {
+      "zh": "爱知",
+      "ja": "愛知",
+      "en": "Aichi",
+      "kind": "pref"
+    },
+    {
+      "zh": "三重",
+      "ja": "三重",
+      "en": "Mie",
+      "kind": "pref"
+    },
+    {
+      "zh": "滋贺",
+      "ja": "滋賀",
+      "en": "Shiga",
+      "kind": "pref"
+    },
+    {
+      "zh": "京都",
+      "ja": "京都",
+      "en": "Kyoto",
+      "kind": "pref"
+    },
+    {
+      "zh": "大阪",
+      "ja": "大阪",
+      "en": "Osaka",
+      "kind": "pref"
+    },
+    {
+      "zh": "兵库",
+      "ja": "兵庫",
+      "en": "Hyogo",
+      "kind": "pref"
+    },
+    {
+      "zh": "奈良",
+      "ja": "奈良",
+      "en": "Nara",
+      "kind": "pref"
+    },
+    {
+      "zh": "和歌山",
+      "ja": "和歌山",
+      "en": "Wakayama",
+      "kind": "pref"
+    },
+    {
+      "zh": "鸟取",
+      "ja": "鳥取",
+      "en": "Tottori",
+      "kind": "pref"
+    },
+    {
+      "zh": "岛根",
+      "ja": "島根",
+      "en": "Shimane",
+      "kind": "pref"
+    },
+    {
+      "zh": "冈山",
+      "ja": "岡山",
+      "en": "Okayama",
+      "kind": "pref"
+    },
+    {
+      "zh": "广岛",
+      "ja": "広島",
+      "en": "Hiroshima",
+      "kind": "pref"
+    },
+    {
+      "zh": "山口",
+      "ja": "山口",
+      "en": "Yamaguchi",
+      "kind": "pref"
+    },
+    {
+      "zh": "德岛",
+      "ja": "徳島",
+      "en": "Tokushima",
+      "kind": "pref"
+    },
+    {
+      "zh": "香川",
+      "ja": "香川",
+      "en": "Kagawa",
+      "kind": "pref"
+    },
+    {
+      "zh": "爱媛",
+      "ja": "愛媛",
+      "en": "Ehime",
+      "kind": "pref"
+    },
+    {
+      "zh": "高知",
+      "ja": "高知",
+      "en": "Kochi",
+      "kind": "pref"
+    },
+    {
+      "zh": "福冈",
+      "ja": "福岡",
+      "en": "Fukuoka",
+      "kind": "pref"
+    },
+    {
+      "zh": "佐贺",
+      "ja": "佐賀",
+      "en": "Saga",
+      "kind": "pref"
+    },
+    {
+      "zh": "长崎",
+      "ja": "長崎",
+      "en": "Nagasaki",
+      "kind": "pref"
+    },
+    {
+      "zh": "熊本",
+      "ja": "熊本",
+      "en": "Kumamoto",
+      "kind": "pref"
+    },
+    {
+      "zh": "大分",
+      "ja": "大分",
+      "en": "Oita",
+      "kind": "pref"
+    },
+    {
+      "zh": "宫崎",
+      "ja": "宮崎",
+      "en": "Miyazaki",
+      "kind": "pref"
+    },
+    {
+      "zh": "鹿儿岛",
+      "ja": "鹿児島",
+      "en": "Kagoshima",
+      "kind": "pref"
+    },
+    {
+      "zh": "冲绳",
+      "ja": "沖縄",
+      "en": "Okinawa",
+      "kind": "pref"
+    },
+    {
+      "zh": "札幌",
+      "ja": "札幌",
+      "en": "Sapporo",
+      "kind": "jp"
+    },
+    {
+      "zh": "函馆",
+      "ja": "函館",
+      "en": "Hakodate",
+      "kind": "jp"
+    },
+    {
+      "zh": "小樽",
+      "ja": "小樽",
+      "en": "Otaru",
+      "kind": "jp"
+    },
+    {
+      "zh": "旭川",
+      "ja": "旭川",
+      "en": "Asahikawa",
+      "kind": "jp"
+    },
+    {
+      "zh": "钏路",
+      "ja": "釧路",
+      "en": "Kushiro",
+      "kind": "jp"
+    },
+    {
+      "zh": "带广",
+      "ja": "帯広",
+      "en": "Obihiro",
+      "kind": "jp"
+    },
+    {
+      "zh": "富良野",
+      "ja": "富良野",
+      "en": "Furano",
+      "kind": "jp"
+    },
+    {
+      "zh": "仙台",
+      "ja": "仙台",
+      "en": "Sendai",
+      "kind": "jp"
+    },
+    {
+      "zh": "盛冈",
+      "ja": "盛岡",
+      "en": "Morioka",
+      "kind": "jp"
+    },
+    {
+      "zh": "郡山",
+      "ja": "郡山",
+      "en": "Koriyama",
+      "kind": "jp"
+    },
+    {
+      "zh": "宇都宫",
+      "ja": "宇都宮",
+      "en": "Utsunomiya",
+      "kind": "jp"
+    },
+    {
+      "zh": "日光",
+      "ja": "日光",
+      "en": "Nikko",
+      "kind": "jp"
+    },
+    {
+      "zh": "前桥",
+      "ja": "前橋",
+      "en": "Maebashi",
+      "kind": "jp"
+    },
+    {
+      "zh": "水户",
+      "ja": "水戸",
+      "en": "Mito",
+      "kind": "jp"
+    },
+    {
+      "zh": "横滨",
+      "ja": "横浜",
+      "en": "Yokohama",
+      "kind": "jp"
+    },
+    {
+      "zh": "川崎",
+      "ja": "川崎",
+      "en": "Kawasaki",
+      "kind": "jp"
+    },
+    {
+      "zh": "镰仓",
+      "ja": "鎌倉",
+      "en": "Kamakura",
+      "kind": "jp"
+    },
+    {
+      "zh": "箱根",
+      "ja": "箱根",
+      "en": "Hakone",
+      "kind": "jp"
+    },
+    {
+      "zh": "江之岛",
+      "ja": "江の島",
+      "en": "Enoshima",
+      "kind": "jp"
+    },
+    {
+      "zh": "相模原",
+      "ja": "相模原",
+      "en": "Sagamihara",
+      "kind": "jp"
+    },
+    {
+      "zh": "轻井泽",
+      "ja": "軽井沢",
+      "en": "Karuizawa",
+      "kind": "jp"
+    },
+    {
+      "zh": "松本",
+      "ja": "松本",
+      "en": "Matsumoto",
+      "kind": "jp"
+    },
+    {
+      "zh": "甲府",
+      "ja": "甲府",
+      "en": "Kofu",
+      "kind": "jp"
+    },
+    {
+      "zh": "富士山",
+      "ja": "富士山",
+      "en": "Mount Fuji",
+      "kind": "jp"
+    },
+    {
+      "zh": "热海",
+      "ja": "熱海",
+      "en": "Atami",
+      "kind": "jp"
+    },
+    {
+      "zh": "滨松",
+      "ja": "浜松",
+      "en": "Hamamatsu",
+      "kind": "jp"
+    },
+    {
+      "zh": "名古屋",
+      "ja": "名古屋",
+      "en": "Nagoya",
+      "kind": "jp"
+    },
+    {
+      "zh": "金泽",
+      "ja": "金沢",
+      "en": "Kanazawa",
+      "kind": "jp"
+    },
+    {
+      "zh": "高山",
+      "ja": "高山",
+      "en": "Takayama",
+      "kind": "jp"
+    },
+    {
+      "zh": "白川乡",
+      "ja": "白川郷",
+      "en": "Shirakawa-go",
+      "kind": "jp"
+    },
+    {
+      "zh": "伊势",
+      "ja": "伊勢",
+      "en": "Ise",
+      "kind": "jp"
+    },
+    {
+      "zh": "大津",
+      "ja": "大津",
+      "en": "Otsu",
+      "kind": "jp"
+    },
+    {
+      "zh": "神户",
+      "ja": "神戸",
+      "en": "Kobe",
+      "kind": "jp"
+    },
+    {
+      "zh": "姬路",
+      "ja": "姫路",
+      "en": "Himeji",
+      "kind": "jp"
+    },
+    {
+      "zh": "宇治",
+      "ja": "宇治",
+      "en": "Uji",
+      "kind": "jp"
+    },
+    {
+      "zh": "冈山市",
+      "ja": "岡山市",
+      "en": "Okayama City",
+      "kind": "jp"
+    },
+    {
+      "zh": "仓敷",
+      "ja": "倉敷",
+      "en": "Kurashiki",
+      "kind": "jp"
+    },
+    {
+      "zh": "宫岛",
+      "ja": "宮島",
+      "en": "Miyajima",
+      "kind": "jp"
+    },
+    {
+      "zh": "下关",
+      "ja": "下関",
+      "en": "Shimonoseki",
+      "kind": "jp"
+    },
+    {
+      "zh": "松山",
+      "ja": "松山",
+      "en": "Matsuyama",
+      "kind": "jp"
+    },
+    {
+      "zh": "高松",
+      "ja": "高松",
+      "en": "Takamatsu",
+      "kind": "jp"
+    },
+    {
+      "zh": "北九州",
+      "ja": "北九州",
+      "en": "Kitakyushu",
+      "kind": "jp"
+    },
+    {
+      "zh": "博多",
+      "ja": "博多",
+      "en": "Hakata",
+      "kind": "jp"
+    },
+    {
+      "zh": "别府",
+      "ja": "別府",
+      "en": "Beppu",
+      "kind": "jp"
+    },
+    {
+      "zh": "由布院",
+      "ja": "由布院",
+      "en": "Yufuin",
+      "kind": "jp"
+    },
+    {
+      "zh": "那霸",
+      "ja": "那覇",
+      "en": "Naha",
+      "kind": "jp"
+    },
+    {
+      "zh": "石垣岛",
+      "ja": "石垣島",
+      "en": "Ishigaki",
+      "kind": "jp"
+    },
+    {
+      "zh": "宫古岛",
+      "ja": "宮古島",
+      "en": "Miyakojima",
+      "kind": "jp"
+    },
+    {
+      "zh": "屋久岛",
+      "ja": "屋久島",
+      "en": "Yakushima",
+      "kind": "jp"
+    },
+    {
+      "zh": "秋叶原",
+      "ja": "秋葉原",
+      "en": "Akihabara",
+      "kind": "jp"
+    },
+    {
+      "zh": "新宿",
+      "ja": "新宿",
+      "en": "Shinjuku",
+      "kind": "jp"
+    },
+    {
+      "zh": "涩谷",
+      "ja": "渋谷",
+      "en": "Shibuya",
+      "kind": "jp"
+    },
+    {
+      "zh": "池袋",
+      "ja": "池袋",
+      "en": "Ikebukuro",
+      "kind": "jp"
+    },
+    {
+      "zh": "银座",
+      "ja": "銀座",
+      "en": "Ginza",
+      "kind": "jp"
+    },
+    {
+      "zh": "浅草",
+      "ja": "浅草",
+      "en": "Asakusa",
+      "kind": "jp"
+    },
+    {
+      "zh": "台场",
+      "ja": "台場",
+      "en": "Odaiba",
+      "kind": "jp"
+    },
+    {
+      "zh": "上野",
+      "ja": "上野",
+      "en": "Ueno",
+      "kind": "jp"
+    },
+    {
+      "zh": "品川",
+      "ja": "品川",
+      "en": "Shinagawa",
+      "kind": "jp"
+    },
+    {
+      "zh": "吉祥寺",
+      "ja": "吉祥寺",
+      "en": "Kichijoji",
+      "kind": "jp"
+    },
+    {
+      "zh": "八王子",
+      "ja": "八王子",
+      "en": "Hachioji",
+      "kind": "jp"
+    },
+    {
+      "zh": "武藏小杉",
+      "ja": "武蔵小杉",
+      "en": "Musashi-Kosugi",
+      "kind": "jp"
+    },
+    {
+      "zh": "成田",
+      "ja": "成田",
+      "en": "Narita",
+      "kind": "jp"
+    },
+    {
+      "zh": "舞滨",
+      "ja": "舞浜",
+      "en": "Maihama",
+      "kind": "jp"
+    },
+    {
+      "zh": "难波",
+      "ja": "難波",
+      "en": "Namba",
+      "kind": "jp"
+    },
+    {
+      "zh": "梅田",
+      "ja": "梅田",
+      "en": "Umeda",
+      "kind": "jp"
+    },
+    {
+      "zh": "岚山",
+      "ja": "嵐山",
+      "en": "Arashiyama",
+      "kind": "jp"
+    },
+    {
+      "zh": "草津",
+      "ja": "草津",
+      "en": "Kusatsu",
+      "kind": "jp"
+    },
+    {
+      "zh": "登别",
+      "ja": "登別",
+      "en": "Noboribetsu",
+      "kind": "jp"
+    },
+    {
+      "zh": "新泻",
+      "ja": "新潟",
+      "en": "Niigata City",
+      "kind": "jp"
+    },
+    {
+      "zh": "静冈市",
+      "ja": "静岡市",
+      "en": "Shizuoka City",
+      "kind": "jp"
+    },
+    {
+      "zh": "富士",
+      "ja": "富士",
+      "en": "Fuji",
+      "kind": "jp"
+    },
+    {
+      "zh": "沼津",
+      "ja": "沼津",
+      "en": "Numazu",
+      "kind": "jp"
+    },
+    {
+      "zh": "丰田",
+      "ja": "豊田",
+      "en": "Toyota",
+      "kind": "jp"
+    },
+    {
+      "zh": "岐阜市",
+      "ja": "岐阜市",
+      "en": "Gifu City",
+      "kind": "jp"
+    },
+    {
+      "zh": "福井市",
+      "ja": "福井市",
+      "en": "Fukui City",
+      "kind": "jp"
+    },
+    {
+      "zh": "鸟取市",
+      "ja": "鳥取市",
+      "en": "Tottori City",
+      "kind": "jp"
+    },
+    {
+      "zh": "松江",
+      "ja": "松江",
+      "en": "Matsue",
+      "kind": "jp"
+    },
+    {
+      "zh": "出云",
+      "ja": "出雲",
+      "en": "Izumo",
+      "kind": "jp"
+    },
+    {
+      "zh": "德岛市",
+      "ja": "徳島市",
+      "en": "Tokushima City",
+      "kind": "jp"
+    },
+    {
+      "zh": "高知市",
+      "ja": "高知市",
+      "en": "Kochi City",
+      "kind": "jp"
+    },
+    {
+      "zh": "佐世保",
+      "ja": "佐世保",
+      "en": "Sasebo",
+      "kind": "jp"
+    },
+    {
+      "zh": "豪斯登堡",
+      "ja": "ハウステンボス",
+      "en": "Huis Ten Bosch",
+      "kind": "jp"
+    },
+    {
+      "zh": "阿苏",
+      "ja": "阿蘇",
+      "en": "Aso",
+      "kind": "jp"
+    },
+    {
+      "zh": "宫崎市",
+      "ja": "宮崎市",
+      "en": "Miyazaki City",
+      "kind": "jp"
+    },
+    {
+      "zh": "大分市",
+      "ja": "大分市",
+      "en": "Oita City",
+      "kind": "jp"
+    },
+    {
+      "zh": "青森市",
+      "ja": "青森市",
+      "en": "Aomori City",
+      "kind": "jp"
+    },
+    {
+      "zh": "秋田市",
+      "ja": "秋田市",
+      "en": "Akita City",
+      "kind": "jp"
+    },
+    {
+      "zh": "山形市",
+      "ja": "山形市",
+      "en": "Yamagata City",
+      "kind": "jp"
+    },
+    {
+      "zh": "福岛市",
+      "ja": "福島市",
+      "en": "Fukushima City",
+      "kind": "jp"
+    },
+    {
+      "zh": "长野市",
+      "ja": "長野市",
+      "en": "Nagano City",
+      "kind": "jp"
+    },
+    {
+      "zh": "奈良市",
+      "ja": "奈良市",
+      "en": "Nara City",
+      "kind": "jp"
+    },
+    {
+      "zh": "和歌山市",
+      "ja": "和歌山市",
+      "en": "Wakayama City",
+      "kind": "jp"
+    },
+    {
+      "zh": "津",
+      "ja": "津",
+      "en": "Tsu",
+      "kind": "jp"
+    },
+    {
+      "zh": "四日市",
+      "ja": "四日市",
+      "en": "Yokkaichi",
+      "kind": "jp"
+    },
+    {
+      "zh": "堺",
+      "ja": "堺",
+      "en": "Sakai",
+      "kind": "jp"
+    },
+    {
+      "zh": "东大阪",
+      "ja": "東大阪",
+      "en": "Higashiosaka",
+      "kind": "jp"
+    },
+    {
+      "zh": "西宫",
+      "ja": "西宮",
+      "en": "Nishinomiya",
+      "kind": "jp"
+    },
+    {
+      "zh": "尼崎",
+      "ja": "尼崎",
+      "en": "Amagasaki",
+      "kind": "jp"
+    },
+    {
+      "zh": "千叶市",
+      "ja": "千葉市",
+      "en": "Chiba City",
+      "kind": "jp"
+    },
+    {
+      "zh": "埼玉市",
+      "ja": "さいたま市",
+      "en": "Saitama City",
+      "kind": "jp"
+    },
+    {
+      "zh": "川越",
+      "ja": "川越",
+      "en": "Kawagoe",
+      "kind": "jp"
+    },
+    {
+      "zh": "所泽",
+      "ja": "所沢",
+      "en": "Tokorozawa",
+      "kind": "jp"
+    },
+    {
+      "zh": "纽约",
+      "ja": "ニューヨーク",
+      "en": "New York",
+      "kind": "city"
+    },
+    {
+      "zh": "洛杉矶",
+      "ja": "ロサンゼルス",
+      "en": "Los Angeles",
+      "kind": "city"
+    },
+    {
+      "zh": "旧金山",
+      "ja": "サンフランシスコ",
+      "en": "San Francisco",
+      "kind": "city"
+    },
+    {
+      "zh": "芝加哥",
+      "ja": "シカゴ",
+      "en": "Chicago",
+      "kind": "city"
+    },
+    {
+      "zh": "西雅图",
+      "ja": "シアトル",
+      "en": "Seattle",
+      "kind": "city"
+    },
+    {
+      "zh": "波士顿",
+      "ja": "ボストン",
+      "en": "Boston",
+      "kind": "city"
+    },
+    {
+      "zh": "华盛顿/华府",
+      "ja": "ワシントン",
+      "en": "Washington",
+      "kind": "city"
+    },
+    {
+      "zh": "拉斯维加斯",
+      "ja": "ラスベガス",
+      "en": "Las Vegas",
+      "kind": "city"
+    },
+    {
+      "zh": "迈阿密",
+      "ja": "マイアミ",
+      "en": "Miami",
+      "kind": "city"
+    },
+    {
+      "zh": "休斯敦",
+      "ja": "ヒューストン",
+      "en": "Houston",
+      "kind": "city"
+    },
+    {
+      "zh": "达拉斯",
+      "ja": "ダラス",
+      "en": "Dallas",
+      "kind": "city"
+    },
+    {
+      "zh": "奥斯汀",
+      "ja": "オースティン",
+      "en": "Austin",
+      "kind": "city"
+    },
+    {
+      "zh": "亚特兰大",
+      "ja": "アトランタ",
+      "en": "Atlanta",
+      "kind": "city"
+    },
+    {
+      "zh": "费城",
+      "ja": "フィラデルフィア",
+      "en": "Philadelphia",
+      "kind": "city"
+    },
+    {
+      "zh": "丹佛",
+      "ja": "デンバー",
+      "en": "Denver",
+      "kind": "city"
+    },
+    {
+      "zh": "凤凰城",
+      "ja": "フェニックス",
+      "en": "Phoenix",
+      "kind": "city"
+    },
+    {
+      "zh": "圣迭戈",
+      "ja": "サンディエゴ",
+      "en": "San Diego",
+      "kind": "city"
+    },
+    {
+      "zh": "波特兰",
+      "ja": "ポートランド",
+      "en": "Portland",
+      "kind": "city"
+    },
+    {
+      "zh": "底特律",
+      "ja": "デトロイト",
+      "en": "Detroit",
+      "kind": "city"
+    },
+    {
+      "zh": "新奥尔良",
+      "ja": "ニューオーリンズ",
+      "en": "New Orleans",
+      "kind": "city"
+    },
+    {
+      "zh": "奥兰多",
+      "ja": "オーランド",
+      "en": "Orlando",
+      "kind": "city"
+    },
+    {
+      "zh": "盐湖城",
+      "ja": "ソルトレイクシティ",
+      "en": "Salt Lake City",
+      "kind": "city"
+    },
+    {
+      "zh": "明尼阿波利斯",
+      "ja": "ミネアポリス",
+      "en": "Minneapolis",
+      "kind": "city"
+    },
+    {
+      "zh": "檀香山",
+      "ja": "ホノルル",
+      "en": "Honolulu",
+      "kind": "city"
+    },
+    {
+      "zh": "安克雷奇",
+      "ja": "アンカレッジ",
+      "en": "Anchorage",
+      "kind": "city"
+    },
+    {
+      "zh": "圣何塞",
+      "ja": "サンノゼ",
+      "en": "San Jose",
+      "kind": "city"
+    },
+    {
+      "zh": "硅谷",
+      "ja": "シリコンバレー",
+      "en": "Silicon Valley",
+      "kind": "city"
+    },
+    {
+      "zh": "多伦多",
+      "ja": "トロント",
+      "en": "Toronto",
+      "kind": "city"
+    },
+    {
+      "zh": "温哥华",
+      "ja": "バンクーバー",
+      "en": "Vancouver",
+      "kind": "city"
+    },
+    {
+      "zh": "蒙特利尔",
+      "ja": "モントリオール",
+      "en": "Montreal",
+      "kind": "city"
+    },
+    {
+      "zh": "渥太华",
+      "ja": "オタワ",
+      "en": "Ottawa",
+      "kind": "city"
+    },
+    {
+      "zh": "卡尔加里",
+      "ja": "カルガリー",
+      "en": "Calgary",
+      "kind": "city"
+    },
+    {
+      "zh": "魁北克",
+      "ja": "ケベック",
+      "en": "Quebec",
+      "kind": "city"
+    },
+    {
+      "zh": "墨西哥城",
+      "ja": "メキシコシティ",
+      "en": "Mexico City",
+      "kind": "city"
+    },
+    {
+      "zh": "坎昆",
+      "ja": "カンクン",
+      "en": "Cancun",
+      "kind": "city"
+    },
+    {
+      "zh": "哈瓦那",
+      "ja": "ハバナ",
+      "en": "Havana",
+      "kind": "city"
+    },
+    {
+      "zh": "圣保罗",
+      "ja": "サンパウロ",
+      "en": "Sao Paulo",
+      "kind": "city"
+    },
+    {
+      "zh": "里约热内卢",
+      "ja": "リオデジャネイロ",
+      "en": "Rio de Janeiro",
+      "kind": "city"
+    },
+    {
+      "zh": "布宜诺斯艾利斯",
+      "ja": "ブエノスアイレス",
+      "en": "Buenos Aires",
+      "kind": "city"
+    },
+    {
+      "zh": "利马",
+      "ja": "リマ",
+      "en": "Lima",
+      "kind": "city"
+    },
+    {
+      "zh": "波哥大",
+      "ja": "ボゴタ",
+      "en": "Bogota",
+      "kind": "city"
+    },
+    {
+      "zh": "圣地亚哥",
+      "ja": "サンティアゴ",
+      "en": "Santiago",
+      "kind": "city"
+    },
+    {
+      "zh": "巴西利亚",
+      "ja": "ブラジリア",
+      "en": "Brasilia",
+      "kind": "city"
+    },
+    {
+      "zh": "加拉加斯",
+      "ja": "カラカス",
+      "en": "Caracas",
+      "kind": "city"
+    },
+    {
+      "zh": "基多",
+      "ja": "キト",
+      "en": "Quito",
+      "kind": "city"
+    },
+    {
+      "zh": "蒙得维的亚",
+      "ja": "モンテビデオ",
+      "en": "Montevideo",
+      "kind": "city"
+    },
+    {
+      "zh": "伦敦",
+      "ja": "ロンドン",
+      "en": "London",
+      "kind": "city"
+    },
+    {
+      "zh": "巴黎",
+      "ja": "パリ",
+      "en": "Paris",
+      "kind": "city"
+    },
+    {
+      "zh": "柏林",
+      "ja": "ベルリン",
+      "en": "Berlin",
+      "kind": "city"
+    },
+    {
+      "zh": "罗马",
+      "ja": "ローマ",
+      "en": "Rome",
+      "kind": "city"
+    },
+    {
+      "zh": "马德里",
+      "ja": "マドリード",
+      "en": "Madrid",
+      "kind": "city"
+    },
+    {
+      "zh": "巴塞罗那",
+      "ja": "バルセロナ",
+      "en": "Barcelona",
+      "kind": "city"
+    },
+    {
+      "zh": "里斯本",
+      "ja": "リスボン",
+      "en": "Lisbon",
+      "kind": "city"
+    },
+    {
+      "zh": "阿姆斯特丹",
+      "ja": "アムステルダム",
+      "en": "Amsterdam",
+      "kind": "city"
+    },
+    {
+      "zh": "布鲁塞尔",
+      "ja": "ブリュッセル",
+      "en": "Brussels",
+      "kind": "city"
+    },
+    {
+      "zh": "维也纳",
+      "ja": "ウィーン",
+      "en": "Vienna",
+      "kind": "city"
+    },
+    {
+      "zh": "苏黎世",
+      "ja": "チューリッヒ",
+      "en": "Zurich",
+      "kind": "city"
+    },
+    {
+      "zh": "日内瓦",
+      "ja": "ジュネーブ",
+      "en": "Geneva",
+      "kind": "city"
+    },
+    {
+      "zh": "慕尼黑",
+      "ja": "ミュンヘン",
+      "en": "Munich",
+      "kind": "city"
+    },
+    {
+      "zh": "法兰克福",
+      "ja": "フランクフルト",
+      "en": "Frankfurt",
+      "kind": "city"
+    },
+    {
+      "zh": "汉堡",
+      "ja": "ハンブルク",
+      "en": "Hamburg",
+      "kind": "city"
+    },
+    {
+      "zh": "科隆",
+      "ja": "ケルン",
+      "en": "Cologne",
+      "kind": "city"
+    },
+    {
+      "zh": "米兰",
+      "ja": "ミラノ",
+      "en": "Milan",
+      "kind": "city"
+    },
+    {
+      "zh": "威尼斯",
+      "ja": "ヴェネツィア",
+      "en": "Venice",
+      "kind": "city"
+    },
+    {
+      "zh": "佛罗伦萨",
+      "ja": "フィレンツェ",
+      "en": "Florence",
+      "kind": "city"
+    },
+    {
+      "zh": "那不勒斯",
+      "ja": "ナポリ",
+      "en": "Naples",
+      "kind": "city"
+    },
+    {
+      "zh": "布拉格",
+      "ja": "プラハ",
+      "en": "Prague",
+      "kind": "city"
+    },
+    {
+      "zh": "布达佩斯",
+      "ja": "ブダペスト",
+      "en": "Budapest",
+      "kind": "city"
+    },
+    {
+      "zh": "华沙",
+      "ja": "ワルシャワ",
+      "en": "Warsaw",
+      "kind": "city"
+    },
+    {
+      "zh": "克拉科夫",
+      "ja": "クラクフ",
+      "en": "Krakow",
+      "kind": "city"
+    },
+    {
+      "zh": "哥本哈根",
+      "ja": "コペンハーゲン",
+      "en": "Copenhagen",
+      "kind": "city"
+    },
+    {
+      "zh": "斯德哥尔摩",
+      "ja": "ストックホルム",
+      "en": "Stockholm",
+      "kind": "city"
+    },
+    {
+      "zh": "奥斯陆",
+      "ja": "オスロ",
+      "en": "Oslo",
+      "kind": "city"
+    },
+    {
+      "zh": "赫尔辛基",
+      "ja": "ヘルシンキ",
+      "en": "Helsinki",
+      "kind": "city"
+    },
+    {
+      "zh": "雷克雅未克",
+      "ja": "レイキャビク",
+      "en": "Reykjavik",
+      "kind": "city"
+    },
+    {
+      "zh": "都柏林",
+      "ja": "ダブリン",
+      "en": "Dublin",
+      "kind": "city"
+    },
+    {
+      "zh": "爱丁堡",
+      "ja": "エディンバラ",
+      "en": "Edinburgh",
+      "kind": "city"
+    },
+    {
+      "zh": "曼彻斯特",
+      "ja": "マンチェスター",
+      "en": "Manchester",
+      "kind": "city"
+    },
+    {
+      "zh": "利物浦",
+      "ja": "リバプール",
+      "en": "Liverpool",
+      "kind": "city"
+    },
+    {
+      "zh": "伯明翰",
+      "ja": "バーミンガム",
+      "en": "Birmingham",
+      "kind": "city"
+    },
+    {
+      "zh": "牛津",
+      "ja": "オックスフォード",
+      "en": "Oxford",
+      "kind": "city"
+    },
+    {
+      "zh": "剑桥",
+      "ja": "ケンブリッジ",
+      "en": "Cambridge",
+      "kind": "city"
+    },
+    {
+      "zh": "雅典",
+      "ja": "アテネ",
+      "en": "Athens",
+      "kind": "city"
+    },
+    {
+      "zh": "伊斯坦布尔",
+      "ja": "イスタンブール",
+      "en": "Istanbul",
+      "kind": "city"
+    },
+    {
+      "zh": "安卡拉",
+      "ja": "アンカラ",
+      "en": "Ankara",
+      "kind": "city"
+    },
+    {
+      "zh": "莫斯科",
+      "ja": "モスクワ",
+      "en": "Moscow",
+      "kind": "city"
+    },
+    {
+      "zh": "圣彼得堡",
+      "ja": "サンクトペテルブルク",
+      "en": "Saint Petersburg",
+      "kind": "city"
+    },
+    {
+      "zh": "基辅",
+      "ja": "キーウ",
+      "en": "Kyiv",
+      "kind": "city"
+    },
+    {
+      "zh": "明斯克",
+      "ja": "ミンスク",
+      "en": "Minsk",
+      "kind": "city"
+    },
+    {
+      "zh": "布加勒斯特",
+      "ja": "ブカレスト",
+      "en": "Bucharest",
+      "kind": "city"
+    },
+    {
+      "zh": "索非亚",
+      "ja": "ソフィア",
+      "en": "Sofia",
+      "kind": "city"
+    },
+    {
+      "zh": "贝尔格莱德",
+      "ja": "ベオグラード",
+      "en": "Belgrade",
+      "kind": "city"
+    },
+    {
+      "zh": "萨格勒布",
+      "ja": "ザグレブ",
+      "en": "Zagreb",
+      "kind": "city"
+    },
+    {
+      "zh": "卢布尔雅那",
+      "ja": "リュブリャナ",
+      "en": "Ljubljana",
+      "kind": "city"
+    },
+    {
+      "zh": "布拉迪斯拉发",
+      "ja": "ブラチスラバ",
+      "en": "Bratislava",
+      "kind": "city"
+    },
+    {
+      "zh": "里加",
+      "ja": "リガ",
+      "en": "Riga",
+      "kind": "city"
+    },
+    {
+      "zh": "塔林",
+      "ja": "タリン",
+      "en": "Tallinn",
+      "kind": "city"
+    },
+    {
+      "zh": "维尔纽斯",
+      "ja": "ヴィリニュス",
+      "en": "Vilnius",
+      "kind": "city"
+    },
+    {
+      "zh": "卢森堡",
+      "ja": "ルクセンブルク",
+      "en": "Luxembourg",
+      "kind": "city"
+    },
+    {
+      "zh": "摩纳哥",
+      "ja": "モナコ",
+      "en": "Monaco",
+      "kind": "city"
+    },
+    {
+      "zh": "尼斯",
+      "ja": "ニース",
+      "en": "Nice",
+      "kind": "city"
+    },
+    {
+      "zh": "马赛",
+      "ja": "マルセイユ",
+      "en": "Marseille",
+      "kind": "city"
+    },
+    {
+      "zh": "里昂",
+      "ja": "リヨン",
+      "en": "Lyon",
+      "kind": "city"
+    },
+    {
+      "zh": "波尔多",
+      "ja": "ボルドー",
+      "en": "Bordeaux",
+      "kind": "city"
+    },
+    {
+      "zh": "塞维利亚",
+      "ja": "セビリア",
+      "en": "Seville",
+      "kind": "city"
+    },
+    {
+      "zh": "瓦伦西亚",
+      "ja": "バレンシア",
+      "en": "Valencia",
+      "kind": "city"
+    },
+    {
+      "zh": "波尔图",
+      "ja": "ポルト",
+      "en": "Porto",
+      "kind": "city"
+    },
+    {
+      "zh": "因特拉肯",
+      "ja": "インターラーケン",
+      "en": "Interlaken",
+      "kind": "city"
+    },
+    {
+      "zh": "萨尔茨堡",
+      "ja": "ザルツブルク",
+      "en": "Salzburg",
+      "kind": "city"
+    },
+    {
+      "zh": "杜塞尔多夫",
+      "ja": "デュッセルドルフ",
+      "en": "Dusseldorf",
+      "kind": "city"
+    },
+    {
+      "zh": "斯图加特",
+      "ja": "シュトゥットガルト",
+      "en": "Stuttgart",
+      "kind": "city"
+    },
+    {
+      "zh": "北京",
+      "ja": "北京",
+      "en": "Beijing",
+      "kind": "city"
+    },
+    {
+      "zh": "上海",
+      "ja": "上海",
+      "en": "Shanghai",
+      "kind": "city"
+    },
+    {
+      "zh": "广州",
+      "ja": "広州",
+      "en": "Guangzhou",
+      "kind": "city"
+    },
+    {
+      "zh": "深圳",
+      "ja": "深圳",
+      "en": "Shenzhen",
+      "kind": "city"
+    },
+    {
+      "zh": "香港",
+      "ja": "香港",
+      "en": "Hong Kong",
+      "kind": "city"
+    },
+    {
+      "zh": "澳门",
+      "ja": "マカオ",
+      "en": "Macau",
+      "kind": "city"
+    },
+    {
+      "zh": "台北",
+      "ja": "台北",
+      "en": "Taipei",
+      "kind": "city"
+    },
+    {
+      "zh": "台中",
+      "ja": "台中",
+      "en": "Taichung",
+      "kind": "city"
+    },
+    {
+      "zh": "高雄",
+      "ja": "高雄",
+      "en": "Kaohsiung",
+      "kind": "city"
+    },
+    {
+      "zh": "台南",
+      "ja": "台南",
+      "en": "Tainan",
+      "kind": "city"
+    },
+    {
+      "zh": "天津",
+      "ja": "天津",
+      "en": "Tianjin",
+      "kind": "city"
+    },
+    {
+      "zh": "重庆",
+      "ja": "重慶",
+      "en": "Chongqing",
+      "kind": "city"
+    },
+    {
+      "zh": "成都",
+      "ja": "成都",
+      "en": "Chengdu",
+      "kind": "city"
+    },
+    {
+      "zh": "杭州",
+      "ja": "杭州",
+      "en": "Hangzhou",
+      "kind": "city"
+    },
+    {
+      "zh": "南京",
+      "ja": "南京",
+      "en": "Nanjing",
+      "kind": "city"
+    },
+    {
+      "zh": "苏州",
+      "ja": "蘇州",
+      "en": "Suzhou",
+      "kind": "city"
+    },
+    {
+      "zh": "武汉",
+      "ja": "武漢",
+      "en": "Wuhan",
+      "kind": "city"
+    },
+    {
+      "zh": "西安",
+      "ja": "西安",
+      "en": "Xi'an",
+      "kind": "city"
+    },
+    {
+      "zh": "长沙",
+      "ja": "長沙",
+      "en": "Changsha",
+      "kind": "city"
+    },
+    {
+      "zh": "厦门",
+      "ja": "厦門",
+      "en": "Xiamen",
+      "kind": "city"
+    },
+    {
+      "zh": "青岛",
+      "ja": "青島",
+      "en": "Qingdao",
+      "kind": "city"
+    },
+    {
+      "zh": "大连",
+      "ja": "大連",
+      "en": "Dalian",
+      "kind": "city"
+    },
+    {
+      "zh": "沈阳",
+      "ja": "瀋陽",
+      "en": "Shenyang",
+      "kind": "city"
+    },
+    {
+      "zh": "哈尔滨",
+      "ja": "ハルビン",
+      "en": "Harbin",
+      "kind": "city"
+    },
+    {
+      "zh": "长春",
+      "ja": "長春",
+      "en": "Changchun",
+      "kind": "city"
+    },
+    {
+      "zh": "济南",
+      "ja": "済南",
+      "en": "Jinan",
+      "kind": "city"
+    },
+    {
+      "zh": "郑州",
+      "ja": "鄭州",
+      "en": "Zhengzhou",
+      "kind": "city"
+    },
+    {
+      "zh": "昆明",
+      "ja": "昆明",
+      "en": "Kunming",
+      "kind": "city"
+    },
+    {
+      "zh": "桂林",
+      "ja": "桂林",
+      "en": "Guilin",
+      "kind": "city"
+    },
+    {
+      "zh": "三亚",
+      "ja": "三亜",
+      "en": "Sanya",
+      "kind": "city"
+    },
+    {
+      "zh": "海口",
+      "ja": "海口",
+      "en": "Haikou",
+      "kind": "city"
+    },
+    {
+      "zh": "拉萨",
+      "ja": "ラサ",
+      "en": "Lhasa",
+      "kind": "city"
+    },
+    {
+      "zh": "乌鲁木齐",
+      "ja": "ウルムチ",
+      "en": "Urumqi",
+      "kind": "city"
+    },
+    {
+      "zh": "贵阳",
+      "ja": "貴陽",
+      "en": "Guiyang",
+      "kind": "city"
+    },
+    {
+      "zh": "南宁",
+      "ja": "南寧",
+      "en": "Nanning",
+      "kind": "city"
+    },
+    {
+      "zh": "福州",
+      "ja": "福州",
+      "en": "Fuzhou",
+      "kind": "city"
+    },
+    {
+      "zh": "合肥",
+      "ja": "合肥",
+      "en": "Hefei",
+      "kind": "city"
+    },
+    {
+      "zh": "南昌",
+      "ja": "南昌",
+      "en": "Nanchang",
+      "kind": "city"
+    },
+    {
+      "zh": "太原",
+      "ja": "太原",
+      "en": "Taiyuan",
+      "kind": "city"
+    },
+    {
+      "zh": "石家庄",
+      "ja": "石家荘",
+      "en": "Shijiazhuang",
+      "kind": "city"
+    },
+    {
+      "zh": "兰州",
+      "ja": "蘭州",
+      "en": "Lanzhou",
+      "kind": "city"
+    },
+    {
+      "zh": "呼和浩特",
+      "ja": "フフホト",
+      "en": "Hohhot",
+      "kind": "city"
+    },
+    {
+      "zh": "宁波",
+      "ja": "寧波",
+      "en": "Ningbo",
+      "kind": "city"
+    },
+    {
+      "zh": "无锡",
+      "ja": "無錫",
+      "en": "Wuxi",
+      "kind": "city"
+    },
+    {
+      "zh": "珠海",
+      "ja": "珠海",
+      "en": "Zhuhai",
+      "kind": "city"
+    },
+    {
+      "zh": "东莞",
+      "ja": "東莞",
+      "en": "Dongguan",
+      "kind": "city"
+    },
+    {
+      "zh": "佛山",
+      "ja": "仏山",
+      "en": "Foshan",
+      "kind": "city"
+    },
+    {
+      "zh": "北海",
+      "ja": "北海",
+      "en": "Beihai",
+      "kind": "city"
+    },
+    {
+      "zh": "丽江",
+      "ja": "麗江",
+      "en": "Lijiang",
+      "kind": "city"
+    },
+    {
+      "zh": "大理",
+      "ja": "大理",
+      "en": "Dali",
+      "kind": "city"
+    },
+    {
+      "zh": "首尔",
+      "ja": "ソウル",
+      "en": "Seoul",
+      "kind": "city"
+    },
+    {
+      "zh": "釜山",
+      "ja": "プサン",
+      "en": "Busan",
+      "kind": "city"
+    },
+    {
+      "zh": "仁川",
+      "ja": "仁川",
+      "en": "Incheon",
+      "kind": "city"
+    },
+    {
+      "zh": "济州",
+      "ja": "済州",
+      "en": "Jeju",
+      "kind": "city"
+    },
+    {
+      "zh": "大邱",
+      "ja": "大邱",
+      "en": "Daegu",
+      "kind": "city"
+    },
+    {
+      "zh": "平壤",
+      "ja": "平壌",
+      "en": "Pyongyang",
+      "kind": "city"
+    },
+    {
+      "zh": "曼谷",
+      "ja": "バンコク",
+      "en": "Bangkok",
+      "kind": "city"
+    },
+    {
+      "zh": "清迈",
+      "ja": "チェンマイ",
+      "en": "Chiang Mai",
+      "kind": "city"
+    },
+    {
+      "zh": "普吉岛",
+      "ja": "プーケット",
+      "en": "Phuket",
+      "kind": "city"
+    },
+    {
+      "zh": "芭提雅",
+      "ja": "パタヤ",
+      "en": "Pattaya",
+      "kind": "city"
+    },
+    {
+      "zh": "河内",
+      "ja": "ハノイ",
+      "en": "Hanoi",
+      "kind": "city"
+    },
+    {
+      "zh": "胡志明/胡志明市",
+      "ja": "ホーチミン",
+      "en": "Ho Chi Minh City",
+      "kind": "city"
+    },
+    {
+      "zh": "岘港",
+      "ja": "ダナン",
+      "en": "Da Nang",
+      "kind": "city"
+    },
+    {
+      "zh": "金边",
+      "ja": "プノンペン",
+      "en": "Phnom Penh",
+      "kind": "city"
+    },
+    {
+      "zh": "暹粒",
+      "ja": "シェムリアップ",
+      "en": "Siem Reap",
+      "kind": "city"
+    },
+    {
+      "zh": "万象",
+      "ja": "ビエンチャン",
+      "en": "Vientiane",
+      "kind": "city"
+    },
+    {
+      "zh": "仰光",
+      "ja": "ヤンゴン",
+      "en": "Yangon",
+      "kind": "city"
+    },
+    {
+      "zh": "吉隆坡",
+      "ja": "クアラルンプール",
+      "en": "Kuala Lumpur",
+      "kind": "city"
+    },
+    {
+      "zh": "槟城",
+      "ja": "ペナン",
+      "en": "Penang",
+      "kind": "city"
+    },
+    {
+      "zh": "新加坡",
+      "ja": "シンガポール",
+      "en": "Singapore",
+      "kind": "city"
+    },
+    {
+      "zh": "雅加达",
+      "ja": "ジャカルタ",
+      "en": "Jakarta",
+      "kind": "city"
+    },
+    {
+      "zh": "巴厘岛",
+      "ja": "バリ島",
+      "en": "Bali",
+      "kind": "city"
+    },
+    {
+      "zh": "马尼拉",
+      "ja": "マニラ",
+      "en": "Manila",
+      "kind": "city"
+    },
+    {
+      "zh": "宿务",
+      "ja": "セブ",
+      "en": "Cebu",
+      "kind": "city"
+    },
+    {
+      "zh": "斯里巴加湾",
+      "ja": "バンダルスリブガワン",
+      "en": "Bandar Seri Begawan",
+      "kind": "city"
+    },
+    {
+      "zh": "新德里",
+      "ja": "ニューデリー",
+      "en": "New Delhi",
+      "kind": "city"
+    },
+    {
+      "zh": "德里",
+      "ja": "デリー",
+      "en": "Delhi",
+      "kind": "city"
+    },
+    {
+      "zh": "孟买",
+      "ja": "ムンバイ",
+      "en": "Mumbai",
+      "kind": "city"
+    },
+    {
+      "zh": "班加罗尔",
+      "ja": "バンガロール",
+      "en": "Bangalore",
+      "kind": "city"
+    },
+    {
+      "zh": "加尔各答",
+      "ja": "コルカタ",
+      "en": "Kolkata",
+      "kind": "city"
+    },
+    {
+      "zh": "金奈",
+      "ja": "チェンナイ",
+      "en": "Chennai",
+      "kind": "city"
+    },
+    {
+      "zh": "加德满都",
+      "ja": "カトマンズ",
+      "en": "Kathmandu",
+      "kind": "city"
+    },
+    {
+      "zh": "科伦坡",
+      "ja": "コロンボ",
+      "en": "Colombo",
+      "kind": "city"
+    },
+    {
+      "zh": "达卡",
+      "ja": "ダッカ",
+      "en": "Dhaka",
+      "kind": "city"
+    },
+    {
+      "zh": "卡拉奇",
+      "ja": "カラチ",
+      "en": "Karachi",
+      "kind": "city"
+    },
+    {
+      "zh": "伊斯兰堡",
+      "ja": "イスラマバード",
+      "en": "Islamabad",
+      "kind": "city"
+    },
+    {
+      "zh": "马累",
+      "ja": "マレ",
+      "en": "Male",
+      "kind": "city"
+    },
+    {
+      "zh": "迪拜",
+      "ja": "ドバイ",
+      "en": "Dubai",
+      "kind": "city"
+    },
+    {
+      "zh": "阿布扎比",
+      "ja": "アブダビ",
+      "en": "Abu Dhabi",
+      "kind": "city"
+    },
+    {
+      "zh": "多哈",
+      "ja": "ドーハ",
+      "en": "Doha",
+      "kind": "city"
+    },
+    {
+      "zh": "利雅得",
+      "ja": "リヤド",
+      "en": "Riyadh",
+      "kind": "city"
+    },
+    {
+      "zh": "吉达",
+      "ja": "ジッダ",
+      "en": "Jeddah",
+      "kind": "city"
+    },
+    {
+      "zh": "德黑兰",
+      "ja": "テヘラン",
+      "en": "Tehran",
+      "kind": "city"
+    },
+    {
+      "zh": "巴格达",
+      "ja": "バグダッド",
+      "en": "Baghdad",
+      "kind": "city"
+    },
+    {
+      "zh": "耶路撒冷",
+      "ja": "エルサレム",
+      "en": "Jerusalem",
+      "kind": "city"
+    },
+    {
+      "zh": "特拉维夫",
+      "ja": "テルアビブ",
+      "en": "Tel Aviv",
+      "kind": "city"
+    },
+    {
+      "zh": "安曼",
+      "ja": "アンマン",
+      "en": "Amman",
+      "kind": "city"
+    },
+    {
+      "zh": "贝鲁特",
+      "ja": "ベイルート",
+      "en": "Beirut",
+      "kind": "city"
+    },
+    {
+      "zh": "科威特城",
+      "ja": "クウェート市",
+      "en": "Kuwait City",
+      "kind": "city"
+    },
+    {
+      "zh": "马斯喀特",
+      "ja": "マスカット",
+      "en": "Muscat",
+      "kind": "city"
+    },
+    {
+      "zh": "塔什干",
+      "ja": "タシケント",
+      "en": "Tashkent",
+      "kind": "city"
+    },
+    {
+      "zh": "阿斯塔纳",
+      "ja": "アスタナ",
+      "en": "Astana",
+      "kind": "city"
+    },
+    {
+      "zh": "阿拉木图",
+      "ja": "アルマトイ",
+      "en": "Almaty",
+      "kind": "city"
+    },
+    {
+      "zh": "乌兰巴托",
+      "ja": "ウランバートル",
+      "en": "Ulaanbaatar",
+      "kind": "city"
+    },
+    {
+      "zh": "开罗",
+      "ja": "カイロ",
+      "en": "Cairo",
+      "kind": "city"
+    },
+    {
+      "zh": "卡萨布兰卡",
+      "ja": "カサブランカ",
+      "en": "Casablanca",
+      "kind": "city"
+    },
+    {
+      "zh": "马拉喀什",
+      "ja": "マラケシュ",
+      "en": "Marrakesh",
+      "kind": "city"
+    },
+    {
+      "zh": "突尼斯",
+      "ja": "チュニス",
+      "en": "Tunis",
+      "kind": "city"
+    },
+    {
+      "zh": "阿尔及尔",
+      "ja": "アルジェ",
+      "en": "Algiers",
+      "kind": "city"
+    },
+    {
+      "zh": "内罗毕",
+      "ja": "ナイロビ",
+      "en": "Nairobi",
+      "kind": "city"
+    },
+    {
+      "zh": "亚的斯亚贝巴",
+      "ja": "アディスアベバ",
+      "en": "Addis Ababa",
+      "kind": "city"
+    },
+    {
+      "zh": "拉各斯",
+      "ja": "ラゴス",
+      "en": "Lagos",
+      "kind": "city"
+    },
+    {
+      "zh": "阿克拉",
+      "ja": "アクラ",
+      "en": "Accra",
+      "kind": "city"
+    },
+    {
+      "zh": "约翰内斯堡",
+      "ja": "ヨハネスブルグ",
+      "en": "Johannesburg",
+      "kind": "city"
+    },
+    {
+      "zh": "开普敦",
+      "ja": "ケープタウン",
+      "en": "Cape Town",
+      "kind": "city"
+    },
+    {
+      "zh": "达累斯萨拉姆",
+      "ja": "ダルエスサラーム",
+      "en": "Dar es Salaam",
+      "kind": "city"
+    },
+    {
+      "zh": "悉尼/雪梨",
+      "ja": "シドニー",
+      "en": "Sydney",
+      "kind": "city"
+    },
+    {
+      "zh": "墨尔本",
+      "ja": "メルボルン",
+      "en": "Melbourne",
+      "kind": "city"
+    },
+    {
+      "zh": "布里斯班",
+      "ja": "ブリスベン",
+      "en": "Brisbane",
+      "kind": "city"
+    },
+    {
+      "zh": "珀斯",
+      "ja": "パース",
+      "en": "Perth",
+      "kind": "city"
+    },
+    {
+      "zh": "阿德莱德",
+      "ja": "アデレード",
+      "en": "Adelaide",
+      "kind": "city"
+    },
+    {
+      "zh": "堪培拉",
+      "ja": "キャンベラ",
+      "en": "Canberra",
+      "kind": "city"
+    },
+    {
+      "zh": "黄金海岸",
+      "ja": "ゴールドコースト",
+      "en": "Gold Coast",
+      "kind": "city"
+    },
+    {
+      "zh": "凯恩斯",
+      "ja": "ケアンズ",
+      "en": "Cairns",
+      "kind": "city"
+    },
+    {
+      "zh": "奥克兰",
+      "ja": "オークランド",
+      "en": "Auckland",
+      "kind": "city"
+    },
+    {
+      "zh": "惠灵顿",
+      "ja": "ウェリントン",
+      "en": "Wellington",
+      "kind": "city"
+    },
+    {
+      "zh": "基督城",
+      "ja": "クライストチャーチ",
+      "en": "Christchurch",
+      "kind": "city"
+    },
+    {
+      "zh": "皇后镇",
+      "ja": "クイーンズタウン",
+      "en": "Queenstown",
+      "kind": "city"
+    },
+    {
+      "zh": "关岛",
+      "ja": "グアム",
+      "en": "Guam",
+      "kind": "city"
+    },
+    {
+      "zh": "塞班",
+      "ja": "サイパン",
+      "en": "Saipan",
+      "kind": "city"
+    },
+    {
+      "zh": "夏威夷",
+      "ja": "ハワイ",
+      "en": "Hawaii",
+      "kind": "city"
+    },
+    {
+      "zh": "斐济",
+      "ja": "フィジー",
+      "en": "Fiji",
+      "kind": "city"
+    },
+    {
+      "zh": "大溪地",
+      "ja": "タヒチ",
+      "en": "Tahiti",
+      "kind": "city"
+    },
+    {
+      "zh": "美国",
+      "ja": "アメリカ",
+      "en": "United States",
+      "kind": "country"
+    },
+    {
+      "zh": "加拿大",
+      "ja": "カナダ",
+      "en": "Canada",
+      "kind": "country"
+    },
+    {
+      "zh": "墨西哥",
+      "ja": "メキシコ",
+      "en": "Mexico",
+      "kind": "country"
+    },
+    {
+      "zh": "巴西",
+      "ja": "ブラジル",
+      "en": "Brazil",
+      "kind": "country"
+    },
+    {
+      "zh": "阿根廷",
+      "ja": "アルゼンチン",
+      "en": "Argentina",
+      "kind": "country"
+    },
+    {
+      "zh": "智利",
+      "ja": "チリ",
+      "en": "Chile",
+      "kind": "country"
+    },
+    {
+      "zh": "秘鲁",
+      "ja": "ペルー",
+      "en": "Peru",
+      "kind": "country"
+    },
+    {
+      "zh": "哥伦比亚",
+      "ja": "コロンビア",
+      "en": "Colombia",
+      "kind": "country"
+    },
+    {
+      "zh": "古巴",
+      "ja": "キューバ",
+      "en": "Cuba",
+      "kind": "country"
+    },
+    {
+      "zh": "英国",
+      "ja": "イギリス",
+      "en": "United Kingdom",
+      "kind": "country"
+    },
+    {
+      "zh": "法国",
+      "ja": "フランス",
+      "en": "France",
+      "kind": "country"
+    },
+    {
+      "zh": "德国",
+      "ja": "ドイツ",
+      "en": "Germany",
+      "kind": "country"
+    },
+    {
+      "zh": "意大利",
+      "ja": "イタリア",
+      "en": "Italy",
+      "kind": "country"
+    },
+    {
+      "zh": "西班牙",
+      "ja": "スペイン",
+      "en": "Spain",
+      "kind": "country"
+    },
+    {
+      "zh": "葡萄牙",
+      "ja": "ポルトガル",
+      "en": "Portugal",
+      "kind": "country"
+    },
+    {
+      "zh": "荷兰",
+      "ja": "オランダ",
+      "en": "Netherlands",
+      "kind": "country"
+    },
+    {
+      "zh": "比利时",
+      "ja": "ベルギー",
+      "en": "Belgium",
+      "kind": "country"
+    },
+    {
+      "zh": "瑞士",
+      "ja": "スイス",
+      "en": "Switzerland",
+      "kind": "country"
+    },
+    {
+      "zh": "奥地利",
+      "ja": "オーストリア",
+      "en": "Austria",
+      "kind": "country"
+    },
+    {
+      "zh": "瑞典",
+      "ja": "スウェーデン",
+      "en": "Sweden",
+      "kind": "country"
+    },
+    {
+      "zh": "挪威",
+      "ja": "ノルウェー",
+      "en": "Norway",
+      "kind": "country"
+    },
+    {
+      "zh": "丹麦",
+      "ja": "デンマーク",
+      "en": "Denmark",
+      "kind": "country"
+    },
+    {
+      "zh": "芬兰",
+      "ja": "フィンランド",
+      "en": "Finland",
+      "kind": "country"
+    },
+    {
+      "zh": "冰岛",
+      "ja": "アイスランド",
+      "en": "Iceland",
+      "kind": "country"
+    },
+    {
+      "zh": "爱尔兰",
+      "ja": "アイルランド",
+      "en": "Ireland",
+      "kind": "country"
+    },
+    {
+      "zh": "希腊",
+      "ja": "ギリシャ",
+      "en": "Greece",
+      "kind": "country"
+    },
+    {
+      "zh": "土耳其",
+      "ja": "トルコ",
+      "en": "Turkey",
+      "kind": "country"
+    },
+    {
+      "zh": "俄罗斯",
+      "ja": "ロシア",
+      "en": "Russia",
+      "kind": "country"
+    },
+    {
+      "zh": "乌克兰",
+      "ja": "ウクライナ",
+      "en": "Ukraine",
+      "kind": "country"
+    },
+    {
+      "zh": "波兰",
+      "ja": "ポーランド",
+      "en": "Poland",
+      "kind": "country"
+    },
+    {
+      "zh": "捷克",
+      "ja": "チェコ",
+      "en": "Czech Republic",
+      "kind": "country"
+    },
+    {
+      "zh": "匈牙利",
+      "ja": "ハンガリー",
+      "en": "Hungary",
+      "kind": "country"
+    },
+    {
+      "zh": "罗马尼亚",
+      "ja": "ルーマニア",
+      "en": "Romania",
+      "kind": "country"
+    },
+    {
+      "zh": "克罗地亚",
+      "ja": "クロアチア",
+      "en": "Croatia",
+      "kind": "country"
+    },
+    {
+      "zh": "中国",
+      "ja": "中国",
+      "en": "China",
+      "kind": "country"
+    },
+    {
+      "zh": "台湾",
+      "ja": "台湾",
+      "en": "Taiwan",
+      "kind": "country"
+    },
+    {
+      "zh": "韩国",
+      "ja": "韓国",
+      "en": "South Korea",
+      "kind": "country"
+    },
+    {
+      "zh": "朝鲜",
+      "ja": "北朝鮮",
+      "en": "North Korea",
+      "kind": "country"
+    },
+    {
+      "zh": "日本",
+      "ja": "日本",
+      "en": "Japan",
+      "kind": "country"
+    },
+    {
+      "zh": "蒙古",
+      "ja": "モンゴル",
+      "en": "Mongolia",
+      "kind": "country"
+    },
+    {
+      "zh": "泰国",
+      "ja": "タイ",
+      "en": "Thailand",
+      "kind": "country"
+    },
+    {
+      "zh": "越南",
+      "ja": "ベトナム",
+      "en": "Vietnam",
+      "kind": "country"
+    },
+    {
+      "zh": "柬埔寨",
+      "ja": "カンボジア",
+      "en": "Cambodia",
+      "kind": "country"
+    },
+    {
+      "zh": "老挝",
+      "ja": "ラオス",
+      "en": "Laos",
+      "kind": "country"
+    },
+    {
+      "zh": "缅甸",
+      "ja": "ミャンマー",
+      "en": "Myanmar",
+      "kind": "country"
+    },
+    {
+      "zh": "马来西亚",
+      "ja": "マレーシア",
+      "en": "Malaysia",
+      "kind": "country"
+    },
+    {
+      "zh": "印度尼西亚",
+      "ja": "インドネシア",
+      "en": "Indonesia",
+      "kind": "country"
+    },
+    {
+      "zh": "菲律宾",
+      "ja": "フィリピン",
+      "en": "Philippines",
+      "kind": "country"
+    },
+    {
+      "zh": "印度",
+      "ja": "インド",
+      "en": "India",
+      "kind": "country"
+    },
+    {
+      "zh": "尼泊尔",
+      "ja": "ネパール",
+      "en": "Nepal",
+      "kind": "country"
+    },
+    {
+      "zh": "斯里兰卡",
+      "ja": "スリランカ",
+      "en": "Sri Lanka",
+      "kind": "country"
+    },
+    {
+      "zh": "孟加拉",
+      "ja": "バングラデシュ",
+      "en": "Bangladesh",
+      "kind": "country"
+    },
+    {
+      "zh": "巴基斯坦",
+      "ja": "パキスタン",
+      "en": "Pakistan",
+      "kind": "country"
+    },
+    {
+      "zh": "马尔代夫",
+      "ja": "モルディブ",
+      "en": "Maldives",
+      "kind": "country"
+    },
+    {
+      "zh": "阿联酋",
+      "ja": "アラブ首長国連邦",
+      "en": "United Arab Emirates",
+      "kind": "country"
+    },
+    {
+      "zh": "卡塔尔",
+      "ja": "カタール",
+      "en": "Qatar",
+      "kind": "country"
+    },
+    {
+      "zh": "沙特阿拉伯",
+      "ja": "サウジアラビア",
+      "en": "Saudi Arabia",
+      "kind": "country"
+    },
+    {
+      "zh": "伊朗",
+      "ja": "イラン",
+      "en": "Iran",
+      "kind": "country"
+    },
+    {
+      "zh": "伊拉克",
+      "ja": "イラク",
+      "en": "Iraq",
+      "kind": "country"
+    },
+    {
+      "zh": "以色列",
+      "ja": "イスラエル",
+      "en": "Israel",
+      "kind": "country"
+    },
+    {
+      "zh": "约旦",
+      "ja": "ヨルダン",
+      "en": "Jordan",
+      "kind": "country"
+    },
+    {
+      "zh": "黎巴嫩",
+      "ja": "レバノン",
+      "en": "Lebanon",
+      "kind": "country"
+    },
+    {
+      "zh": "埃及",
+      "ja": "エジプト",
+      "en": "Egypt",
+      "kind": "country"
+    },
+    {
+      "zh": "摩洛哥",
+      "ja": "モロッコ",
+      "en": "Morocco",
+      "kind": "country"
+    },
+    {
+      "zh": "肯尼亚",
+      "ja": "ケニア",
+      "en": "Kenya",
+      "kind": "country"
+    },
+    {
+      "zh": "南非",
+      "ja": "南アフリカ",
+      "en": "South Africa",
+      "kind": "country"
+    },
+    {
+      "zh": "尼日利亚",
+      "ja": "ナイジェリア",
+      "en": "Nigeria",
+      "kind": "country"
+    },
+    {
+      "zh": "埃塞俄比亚",
+      "ja": "エチオピア",
+      "en": "Ethiopia",
+      "kind": "country"
+    },
+    {
+      "zh": "澳大利亚",
+      "ja": "オーストラリア",
+      "en": "Australia",
+      "kind": "country"
+    },
+    {
+      "zh": "新西兰",
+      "ja": "ニュージーランド",
+      "en": "New Zealand",
+      "kind": "country"
+    },
+    {
+      "zh": "哈萨克斯坦",
+      "ja": "カザフスタン",
+      "en": "Kazakhstan",
+      "kind": "country"
+    },
+    {
+      "zh": "乌兹别克斯坦",
+      "ja": "ウズベキスタン",
+      "en": "Uzbekistan",
+      "kind": "country"
+    }
+  ]
+}

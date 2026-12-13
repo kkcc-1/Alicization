@@ -1,0 +1,24 @@
+# Turn-taking on the dedicated ASR worker ("new ear", W8; internal architecture).
+# Overlay on the baseline: the reply worker stays whatever the base config says (Step-Audio 2 mini in baseline.yaml);
+# `sockets.understand_overlap` must point at the ASR worker (scripts/asr_stack.sh, Qwen3-ASR-1.7B on vLLM).
+extends: baseline.yaml
+sockets:
+  understand_overlap: ${ASR_SOCK:-./deploy/s/asr/asr.sock}
+controller:
+  transcriber: overlap            # full-turn transcripts from the ASR worker (history, page); cascade brains: brain_transcribes
+  asr_auto_language: true         # input_language=auto -> language="auto" to the ASR; its reported language picks ja / zh rules
+  overlap_accumulate: true        # judge everything since the first onset of the overlap episode
+  overlap_merge_gap_ms: 600
+  overlap_accum_cap_s: 3.0
+  overlap_judge:
+    lists: asr                    # word lists plus the spellings Qwen3-ASR produces (turn/overlap.py LISTS_ASR_*)
+    language_from_asr: true
+    short_language_chars: 2       # one or two characters: the ASR's language guess is noise; ja model, ja + zh stop words
+    model: builtin:overlap_textclf_v1.json   # trained classifier (turn/textclf.py); the lists are the fallback
+    list_interrupts: true         # an explicit stop word of the lists also stops the reply
+  overlap_turn_end_wait_ms: 250   # a backchannel's own turn_end waits this long for its phrase result
+  overlap_absorb_ignore: true
+  overlap_absorb_max_s: 1.6
+  incomplete_model: builtin:eou_textclf_v1.json
+  incomplete_tail_s: 6.0
+  incomplete_max_tokens: 48

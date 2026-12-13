@@ -1,0 +1,161 @@
+# Default deployment config: V28 Proactive Companion AI — Full-Blood Experience-First Edition.
+#
+# Full-stack companion profile matching the benchmarked experience:
+#   - Default brain: local Qwen3.8-27B (`qwen38`, with optional DeepSeek Flash API brain)
+#   - Full-duplex turn-taking: VoxTurn + Overlap2 + Addressee (CAM++ voice-print + content judge)
+#   - Speech accuracy & recovery: EarFix entity repair + Repair spoken-correction hooks
+#   - Memory & tools: Memory v4.1 (4-thread E5 embedder), Proactive Companion, Office & Reason tools,
+#     auto-search-on-unknown, and local Qwen3.8 fallback translation
+#   - Expressive speech: unified trilingual Alice-TTS (JA / ZH / EN) + Alice-Style-Tagger (kkcc-x/Alice-Style-Tagger)
+#
+# Usage:
+#   (umask 077 && cp -n .env.example .env)
+#   python3 scripts/deploy_preflight.py --strict
+#   # Default (>= 48 GB GPU, full-blood local Qwen3.8-27B):
+#   bash scripts/deploy_rtx5090.sh start --config configs/pipeline/deploy_v28_proactive_companion.yaml
+#   # 24–32 GB GPU (optional DeepSeek Flash API hybrid):
+#   # PROFILE=hybrid DEPLOY_DEFAULT_BRAIN=flash bash scripts/deploy_rtx5090.sh start
+extends: deploy_v28_benchmark.yaml
+name: deploy_v28_proactive_companion
+
+# Keeps inherited tts.chunk_ramp [5, 10] for 0-prebuffer clients, and negotiates [3, 4, 6, 10] automatically only
+# when the client reports audio.output.prebuffer_ms >= 180.
+tts:
+  chunk_ramp_buffered: [3, 4, 6, 10]
+  chunk_ramp_min_prebuffer_ms: 180
+  custom_upload: true   # enabled by default for local self-hosted companion runs (set ALICIZATION_DISABLE_VOICE_UPLOAD=1 or custom_upload: false for public/shared demos)
+  custom_dir: ${DESK_DEPLOY:-./deploy}/data/voices
+
+# Full-blood multilingual emotion & paralinguistic style tagger (kkcc-x/Alice-Style-Tagger, Apache-2.0, CPU ~29 ms).
+style_director:
+  type: ${STYLE_DIRECTOR_TYPE:-model}
+  run_dir: "${ALICE_STYLE_TAGGER_DIR:-kkcc-x/Alice-Style-Tagger}"
+  device: ${STYLE_DIRECTOR_DEVICE:-cpu}
+  threads: 4
+  min_prob: 0.45
+  use_intensity: false
+
+serving:
+  prewarm_memory_embedder: true      # E5 load at start-up; hybrid retrieval ready from turn 1
+  prewarm_speaker: true              # CAM++ ONNX session at start-up (graceful skip if model absent)
+  session_event_spill: true          # cap long-session RAM events and finalize JSONL atomically on close
+
+controller:
+  benchmark_mode: false
+  clock_in_reminder: true            # keep minute-level clock in per-turn reminder so KV prefix survives minute boundaries
+  client_cancel_ack_wait_s: 0.0      # page stop button frees the /ws loop immediately
+  thinking_safe_overlap: true
+  thinking_safe_min_speech_ms: 450
+  empty_gen_retries: 1
+
+  # Full-blood speech & turn-taking modules (all enabled by default; gracefully degrade if optional workers are omitted)
+  earfix:
+    enabled: true
+    socket: ${DESK_DEPLOY:-./deploy}/s/earfix/earfix.sock
+    worker:
+      persona_dirs:
+        - configs/personas
+        - ${DESK_DEPLOY:-./deploy}/data/personas
+  overlap2:
+    enabled: true
+    second_look:
+      endpoint:
+        base_url: "http://127.0.0.1:${QWEN38_PORT:-18882}/v1"
+        model: "${LOCAL_LLM_SERVED_NAME:-qwen3.8-27b}"
+        timeout_s: 1.0
+  addressee:
+    enabled: true
+    speaker:
+      model: ${CAMPPLUS_ONNX:-./models/campplus/campplus_cn_common.onnx}
+      quieter_db: 12.0
+      quieter_no_yield: true
+      weak_main_quiet: {enabled: true, sim_cap: 0.44}
+    judge:
+      endpoint:
+        base_url: "http://127.0.0.1:${QWEN38_PORT:-18882}/v1"
+        model: "${LOCAL_LLM_SERVED_NAME:-qwen3.8-27b}"
+        timeout_s: 1.0
+        extra_body: {chat_template_kwargs: {enable_thinking: false}}
+  repair:
+    enabled: true
+    judge:
+      endpoint:
+        base_url: "http://127.0.0.1:${QWEN38_PORT:-18882}/v1"
+        model: "${LOCAL_LLM_SERVED_NAME:-qwen3.8-27b}"
+        extra_body: {chat_template_kwargs: {enable_thinking: false}}
+
+  harness:
+    search_sensitivity: balanced
+    auto_search_on_unknown:
+      enabled: true
+      announce_not_found: true
+      use_llm_gate: true
+      timeout_s: 3.0
+      cooldown_s: 15.0
+    memory:
+      kwargs:
+        dir: ${DESK_DEPLOY:-./deploy}/data/memory
+        embed:
+          threads: 4
+    office:
+      enabled: true
+    reason:
+      enabled: true
+      llm:
+        preset: vllm-local
+        base_url: "http://127.0.0.1:${QWEN38_PORT:-18882}/v1"
+        model: "${LOCAL_LLM_SERVED_NAME:-qwen3.8-27b}"
+        extra_body: {chat_template_kwargs: {enable_thinking: false}}
+
+  tools:
+    write_exempt_absorbed_backchannel: true
+    receipt_playback_progress_cap_s: 45.0
+  conversational_ux:
+    enabled: true
+    fillers_enabled: true
+    presence_check_enabled: false
+    allow_latency_cliff_fillers: false
+    latency_cliff_ms_zh: 1200
+    latency_cliff_ms_ja: 1000
+    latency_cliff_ms_en: 1200
+    presence_min_task_elapsed_s: 45
+    presence_min_user_idle_s: 60
+    presence_recent_speech_bypass_s: 15
+    presence_probe_timeout_s: 18
+    presence_max_hold_s: 1800
+    echo_strip_window_s: 6.0
+  proactive_companion:
+    enabled: true
+    live_outreach: true
+    voice_outreach: true
+    frequency_preset: balanced
+    poll_interval_s: 30.0
+    min_idle_s: 120.0
+    max_cross_persona_outreach_24h: 3
+    allow_cold_greeting: true
+    cold_greeting_cooldown_s: 900.0
+    dir: ${DESK_DEPLOY:-./deploy}/data/proactive
+    quiet_from_hour: 23
+    quiet_until_hour: 7
+    cooldown_backoff_multiplier: 2.0
+    max_cooldown_hours: 168.0
+    utility_noise_sigma: 0.03
+    p_silent_hard_gate: 0.99
+    p_silent_defer_gate: 0.98
+    p_silent_withdraw: 0.99
+    desktop_utility_threshold: 0.52
+    desktop_interruptive_threshold: 0.72
+    desktop_calibration_temp: 0.14
+    desktop_cooldown_steps: 0
+    desktop_surface: passive_suggestion
+
+translate:
+  enabled: true
+  target: zh
+  default_on: true
+  llm: {preset: deepseek-flash}
+  fallback_llm:
+    preset: vllm-local
+    base_url: "http://127.0.0.1:${QWEN38_PORT:-18882}/v1"
+    model: "${LOCAL_LLM_SERVED_NAME:-qwen3.8-27b}"
+    extra_body: {chat_template_kwargs: {enable_thinking: false}}

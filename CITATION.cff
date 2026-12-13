@@ -1,0 +1,18 @@
+cff-version: 1.2.0
+title: "Alicization: Modular Full-Duplex Spoken Dialogue and Proactive Voice Companion"
+message: "If you use Alicization or Alice-TTS in your research or project, please cite this repository."
+type: software
+authors:
+  - name: "kkcc-1 (Project Alicization)"
+repository-code: "https://github.com/kkcc-1/Alicization"
+url: "https://github.com/kkcc-1/Alicization"
+license: Apache-2.0
+version: "0.28.0"
+date-released: "2026-12-13"
+keywords:
+  - full-duplex
+  - spoken-dialogue
+  - voice-agent
+  - expressive-tts
+  - long-term-memory
+  - proactive-companion

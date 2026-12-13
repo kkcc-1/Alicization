@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="alice-vendor-base" content="vendor/">
+<meta name="alice-assets-base" content="assets/">
+<title>Alicization debug</title>
+<link rel="icon" type="image/png" sizes="32x32" href="assets/brand/favicon-32.png">
+<link rel="icon" type="image/png" sizes="64x64" href="assets/brand/favicon-64.png">
+<link rel="stylesheet" href="css/debug.css">
+</head>
+<body>
+<header class="bar">
+  <h1>Alicization <span class="muted" id="protoName">alicization.v0</span> <span class="muted small">debug</span></h1>
+  <div class="controls">
+    <label>WS path <input id="wsPath" type="text" value="/ws" size="14" spellcheck="false"></label>
+    <label>persona <input id="persona" type="text" value="" size="10" placeholder="(default)"></label>
+    <label><input id="aec" type="checkbox" checked> AEC</label>
+    <label><input id="ns" type="checkbox" checked> NS</label>
+    <label><input id="agc" type="checkbox"> AGC</label>
+    <label>prebuffer <input id="prebuffer" type="number" value="0" min="0" max="2000" step="10" size="4"> ms</label>
+    <button id="startBtn" class="primary">Start</button>
+    <button id="stopBtn" disabled>Stop</button>
+    <button id="cancelBtn" disabled title="response.cancel">Cancel response</button>
+    <span id="wsBadge" class="badge closed">ws: closed</span>
+  </div>
+</header>
+
+<main>
+  <section class="panel lights">
+    <div class="light-row">
+      <div class="light" id="lightInput"><span class="dot"></span><b>input</b> <span class="val">-</span></div>
+      <div class="light" id="lightGen"><span class="dot"></span><b>gen</b> <span class="val">-</span></div>
+      <div class="light" id="lightPlay"><span class="dot"></span><b>play</b> <span class="val">-</span></div>
+      <div class="meter" title="mic level (RMS)"><div id="level"></div></div>
+    </div>
+    <div class="muted small" id="lightsNote">state lights: derived on the client until the server reports <code>state</code></div>
+  </section>
+
+  <section class="panel transcript">
+    <h2>Conversation</h2>
+    <div id="conversation" class="conversation"></div>
+  </section>
+
+  <section class="panel character">
+    <h2>Character <span class="muted small" id="charStatus">loading…</span></h2>
+    <div class="char-row">
+      <canvas id="charCanvas" class="char-canvas" width="320" height="360"></canvas>
+      <div class="char-controls">
+        <div class="btns" id="emotionBtns">
+          <button data-emotion="" class="active">neutral</button>
+          <button data-emotion="joy">joy</button>
+          <button data-emotion="anger">anger</button>
+          <button data-emotion="sadness">sadness</button>
+          <button data-emotion="surprise">surprise</button>
+        </div>
+        <label><input id="lipSync" type="checkbox" checked> lip sync</label>
+        <label><input id="idleMotion" type="checkbox" checked> idle motion</label>
+        <label><input id="autoEmotion" type="checkbox" checked> emotion from <code>style.render</code></label>
+        <label>focus <select id="charFocus"><option value="full">full</option><option value="bust">bust</option></select></label>
+        <div class="mouth-row" title="lip-sync mouth value (mouthOpen)">
+          <span class="muted small">mouth</span>
+          <div class="meter mouth"><div id="mouthMeter"></div></div>
+          <span id="mouthVal" class="mono">0.00</span>
+          <span id="levelDb" class="muted small mono">-120 dBFS</span>
+        </div>
+        <div class="muted small" id="charEmotion">emotion: neutral</div>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel stats">
+    <h2>Stats</h2>
+    <dl class="grid" id="stats"></dl>
+  </section>
+
+  <section class="panel latency">
+    <h2>Per-turn latency</h2>
+    <table id="latency">
+      <thead><tr><th>response</th><th>turn</th><th>created→1st frame</th><th>1st frame→render</th><th>speech_stopped→render</th><th>cancel→final ack</th><th>server t_*</th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </section>
+
+  <section class="panel events">
+    <h2>Events <span class="muted small">(last 200; progress acks and audio frames are counted, not listed)</span></h2>
+    <div id="log" class="log"></div>
+  </section>
+</main>
+
+<footer class="muted small">Built with Fish Audio. Mic is opened only after Start; no camera is requested. <span id="charCredit">Character: Kujira (CC BY-NC-SA 4.0, see <a href="assets/kujira/credits.html">credits</a>)</span> · Engine: <a href="vendor/livliv/LICENSE">@livliv-dev/player</a> (Apache-2.0).</footer>
+<script type="module" src="js/debug.js"></script>
+</body>
+</html>

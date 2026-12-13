@@ -1,0 +1,56 @@
+# Desk assistant with Persona & Memory System v2.1 (SOTA upgrade).
+#
+# Extends configs/pipeline/desk.yaml and turns on every v2.1 anti-confusion / SOTA recall upgrade:
+# - Speech-act write-admission gates + v21 consolidation prompt (F1 high-recall core + narrow exclusions +
+#   inline USER-line date glosses + 3-week calendar reference) + isolated 72h transient tier
+# - Bi-temporal arbitration (USER asserted_ts + origin authority), dual-scope tombstones (forget vs done),
+#   clause-safe evidence cascade (anti-zombie turns without multi-fact collateral)
+# - Balanced default TTL decay for undated near-term items (30d upcoming / 90d ongoing) + dated summaries + weekday display
+# - 4-route RRF hybrid retrieval (FTS5 + E5 vector + independent SQL date channel + zero-dep phonetic channel)
+# - Lazy SQLite library creation (no empty DB bloat on reconnect / freshmem)
+# - Truncation-safe <user_memory> XML envelope (canonical scope < notes ordering) + canonical merge with SessionNotes
+# - Adaptive per-turn retrieval gate + zero-lag UDS op=patch turn-bound retrieval + persona-scoped isolation
+# - Upgraded memory_save (deterministic date glosses + origin gating + instant sync) & precision memory_forget
+# - Mid-session ECP persona isolation (fence) + stable custom persona IDs + full-stack persona boundary/identity guard
+# - High-fidelity localized character card rendering when reply language differs from card language
+extends: desk.yaml
+name: desk_persona_memory_v2
+
+personas:
+  localized_card: true
+
+controller:
+  persona_isolation: fence
+  persona_guard: true
+  harness:
+    memory_v2_tools: true
+    memory:
+      kwargs:
+        lazy_create: true
+        retrieve:
+          date_channel: true
+          phonetic_channel: true
+          exclude_assistant_turns: true
+        preload:
+          include_summaries: true
+          show_weekday: true
+          default_upcoming_ttl_days: 30
+          default_ongoing_ttl_days: 90
+        consolidate:
+          prompt: v21
+          infer_keys: true
+          write_gate: true
+          tombstones: true
+          cascade_evidence: true
+          anti_stale_overwrite: true
+          calendar_reference: true
+          date_glosses: true
+          transient_tier: true
+    retrieval:
+      adaptive_gate: true
+      turn_bound: true
+      persona_scoped: true
+      patch_wait_ms: 40
+    memory_scope:
+      structured: true
+      canonical_merge: true

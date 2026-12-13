@@ -1,0 +1,28 @@
+# B2: ASR text -> Qwen3.6-35B-A3B-FP8 on local vLLM (thinking off). Swap in Qwen3.8-27B-FP8 with
+# server.env.MODEL / SERVED_NAME and backend.model (see b2_local_qwen38.yaml).
+name: b2_local_qwen36
+mode: cascade
+server:
+  script: scripts/serve_local_llm.sh
+  gpu: 1
+  port: 18862
+  gmu: 0.30
+  env: {MODEL: Qwen/Qwen3.6-35B-A3B-FP8, SERVED_NAME: qwen3.6-35b-a3b}
+backend:
+  base_url: http://127.0.0.1:18862/v1
+  model: qwen3.6-35b-a3b
+  api_key_env: null
+  supports_audio: false
+  connect_timeout_s: 3
+  read_timeout_s: 30
+  extra_body:
+    chat_template_kwargs: {enable_thinking: false}
+sampling_keys: [temperature, top_p, top_k, repetition_penalty, seed]
+reminder_role: user           # the Qwen3.6 template raises on a system message that is not first
+language_enforcement:
+  regex: true
+asr:
+  socket: null                # W1a ASR worker (BRAIN_ASR_SOCKET); requests may carry user_text instead
+normalize: true
+max_concurrency: 8
+warmup: true

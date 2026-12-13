@@ -1,0 +1,24 @@
+# B3: ASR text -> DeepSeek API (deepseek-v4-pro), thinking off. The key comes from the environment variable named
+# in api_key_env; scripts/brain_stack.sh exports only that one variable from ./.env.
+# DeepSeek-V4-Pro (2026-08-13) is the previous generation; kept for comparison only. Use b3_deepseek_flash
+# (DeepSeek-V4.1-Flash-1017) for DeepSeek.
+name: b3_deepseek_v4_pro
+mode: cascade
+backend:
+  base_url: https://api.deepseek.com
+  model: deepseek-v4-pro
+  api_key_env: DEEPSEEK_API_KEY
+  supports_audio: false
+  connect_timeout_s: 2.5   # per attempt; connection failures are retried (connect_retries, default 2)
+  read_timeout_s: 30
+  extra_body:
+    thinking: {type: disabled}  # on by default
+sampling_keys: [temperature, top_p]
+reminder_role: system
+language_enforcement:
+  regex: false                # no structured-output regex on the API
+asr:
+  socket: null
+normalize: true
+max_concurrency: 8
+warmup: true                  # opens the TLS connection (kept alive 120 s)

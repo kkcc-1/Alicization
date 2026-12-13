@@ -1,0 +1,10 @@
+{#- Chat template for the Qwen3-ASR vLLM server (start it with --chat-template <this file>), used only by the
+    confidence request of controller.addressee.asr_conf (src/alicization/asr/confidence.py).
+    Reproduces vLLM Qwen3ASRForConditionalGeneration.get_generation_prompt (the /v1/audio/transcriptions prompt, no
+    request prompt): user = the audio; assistant = [prefix]. An assistant message's text is the prefix
+    "language X<asr_text>" (forced language), sent with continue_final_message=true; no assistant message = auto.
+    No system turn. /v1/audio/transcriptions does not use a chat template: its prompt is unchanged by this file.
+    Chat template for Qwen3-ASR transcription. -#}
+{%- set ns = namespace(prefix="") -%}
+{%- for m in messages -%}{%- if m.role == 'assistant' -%}{%- set ns.prefix = m.content if m.content is string else m.content[0].text -%}{%- endif -%}{%- endfor -%}
+{{- '<|im_start|>user\n<|audio_start|><|audio_pad|><|audio_end|><|im_end|>\n<|im_start|>assistant\n' + ns.prefix -}}

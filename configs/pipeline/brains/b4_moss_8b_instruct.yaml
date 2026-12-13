@@ -1,0 +1,31 @@
+# B4: MOSS-Audio-8B-Instruct (OpenMOSS; Qwen3 backbone + audio encoder, Apache-2.0), audio in, text out.
+# Model server: scripts/serve_moss_audio.sh (transformers in envs/moss-audio, one request at a time; no vLLM support).
+# Thinking checkpoints stream their <think> part as reasoning_content (never spoken); the server adds
+# REASONING_EXTRA tokens to the reply budget while the model thinks. Tool calls come back as Hermes <tool_call> text,
+# parsed by the worker (source: "text").
+name: b4_moss_8b_instruct
+mode: audio
+server:
+  script: scripts/serve_moss_audio.sh
+  gpu: 2
+  port: 18851
+  gmu: 0.15                   # torch per-process memory fraction: 41 GB of a 275 GB card
+  env: {MODEL: OpenMOSS-Team/MOSS-Audio-8B-Instruct, SERVED_NAME: moss-audio-8b-instruct, REASONING_EXTRA: "0"}
+backend:
+  base_url: http://127.0.0.1:18851/v1
+  model: moss-audio-8b-instruct
+  api_key_env: null
+  supports_audio: true
+  connect_timeout_s: 3
+  read_timeout_s: 120         # one request at a time on the server: a queued request waits for the previous one
+  extra_body: {}
+sampling_keys: [temperature, top_p, top_k, repetition_penalty, seed]
+reminder_role: system         # Qwen3 template: system turns anywhere
+language_enforcement:
+  regex: false                # no structured outputs in the transformers server; instruction-only regeneration
+asr:
+  socket: null                # W1a ASR worker; override with --asr-socket / BRAIN_ASR_SOCKET
+  via_backend: true           # without one, transcribe / phrase go to MOSS-Audio itself
+normalize: true
+max_concurrency: 1
+warmup: true

@@ -1,0 +1,57 @@
+# Desk assistant with Persona & Memory System v2.3 (Dual-Gate Lossless Ledger + Zero-LLM 5-Channel Retrieval).
+#
+# Extends configs/pipeline/desk_persona_memory_v22.yaml with the V2 upgrades:
+# - Trilingual lexical & date hygiene (EN stopwords + lightweight stemming, localized calendar & date glosses,
+#   clause-level speculation gate, full ISO YYYY-MM-DD date rendering)
+# - Dual-Gate architecture: strict high-precision profile/preload promotion (unchanged persona firewall) +
+#   offline lossless typed atomic ledger (atoms + local SQLite entities/aliases + long-turn turn_chunks)
+# - Firewalled assistant-advice bank (strictly persona_id-scoped, zero write path to facts/near_items/preload,
+#   unlocked ONLY on explicit assistant-recall cues or explicit tool call)
+# - Zero-LLM 5-channel local retrieval (<40 ms CPU P95): upgraded FTS5 + calibrated adaptive capped vector floor +
+#   trilingual SQL date channel + phonetic channel + local IDF entity channel + bounded 1-hop rare-entity &
+#   +/-1-day date-adjacency expansion + bounded cold-archive fallback
+# - Dream v2 reliability guards (simulated-clock budget fix, English negation/transition correction guard,
+#   chronology-aware D1 verify prompt, specificity-preferring SAME merge)
+extends: desk_persona_memory_v22.yaml
+name: desk_persona_memory_v23
+
+controller:
+  harness:
+    memory:
+      kwargs:
+        max_turn_chars: 6000
+        retrieve:
+          k: 14
+          en_lexical: true
+          adaptive_vec: true
+          vec_z: 1.5
+          vec_abs_floor: 0.75
+          hot_vec_cap: 2048
+          full_dates: true
+          assistant_history: explicit_recall
+          assistant_limit: 3
+          entity_channel: true
+          entity_hops: 1
+          entity_max_neighbors: 2
+          entity_hub_cap: 16
+          date_adjacent_days: 1
+          archive_fallback: true
+          archive_min_strong_hits: 3
+          archive_limit: 24
+        preload:
+          iso_dates: true
+        consolidate:
+          prompt: v23
+          output_language: auto
+          quote_grounding: true
+        ledger:
+          enabled: true
+          assistant_bank: true
+          chunk_chars: 480
+          chunk_overlap: 60
+          max_turn_chars: 2400
+          max_atoms_per_chunk: 24
+          prompt_pack: auto
+        dream:
+          v2_guards: true
+          policy_version: dream-v2

@@ -1,0 +1,491 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Alicization · Voice Companion</title>
+<link rel="icon" type="image/png" sizes="32x32" href="assets/brand/favicon-32.png">
+<link rel="icon" type="image/png" sizes="64x64" href="assets/brand/favicon-64.png">
+<link rel="apple-touch-icon" href="assets/brand/apple-touch-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<!-- Web fonts load without blocking: media="print" keeps this stylesheet from holding up rendering and the scripts
+     below (where fonts.googleapis.com is slow or blocked the page would not start); it applies once loaded, and
+     main.css's fallback stack is used until then. -->
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&family=Zen+Kaku+Gothic+New:wght@400;500;700&family=Zen+Maru+Gothic:wght@500;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+<noscript><link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&family=Zen+Kaku+Gothic+New:wght@400;500;700&family=Zen+Maru+Gothic:wght@500;700&display=swap" rel="stylesheet"></noscript>
+<link rel="stylesheet" href="css/main.css">
+<!-- Read by js/live2d.js. The server rewrites them to content-hashed URLs of their own (serving/app.py _entry), so a
+     deploy that changes only the app code keeps the LivLiv runtime and the character model cached. -->
+<meta name="alice-vendor-base" content="vendor/">
+<meta name="alice-assets-base" content="assets/">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="./">
+    <span class="brand-mark" aria-hidden="true">
+      <img src="assets/brand/alicization-logo-128.png" width="40" height="40" alt="">
+    </span>
+    <span>
+      <span class="brand-name">Alicization</span><br>
+      <span class="brand-sub" data-i18n="brand.sub">Full-Duplex Voice Companion · Demo</span>
+    </span>
+  </a>
+  <nav aria-label="Language, Mode and Settings">
+    <div class="mode-seg ui-lang-seg" id="uiLangSeg" role="radiogroup" data-i18n-aria="nav.langAria" aria-label="Interface & Reply Language">
+      <span class="ui-lang-icon" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+      </span>
+      <button type="button" role="radio" data-ui-lang="en" aria-checked="true">EN</button>
+      <button type="button" role="radio" data-ui-lang="zh" aria-checked="false">中文</button>
+      <button type="button" role="radio" data-ui-lang="ja" aria-checked="false">日本語</button>
+    </div>
+    <div class="mode-seg" role="radiogroup" aria-label="View Mode">
+      <button type="button" role="radio" id="modeNormalBtn" aria-checked="true" data-i18n="nav.modeNormal">Normal</button>
+      <button type="button" role="radio" id="modeLiveBtn" aria-checked="false" data-i18n="nav.modeLive">Live Room</button>
+    </div>
+    <span class="chip" id="connChip" data-state="connecting"><span class="dot"></span><span id="connText" data-i18n="nav.connDisconnected">Disconnected</span></span>
+    <a class="link-pill" href="debug.html" data-i18n="nav.dev">Developer</a>
+    <button class="icon-btn" id="settingsBtn" type="button" data-i18n-aria="nav.settings" data-i18n-title="nav.settingsTitle" aria-label="Settings" title="Settings · Adjust speech input &amp; voice output languages" aria-expanded="false" aria-controls="settings">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+    </button>
+  </nav>
+  <div class="settings" id="settings" hidden>
+    <h3 data-i18n="settings.mic">Microphone</h3>
+    <label><span data-i18n="settings.aec">Echo cancellation</span><input id="setAec" type="checkbox" checked></label>
+    <label><span data-i18n="settings.ns">Noise suppression</span><input id="setNs" type="checkbox" checked></label>
+    <label><span data-i18n="settings.agc">Auto gain control</span><input id="setAgc" type="checkbox"></label>
+    <h3 data-i18n="settings.playback">Playback</h3>
+    <label><span data-i18n="settings.prebuffer">Playback buffer</span><span><input id="setPrebuffer" type="number" min="0" max="2000" step="10" value="400"> ms</span></label>
+    <label><span data-i18n="settings.spatial">360° Spatial Audio (Headphones)</span><input id="setSpatial" type="checkbox"></label>
+    <div class="spatial-box" id="spatialBox" hidden>
+      <label><span><span data-i18n="settings.azimuth">Azimuth</span> <small id="spatialAzLabel">0°</small></span><input id="setSpatialAzimuth" type="range" min="-180" max="180" step="5" value="0"></label>
+      <label><span><span data-i18n="settings.distance">Distance</span> <small id="spatialDistLabel">0.6m</small></span><input id="setSpatialDistance" type="range" min="0.3" max="2.0" step="0.1" value="0.6"></label>
+      <label><span data-i18n="settings.orbit">Slow orbit</span><input id="setSpatialOrbit" type="checkbox"></label>
+      <p class="spatial-warn" data-i18n="settings.spatialWarn">Headphones only. Browser HRTF spatialization breaks speaker echo cancellation (AEC).</p>
+    </div>
+    <div id="proactiveSection" hidden>
+      <h3 data-i18n="settings.proactive">Proactive Companion</h3>
+      <label><span data-i18n="settings.proactiveMode">Proactive outreach</span><select id="setProactiveMode"><option value="voice" data-i18n="settings.proactiveVoice">Voice outreach + banner</option><option value="banner" data-i18n="settings.proactiveBanner">Banner notification only</option><option value="off" data-i18n="settings.proactiveOff">Off</option></select></label>
+      <div class="spatial-box" id="proactiveBox">
+        <label><span data-i18n="settings.proactivePreset">Frequency</span><select id="setProactivePreset"><option value="gentle" data-i18n="settings.presetGentle">Gentle (5 min · 1/day)</option><option value="balanced" selected data-i18n="settings.presetBalanced">Balanced (2 min · 3/day)</option><option value="active" data-i18n="settings.presetActive">Active (45 s · 6/day)</option><option value="custom" data-i18n="settings.presetCustom">Custom</option></select></label>
+        <label><span data-i18n="settings.proactiveIdle">Idle wait</span><span><input id="setProactiveIdleS" type="number" min="10" max="3600" step="15" value="120"> <span data-i18n="settings.unitSec">s</span></span></label>
+        <label><span data-i18n="settings.proactiveCap">Daily max</span><span><input id="setProactiveDailyCap" type="number" min="0" max="24" step="1" value="3"> <span data-i18n="settings.unitTimes">/day</span></span></label>
+        <label><span data-i18n="settings.proactiveQuiet">Quiet hours</span><span><input id="setProactiveQuietFrom" type="number" min="0" max="23" step="1" value="23" style="width:48px"> – <input id="setProactiveQuietUntil" type="number" min="0" max="23" step="1" value="7" style="width:48px"> <span data-i18n="settings.unitHour">h</span></span></label>
+        <label><span data-i18n="settings.proactiveCold">Light greeting without clues</span><input id="setProactiveCold" type="checkbox" checked></label>
+        <label><span data-i18n="settings.proactiveDnd">Do Not Disturb (DND)</span><input id="setProactiveDnd" type="checkbox"></label>
+      </div>
+    </div>
+    <h3 data-i18n="settings.character">Character</h3>
+    <label><span data-i18n="settings.lipSync">Lip sync</span><input id="setLipSync" type="checkbox" checked></label>
+    <label><span data-i18n="settings.idle">Idle motion</span><input id="setIdle" type="checkbox" checked></label>
+    <h3 data-i18n="settings.conversation">Conversation</h3>
+    <label id="setInputLangRow"><span data-i18n="settings.inputLang">Input language (Speech)</span><select id="setInputLanguage"><option value="auto" data-i18n="settings.inputAuto">Auto</option><option value="en" data-i18n="settings.langEn">English</option><option value="zh" data-i18n="settings.langZh">中文 (Chinese)</option><option value="ja" data-i18n="settings.langJa">日本語 (Japanese)</option></select></label>
+    <label id="setReplyLangRow"><span data-i18n="settings.replyLang">Reply language (Voice)</span><select id="setReplyLanguage"><option value="en" selected data-i18n="settings.langEn">English</option><option value="zh" data-i18n="settings.langZh">中文 (Chinese)</option><option value="ja" data-i18n="settings.langJa">日本語 (Japanese)</option></select></label>
+    <label id="setShowReplyTextRow"><span data-i18n="settings.showReplyText">Show reply text</span><input id="setShowReplyText" type="checkbox" checked></label>
+    <!-- shown when the server supports display-only Chinese translation under non-Chinese replies -->
+    <label id="setTranslateRow"><span data-i18n="settings.showTranslate">Show Chinese translation</span><input id="setTranslate" type="checkbox" checked></label>
+    <label><span data-i18n="settings.persona">Persona</span><span class="persona-set"><span id="setPersonaName">Alice</span><button class="mini-btn" id="setPersonaEdit" type="button" data-i18n="settings.personaEdit">Select / Edit</button></span></label>
+    <label id="setVoiceRow"><span data-i18n="settings.voice">Voice</span><span class="persona-set"><span id="setVoiceName">Default Voice</span><button class="mini-btn" id="setVoiceEdit" type="button" data-i18n="settings.voiceEdit">Upload / Manage</button></span></label>
+    <label data-i18n-title="settings.ttsEmotionTitle" title="Turn off to use stock neutral Fish S2-Pro speech (fixes slower Chinese emotional speed)"><span data-i18n="settings.ttsEmotion">Emotional TTS</span><input id="setTtsEmotion" type="checkbox" checked></label>
+    <h3 data-i18n="settings.connection">Connection</h3>
+    <label><span data-i18n="settings.server">Server</span><input id="setServer" type="text" placeholder="Same-origin /ws" spellcheck="false"></label>
+    <p class="brand-sub" style="margin:4px 0 0" data-i18n="settings.footnote">Language, Emotional TTS, and persona apply from the next reply (turning off Emotional TTS uses stock neutral speech). Buffer, lip sync, and idle motion apply immediately; mic and server take effect on next Start.</p>
+  </div>
+</header>
+
+<!-- Brain switch bar (servers with a brain registry: GET /api/brains, session.created.brains). Hidden otherwise. -->
+<section class="switchbar" id="switchBar" aria-label="Switch Reply Model" hidden>
+  <div class="seg" id="archSeg" role="radiogroup" aria-label="Architecture">
+    <button type="button" role="radio" aria-checked="false" data-arch="audio"><span class="seg-t" data-i18n="switch.archAudio">Audio Model + TTS</span><small data-i18n="switch.archAudioSub">Speech directly to model</small></button>
+    <button type="button" role="radio" aria-checked="false" data-arch="cascade"><span class="seg-t" data-i18n="switch.archCascade">Cascade ASR → LLM → TTS</span><small data-i18n="switch.archCascadeSub">Transcribe first, then LLM</small></button>
+  </div>
+  <div class="brain-pick">
+    <button class="brain-btn" id="brainBtn" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="brainMenu">
+      <span class="avail" id="brainBtnDot" data-ok="1"></span>
+      <span class="brain-btn-text"><span class="l" id="brainBtnLabel">—</span><span class="n" id="brainBtnNote"></span></span>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+    </button>
+    <ul class="brain-menu" id="brainMenu" role="listbox" aria-label="Models" hidden></ul>
+  </div>
+  <span class="switch-status" id="brainStatus" aria-live="polite"></span>
+</section>
+
+<main>
+  <section class="stage-col" aria-label="Character">
+    <div class="stage" id="stage">
+      <div class="stage-disc" aria-hidden="true"></div>
+      <canvas id="character" aria-label="Kujira (LivLiv 2.5D Character)"></canvas>
+      <div class="stage-fallback" id="stageFallback" hidden data-i18n="stage.loading">Loading character…</div>
+      <div class="stage-away" id="stageAway" hidden>
+        <span data-i18n="stage.away">Desktop Mode · Showing in floating window</span>
+        <button class="ghost-btn" id="pipReturn" type="button" data-i18n="stage.return">Return to Page</button>
+      </div>
+      <div class="stage-tl">
+        <span class="chip small live-badge" id="liveBadge" data-live="0"><span class="dot"></span><span id="liveBadgeText">STANDBY</span></span>
+        <span class="chip" id="stateChip" data-state="idle"><span class="dot"></span><span id="stateText" data-i18n="stage.state.idle">Standby</span></span>
+        <span class="chip small" id="emotionChip" hidden><span id="emotionText">Expression · —</span></span>
+        <span class="chip small muted-chip" id="mutedChip" hidden><span class="dot"></span><span data-i18n="stage.micOff">Mic Off</span></span>
+      </div>
+      <div class="stage-tr">
+        <button class="chip small persona-chip" id="personaChip" type="button" data-i18n-title="stage.chipPersonaTitle" title="Select or edit persona"><span class="k" data-i18n="stage.chipPersona">Persona</span><span id="personaText">Alice</span></button>
+        <button class="chip small persona-chip memory-chip" id="memoryChip" type="button" hidden data-i18n-title="stage.chipMemoryTitle" title="Memory library for this visit; click to view, edit, or switch"><span class="k" data-i18n="stage.chipMemory">Memory</span><span id="memoryText">New</span></button>
+        <button class="chip small persona-chip voice-chip" id="voiceChip" type="button" hidden data-i18n-title="stage.chipVoiceTitle" title="View or upload custom voice (self-hosted)"><span class="k" data-i18n="stage.chipVoice">Voice</span><span id="voiceText">Default Voice</span></button>
+        <button class="chip small pip-btn" id="pipBtn" type="button" hidden data-i18n-title="stage.pipTitle" title="Always-on-top floating window (Document Picture-in-Picture)">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><rect x="12" y="11" width="8" height="7" rx="1"/></svg>
+          <span id="pipBtnText" data-i18n="stage.pipOpen">Desktop Mode (PiP)</span>
+        </button>
+      </div>
+      <button class="live-hud-restore" id="liveHudRestoreBtn" type="button" data-i18n="live.restoreHud">Show Toolbar (H)</button>
+      <div class="live-danmaku-layer" id="liveDanmakuLayer" aria-hidden="true" hidden></div>
+      <div class="live-subtitle-box" id="liveSubtitleBox" hidden>
+        <span class="live-sub-speaker" id="liveSubSpeaker">Alice</span>
+        <p class="live-sub-text" id="liveSubText"></p>
+        <p class="live-sub-trans" id="liveSubTrans" lang="zh-CN" hidden></p>
+      </div>
+      <div class="live-toolbar" id="liveToolbar" aria-label="Live Room Controls">
+        <div class="live-tool-row">
+          <span class="live-tool-label" data-i18n="live.bg">Background</span>
+          <div class="live-btn-group" id="liveBgBtns">
+            <button type="button" class="live-pill" data-bg="studio" aria-pressed="true" data-i18n="live.bgStudio">Studio</button>
+            <button type="button" class="live-pill" data-bg="daylight" aria-pressed="false" data-i18n="live.bgDaylight">Daylight</button>
+            <button type="button" class="live-pill" data-bg="transparent" aria-pressed="false" data-i18n="live.bgTransparent">OBS Alpha</button>
+            <button type="button" class="live-pill" data-bg="green" aria-pressed="false" data-i18n="live.bgGreen">Green</button>
+            <button type="button" class="live-pill" data-bg="blue" aria-pressed="false" data-i18n="live.bgBlue">Blue</button>
+          </div>
+          <span class="live-tool-label" data-i18n="live.framing">Framing</span>
+          <div class="live-btn-group" id="liveFrameBtns">
+            <button type="button" class="live-pill" data-framing="closeup" aria-pressed="false" data-i18n="live.frameCloseup">Close-up</button>
+            <button type="button" class="live-pill" data-framing="bust" aria-pressed="true" data-i18n="live.frameBust">Bust</button>
+            <button type="button" class="live-pill" data-framing="full" aria-pressed="false" data-i18n="live.frameFull">Full</button>
+          </div>
+          <button type="button" class="live-pill" id="liveResetCamBtn" data-i18n="live.resetCam" data-i18n-title="live.resetCamTitle" title="Drag to pan, scroll to zoom, double-click to reset">Reset</button>
+          <button type="button" class="live-pill" id="liveFollowBtn" aria-pressed="true" data-i18n="live.follow">Eye Track</button>
+        </div>
+        <div class="live-tool-row">
+          <span class="live-tool-label" data-i18n="live.expr">Mood</span>
+          <div class="live-btn-group" id="liveExprBtns">
+            <button type="button" class="live-pill" data-emotion="" aria-pressed="true" data-i18n="live.exprNeutral">Neutral</button>
+            <button type="button" class="live-pill" data-emotion="joy" aria-pressed="false" data-i18n="live.exprJoy">Smile</button>
+            <button type="button" class="live-pill" data-emotion="surprise" aria-pressed="false" data-i18n="live.exprSurprise">Surprised</button>
+            <button type="button" class="live-pill" data-emotion="anger" aria-pressed="false" data-i18n="live.exprAnger">Angry</button>
+            <button type="button" class="live-pill" data-emotion="sadness" aria-pressed="false" data-i18n="live.exprSadness">Sad</button>
+          </div>
+          <span class="live-tool-label" data-i18n="live.action">Action</span>
+          <div class="live-btn-group" id="liveActBtns">
+            <button type="button" class="live-pill" data-action="nod" data-i18n="live.actNod">Nod</button>
+            <button type="button" class="live-pill" data-action="shake" data-i18n="live.actShake">Shake</button>
+            <button type="button" class="live-pill" data-action="tilt" data-i18n="live.actTilt">Tilt</button>
+            <button type="button" class="live-pill" data-action="hop" data-i18n="live.actHop">Hop</button>
+            <button type="button" class="live-pill" data-action="shy" data-i18n="live.actShy">Shy</button>
+          </div>
+          <span class="live-tool-spacer"></span>
+          <button type="button" class="live-pill" id="liveSubToggle" aria-pressed="true" data-i18n="live.sub">Subtitles</button>
+          <button type="button" class="live-pill" id="liveDanmakuToggle" aria-pressed="true" data-i18n="live.danmaku">Danmaku</button>
+          <button type="button" class="live-pill" id="liveHudToggle" aria-pressed="false" data-i18n="live.cleanHud" data-i18n-title="live.cleanHudTitle" title="Hide controls for OBS streaming (shortcut H)">Clean View</button>
+          <button type="button" class="live-pill accent" id="liveObsCopyBtn" data-i18n="live.copyObs">Copy OBS URL</button>
+          <button type="button" class="live-pill" id="liveVoiceBtn" data-i18n="live.voice">Voice</button>
+        </div>
+      </div>
+      <div class="meter" id="meter" aria-label="Playback level" aria-hidden="true"></div>
+    </div>
+    <div class="controls">
+      <p class="hint"><span data-i18n="controls.hintLine1">Just speak anytime to interrupt her.</span><br><span data-i18n="controls.hintLine2">Short backchannels ("uh-huh", "yeah") won't stop her.</span><br><button class="lang-tip-btn" id="controlsLangTipBtn" type="button" data-open-lang-settings data-i18n="controls.hintLang">Tip: Click the top-right gear (⚙) to adjust speech input &amp; voice output languages.</button></p>
+      <div class="buttons">
+        <button class="ghost-btn mute-btn" id="muteBtn" type="button" aria-pressed="false">
+          <svg class="on" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg>
+          <svg class="off" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m2 2 20 20"/><path d="M9 9v2a3 3 0 0 0 5.1 2.1"/><path d="M15 9.3V6a3 3 0 0 0-5.9-.8"/><path d="M19 11a7 7 0 0 1-1.2 3.9"/><path d="M5 11a7 7 0 0 0 11 5.7"/><path d="M12 18v3"/></svg>
+          <span id="muteText" data-i18n="controls.micOn">Mic On</span>
+        </button>
+        <button class="ghost-btn" id="cancelBtn" type="button" disabled>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg>
+          <span id="cancelBtnText" data-i18n="controls.stopReply">Stop Reply</span>
+        </button>
+        <div class="main-btn-wrap">
+          <button class="main-btn" id="mainBtn" type="button" data-mode="idle" data-i18n-aria="controls.start" aria-label="Start Conversation">
+            <svg class="mic" width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg>
+            <svg class="stop" width="26" height="26" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+          </button>
+          <span class="label" id="mainLabel" data-i18n="controls.start">Start Conversation</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <aside class="chat-col" aria-label="Conversation">
+    <div class="chat">
+      <div class="chat-head">
+        <h2 data-i18n="chat.title">Conversation</h2>
+        <span class="chat-head-r">
+          <span class="meta" id="chatMeta">0 turns</span>
+          <!-- Copy debug info: this page's sessions + settings + memory as Markdown/JSON for an AI (js/debug-export.js) -->
+          <button class="icon-btn xs copy-debug" id="copyDebugBtn" type="button" data-i18n-aria="chat.copyDebug" data-i18n-title="chat.copyDebug" aria-label="Copy debug info" title="Copy debug info">
+            <svg class="i-copy" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg>
+            <svg class="i-ok" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>
+          </button>
+        </span>
+      </div>
+      <div class="proactive-banner" id="proactiveBanner" hidden role="status" aria-live="polite">
+        <div class="proactive-body">
+          <span class="proactive-tag" id="proactiveTag" data-i18n="chat.proactiveBanner">Reminder</span>
+          <p class="proactive-text" id="proactiveText"></p>
+        </div>
+        <button class="mini-btn" id="proactiveDismiss" type="button" data-i18n="chat.proactiveDismiss" data-i18n-aria="chat.proactiveDismiss" aria-label="Dismiss">Dismiss</button>
+      </div>
+      <div class="chat-list" id="chatList" aria-live="polite">
+        <p class="chat-empty" id="chatEmpty"><span data-i18n="chat.emptyLine1">Click "Start Conversation" and allow microphone access.</span><br><span data-i18n="chat.emptyLine2">Your conversation will appear here.</span><br><button class="lang-tip-btn chat-lang-tip" id="chatLangTipBtn" type="button" data-open-lang-settings data-i18n="chat.emptyLangTip">⚙ Use the top-right gear (Settings) to adjust input &amp; output languages</button></p>
+      </div>
+      <div class="live-dock" id="liveDock" aria-label="Live Room Voice Controls">
+        <button class="mini-btn primary" id="liveStartBtn" type="button" data-i18n="live.startChat">Start Live Chat</button>
+        <button class="mini-btn" id="liveMuteBtn" type="button" aria-pressed="false" data-i18n="controls.micOn">Mic On</button>
+        <button class="mini-btn" id="liveCancelBtn" type="button" disabled data-i18n="controls.stopReply">Stop Reply</button>
+      </div>
+      <form class="live-composer" id="liveComposer" autocomplete="off">
+        <div class="live-composer-top">
+          <input id="liveAuthorInput" type="text" maxlength="32" value="Viewer" data-i18n-placeholder="live.authorPlaceholder" placeholder="Name" aria-label="Viewer name">
+          <label class="live-reply-chk"><input id="liveReplyCheck" type="checkbox" checked><span data-i18n="live.speakReply">Voice reply</span></label>
+        </div>
+        <div class="live-composer-row">
+          <input id="liveDanmakuInput" type="text" maxlength="300" data-i18n-placeholder="live.danmakuPlaceholder" placeholder="Send a live chat message or danmaku, press Enter…" aria-label="Message">
+          <button class="mini-btn primary" id="liveSendBtn" type="submit" data-i18n="live.send">Send</button>
+        </div>
+      </form>
+    </div>
+    <section class="harness" id="harnessPanel" hidden aria-label="Background Tasks">
+      <div class="harness-head">
+        <h2 data-i18n="harness.title">Background</h2>
+        <span class="meta" id="harnessMeta"></span>
+      </div>
+      <div class="perm-list" id="permList" aria-live="assertive"></div>
+      <ul class="task-list" id="taskList"></ul>
+      <p class="harness-empty" id="harnessEmpty" data-i18n="harness.empty">No searches or background tasks yet.</p>
+    </section>
+    <details class="details" id="details">
+      <summary><span data-i18n="details.title">Latency Details</span>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+      </summary>
+      <div class="tiles">
+        <div class="tile"><span class="k" data-i18n="details.latResponse">To reply (last)</span><span class="v" id="latResponse">—</span></div>
+        <div class="tile"><span class="k" data-i18n="details.latAudio">To first audio</span><span class="v" id="latAudio">—</span></div>
+        <div class="tile"><span class="k" data-i18n="details.latStop">Barge-in stop (last)</span><span class="v" id="latStop">—</span></div>
+      </div>
+      <div class="brain-lat" id="brainLat" hidden>
+        <h3 data-i18n="details.byModel">By model · Speech end → First audio</h3>
+        <table><thead><tr><th data-i18n="details.colModel">Model</th><th data-i18n="details.colLast">Last</th><th data-i18n="details.colMed">Median</th><th data-i18n="details.colCount">Count</th></tr></thead><tbody id="brainLatBody"></tbody></table>
+      </div>
+      <a class="more" href="debug.html" data-i18n="details.more">View all events in Developer View →</a>
+    </details>
+  </aside>
+</main>
+
+<!-- Persona picker + custom persona editor -->
+<dialog class="persona-dlg" id="personaDlg" aria-labelledby="personaDlgTitle">
+  <div class="dlg-head">
+    <h2 id="personaDlgTitle" data-i18n="persona.dlgTitle">Persona</h2>
+    <button class="icon-btn small" id="personaClose" type="button" data-i18n-aria="common.close" aria-label="Close">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+    </button>
+  </div>
+  <div class="persona-view" id="personaListView">
+    <p class="dlg-note" data-i18n="persona.note">Voice stays unchanged (configured on server). Memory is preserved across persona switches. Changes apply from the next reply.</p>
+    <h3 id="builtinHead" data-i18n="persona.serverHead">Server Personas</h3>
+    <p class="dlg-note" id="cardsReadonlyNote" hidden data-i18n="persona.readonlyNote">Server persona cards are read-only (personas.user_dir not configured).</p>
+    <div class="persona-list" id="builtinList"></div>
+    <h3><span data-i18n="persona.customHead">Local Custom Personas</span> <small class="h-sub" data-i18n="persona.customSub">Saved in this browser only</small></h3>
+    <div class="persona-list" id="customList"></div>
+    <button class="ghost-btn" id="personaNew" type="button" data-i18n="persona.newBtn">+ New</button>
+  </div>
+  <!-- one server card: what the model receives + the card file -->
+  <div class="persona-view card-view" id="personaCardView" hidden>
+    <div class="card-top">
+      <button class="mini-btn back" id="cardBack" type="button" data-i18n="persona.backList">← Back to list</button>
+      <div class="card-title"><span class="name" id="cardName"></span><span class="badges" id="cardBadges"></span></div>
+    </div>
+    <p class="dlg-note" id="cardSummary"></p>
+    <div class="card-acts" id="cardActs"></div>
+    <div class="tabs" role="tablist" aria-label="Persona Card Content">
+      <button type="button" role="tab" id="cardTabPrompt" aria-controls="cardPanelPrompt" aria-selected="true" data-i18n="persona.tabPrompt">Model Prompt</button>
+      <button type="button" role="tab" id="cardTabYaml" aria-controls="cardPanelYaml" aria-selected="false" tabindex="-1" data-i18n="persona.tabYaml">Card Source (YAML)</button>
+    </div>
+    <div class="tab-panel" id="cardPanelPrompt" role="tabpanel" aria-labelledby="cardTabPrompt">
+      <div class="panel-bar">
+        <div class="lang-seg" role="radiogroup" aria-label="Reply Language" id="cardLang">
+          <button type="button" role="radio" data-lang="ja" aria-checked="true" data-i18n="persona.replyJa">Japanese reply</button>
+          <button type="button" role="radio" data-lang="zh" aria-checked="false" data-i18n="persona.replyZh">Chinese reply</button>
+        </div>
+        <span class="count" id="cardPromptCount"></span>
+        <button class="mini-btn" id="cardCopy" type="button" data-i18n="common.copy">Copy</button>
+      </div>
+      <div class="text-box prompt-box" id="cardPrompt" tabindex="0" aria-label="Model Prompt"></div>
+    </div>
+    <div class="tab-panel" id="cardPanelYaml" role="tabpanel" aria-labelledby="cardTabYaml" hidden>
+      <pre class="text-box yaml-box" id="cardYaml" tabindex="0" aria-label="Card Source (YAML)"></pre>
+    </div>
+  </div>
+  <!-- YAML editor of a server card -->
+  <div class="persona-view editor-view" id="personaEditor" hidden>
+    <div class="card-top">
+      <h3 class="editor-title" id="editorTitle" data-i18n="persona.editTitle">Edit</h3>
+      <span class="dlg-note" id="editorId"></span>
+    </div>
+    <p class="dlg-note" data-i18n="persona.editorNote">Changes apply from the next reply after saving. Tab inserts 2 spaces; press Esc then Tab to leave editor.</p>
+    <div class="editor-split">
+      <label class="editor-pane"><span class="visually-hidden" data-i18n="persona.tabYaml">Card Source (YAML)</span>
+        <textarea id="editorText" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off"></textarea>
+      </label>
+      <div class="editor-pane preview-pane" id="editorPreviewPane" hidden>
+        <div class="panel-bar">
+          <span class="pane-title" id="editorPreviewTitle" data-i18n="common.preview">Preview</span>
+          <div class="lang-seg" role="radiogroup" aria-label="Reply Language" id="editorLang">
+            <button type="button" role="radio" data-lang="ja" aria-checked="true" data-i18n="persona.replyJa">Japanese reply</button>
+            <button type="button" role="radio" data-lang="zh" aria-checked="false" data-i18n="persona.replyZh">Chinese reply</button>
+          </div>
+        </div>
+        <div class="editor-error" id="editorError" role="alert" hidden></div>
+        <div class="text-box prompt-box" id="editorPreview" tabindex="0" aria-label="Preview Prompt"></div>
+      </div>
+    </div>
+    <div class="form-btns editor-btns">
+      <button class="ghost-btn danger" id="editorRemove" type="button" hidden data-i18n="common.delete">Delete</button>
+      <span class="spacer"></span>
+      <button class="ghost-btn" id="editorCancel" type="button" data-i18n="common.cancel">Cancel</button>
+      <button class="ghost-btn" id="editorPreviewBtn" type="button" data-i18n="common.preview">Preview</button>
+      <button class="ghost-btn primary" id="editorSave" type="button" data-i18n="common.save">Save</button>
+    </div>
+  </div>
+  <form class="persona-form" id="personaForm" hidden autocomplete="off">
+    <h3 id="personaFormTitle" data-i18n="persona.formNew">New Persona</h3>
+    <label><span data-i18n="persona.formName">Name</span><input name="name" type="text" maxlength="40" required data-i18n-placeholder="persona.formNamePh" placeholder="e.g. Alice"></label>
+    <label><span data-i18n="persona.formTraits">Personality &amp; Background</span><textarea name="traits" rows="4" maxlength="1600" data-i18n-placeholder="persona.formTraitsPh" placeholder="e.g. A bright, curious companion who loves talking about daily life."></textarea></label>
+    <label><span data-i18n="persona.formStyle">Speaking Style</span><textarea name="style" rows="3" maxlength="1000" data-i18n-placeholder="persona.formStylePh" placeholder="e.g. Warm, natural, and concise."></textarea></label>
+    <label><span data-i18n="persona.formCall">How to address you</span><input name="call" type="text" maxlength="40" data-i18n-placeholder="persona.formCallPh" placeholder="e.g. Friend"></label>
+    <label><span data-i18n="persona.formLength">Reply Length</span><select name="length">
+      <option value="short" data-i18n="persona.lenShort">Short (1–2 sentences)</option>
+      <option value="normal" selected data-i18n="persona.lenNormal">Normal (2–3 sentences)</option>
+      <option value="long" data-i18n="persona.lenLong">Detailed</option>
+    </select></label>
+    <details class="preview"><summary><span data-i18n="persona.formPreview">Preview prompt sent to model</span><span id="personaCount"></span></summary><pre id="personaPreview"></pre></details>
+    <div class="form-btns">
+      <button class="ghost-btn" id="personaCancel" type="button" data-i18n="common.back">Back</button>
+      <button class="ghost-btn" id="personaSave" type="submit" value="save" data-i18n="common.save">Save</button>
+      <button class="ghost-btn primary" id="personaSaveUse" type="submit" value="use" data-i18n="persona.saveUse">Save &amp; Use</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Long-term memory of a user library (agent harness): view and edit -->
+<dialog class="persona-dlg memory-dlg" id="memoryDlg" aria-labelledby="memoryDlgTitle">
+  <div class="dlg-head">
+    <h2 id="memoryDlgTitle" data-i18n="memory.dlgTitle">Memory</h2>
+    <button class="icon-btn small" id="memoryClose" type="button" data-i18n-aria="common.close" aria-label="Close">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+    </button>
+  </div>
+  <div class="persona-view memory-view">
+    <div class="lib-bar">
+      <div class="lib-own"><span class="k" data-i18n="memory.ownLib">Current memory library</span>
+        <span class="lib-own-row"><code class="lib-id" id="memOwnId"></code><span class="lib-mode" id="memOwnMode"></span></span>
+        <button class="mini-btn" id="memResume" type="button" hidden data-i18n="memory.resumeLast">Resume last memory</button>
+      </div>
+      <details class="lib-pick" id="memLibPick">
+        <summary><span data-i18n="memory.libs">Libraries</span> <span id="memLibCount"></span></summary>
+        <ul class="lib-list" id="memLibList" aria-label="Server Memory Libraries"></ul>
+      </details>
+    </div>
+    <div class="lib-viewing" id="memViewing" hidden>
+      <span><span data-i18n="memory.viewingPrefix">Viewing library</span> <code class="lib-id" id="memViewId"></code> <span data-i18n="memory.viewingSuffix">(not active this visit)</span></span>
+      <button class="mini-btn primary" id="memAdopt" type="button" data-i18n="memory.adopt">Use this library</button>
+      <button class="mini-btn" id="memBackOwn" type="button" data-i18n="memory.backOwn">Back to current</button>
+    </div>
+    <p class="dlg-note" id="memAdoptNote" hidden></p>
+    <p class="dlg-note" data-i18n="memory.note">Edits apply from the next reply. Memories are organized automatically and can be added or removed manually.</p>
+    <div class="tabs" role="tablist" aria-label="Memory Tabs" id="memTabs">
+      <button type="button" role="tab" id="memTabFacts" data-tab="facts" aria-controls="memPanel" aria-selected="true"><span data-i18n="memory.tabFacts">About You</span> <span class="n"></span></button>
+      <button type="button" role="tab" id="memTabNear" data-tab="near" aria-controls="memPanel" aria-selected="false" tabindex="-1"><span data-i18n="memory.tabNear">Upcoming</span> <span class="n"></span></button>
+      <button type="button" role="tab" id="memTabEpisodes" data-tab="episodes" aria-controls="memPanel" aria-selected="false" tabindex="-1"><span data-i18n="memory.tabEpisodes">Summaries</span> <span class="n"></span></button>
+    </div>
+    <div class="mem-panel" id="memPanel" role="tabpanel" aria-labelledby="memTabFacts"></div>
+    <p class="dlg-note mem-foot" data-i18n="memory.foot">Deleted items are removed from active memory, though original transcripts remain archived.</p>
+  </div>
+</dialog>
+
+<!-- Self-hosted custom reference voice + transcript manager -->
+<dialog class="persona-dlg voice-dlg" id="voiceDlg" aria-labelledby="voiceDlgTitle">
+  <div class="dlg-head">
+    <h2 id="voiceDlgTitle" data-i18n="voice.dlgTitle">Custom Voices (Reference Audio + Transcript)</h2>
+    <button class="icon-btn small" id="voiceClose" type="button" data-i18n-aria="common.close" aria-label="Close">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+    </button>
+  </div>
+  <div class="persona-view voice-view">
+    <p class="dlg-note" data-i18n="voice.note">Self-hosted deployments only. Upload clean reference speech with an exact transcript to clone immediately from the next reply (no restart needed). For pure zero-shot cloning on custom voices, turning off Emotional TTS in Settings → Conversation is recommended.</p>
+    <div class="tabs" role="tablist" aria-label="Voice Language" id="voiceLangTabs">
+      <button type="button" role="tab" data-lang="ja" aria-selected="true" data-i18n="voice.tabJa">Japanese (JA)</button>
+      <button type="button" role="tab" data-lang="zh" aria-selected="false" tabindex="-1" data-i18n="voice.tabZh">Chinese (ZH)</button>
+      <button type="button" role="tab" data-lang="en" aria-selected="false" tabindex="-1" data-i18n="voice.tabEn">English (EN)</button>
+    </div>
+    <div class="voice-active-bar" id="voiceActiveBar"></div>
+    <div class="voice-progress" id="voiceProgress" hidden role="status" aria-live="polite">
+      <div class="voice-progress-head">
+        <span class="voice-progress-label" id="voiceProgressLabel"></span>
+        <span class="voice-progress-pct" id="voiceProgressPct">0%</span>
+      </div>
+      <div class="voice-progress-track" id="voiceProgressTrack" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+        <div class="voice-progress-fill" id="voiceProgressFill" style="width:0%"></div>
+      </div>
+      <p class="voice-progress-hint" id="voiceProgressHint"></p>
+    </div>
+    <p class="dlg-note voice-readonly" id="voiceReadonlyNote" hidden data-i18n="voice.readonlyNote">Voice upload is read-only on this server. Set ALICIZATION_CUSTOM_VOICES_DIR=./deploy/data/voices in .env for self-hosted uploads.</p>
+    <p class="dlg-note voice-readonly" id="voiceMultiNote" hidden data-i18n="voice.multiNote">Multilingual TTS (tts_multilingual) is disabled on this server; ZH/EN custom voices will not apply.</p>
+    <form class="voice-form" id="voiceUploadForm" autocomplete="off">
+      <div class="voice-drop" id="voiceDropZone">
+        <label class="voice-file-btn" for="voiceFileInput" data-i18n="voice.chooseFile">Choose audio file (or drag &amp; drop here)</label>
+        <input id="voiceFileInput" type="file" accept="audio/*,.wav,.flac,.ogg,.mp3,.m4a,.webm" hidden>
+        <span class="voice-file-meta" id="voiceFileMeta" data-i18n="voice.fileMeta">Supports WAV / MP3 / M4A / FLAC / OGG / WebM (≤ 10 MB, 1–30 s)</span>
+        <audio id="voicePreviewAudio" controls hidden></audio>
+      </div>
+      <label><span data-i18n="voice.nameLabel">Voice Name (optional)</span><input id="voiceNameInput" type="text" maxlength="48" data-i18n-placeholder="voice.namePh" placeholder="e.g. Gentle Narrator, Energetic Host"></label>
+      <label>
+        <span class="voice-label-row"><span data-i18n="voice.textLabel">Exact Transcript (must match audio word-for-word)</span><small id="voiceTextCount">0 / 500 chars</small></span>
+        <textarea id="voiceTextInput" rows="3" maxlength="500" required data-i18n-placeholder="voice.textPh" placeholder="Enter the exact words spoken in the reference clip (5–12 s clean single-speaker speech recommended)."></textarea>
+      </label>
+      <label class="voice-check-row"><input id="voiceActivateNow" type="checkbox" checked><span data-i18n="voice.activateNow">Set as active voice for this language right after upload</span></label>
+      <div class="editor-error" id="voiceFormError" role="alert" hidden></div>
+      <div class="form-btns">
+        <button class="ghost-btn primary" id="voiceUploadBtn" type="submit" data-i18n="voice.uploadBtn">Upload &amp; Save</button>
+      </div>
+    </form>
+    <h3 data-i18n="voice.listHead">Uploaded Custom Voices</h3>
+    <p class="dlg-note" id="voiceEmpty" data-i18n="voice.empty">No custom voices uploaded for this language yet.</p>
+    <div class="persona-list" id="voiceList"></div>
+  </div>
+</dialog>
+
+<!-- Copy debug info: shown only when the clipboard refused the text -->
+<dialog class="persona-dlg debug-dlg" id="debugCopyDlg" aria-labelledby="debugCopyTitle">
+  <div class="dlg-head">
+    <h2 id="debugCopyTitle" data-i18n="debug.title">Copy Debug Info</h2>
+    <button class="icon-btn small" id="debugCopyClose" type="button" data-i18n-aria="common.close" aria-label="Close">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+    </button>
+  </div>
+  <div class="persona-view">
+    <p class="dlg-note debug-fail" role="alert" data-i18n="debug.fail">Clipboard copy failed — select all and copy manually</p>
+    <textarea class="debug-text" id="debugCopyText" readonly spellcheck="false" autocomplete="off" aria-label="Debug Info (Markdown + JSON)"></textarea>
+    <div class="form-btns">
+      <button class="ghost-btn" id="debugCopyRetry" type="button" data-i18n="debug.retry">Try Again</button>
+      <button class="ghost-btn primary" id="debugCopySelect" type="button" data-i18n="debug.selectAll">Select All</button>
+    </div>
+  </div>
+</dialog>
+
+<div class="toasts" id="toasts" aria-live="polite"></div>
+
+<footer>
+  <span id="footStack">Alice-TTS · Step-Audio 2 · Silero / smart-turn</span>
+  <span><span id="charCredit"><span data-i18n="footer.creditPrefix">Character "Kujira"</span> · <a href="assets/kujira/credits.html" target="_blank" rel="noopener" data-i18n="footer.creditLicense">Credits &amp; License (CC BY-NC-SA 4.0)</a></span> · <a href="vendor/livliv/LICENSE" target="_blank" rel="noopener" data-i18n="footer.playerLicense">LivLiv Player (Apache-2.0)</a> · Built with Fish Audio</span>
+</footer>
+<script src="js/boot.js"></script>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>

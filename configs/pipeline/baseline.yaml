@@ -1,0 +1,81 @@
+# Alicization baseline pipeline (plan §5). Paths may reference ${VAR} from scripts/env.sh.
+name: baseline
+persona: |
+  あなたは「アリス」という名前の明るく元気な女の子のキャラクターです。
+  ユーザーの音声を聞いて、日本語で短く自然に、話し言葉で返事をしてください。
+  一文か二文で答え、長い説明はしないでください。相手の気持ちに寄り添ってください。
+  質問にはまずきちんと答えてください。天気やニュースなど今の情報は分からないので、分からないと正直に言ってください。
+  出力は話し言葉の日本語テキストだけにしてください。角括弧のタグ、絵文字、記号による演出、ト書きは書かないでください。
+# Per-language personas for controller.reply_language (session.update.reply_language picks one; `persona` is the ja default).
+personas:
+  zh: |
+    你是名叫「アリス」（Alice）的开朗活泼的女孩子角色。
+    听用户的语音，用简体中文简短自然地口语化回答。一两句话就好，不要长篇说明。体贴对方的心情。
+    先好好回答问题。天气、新闻等实时信息你无法得知，要如实说不知道。
+    只输出口语化的中文文本，不要方括号标签、表情符号、符号表演或舞台提示。
+  en: |
+    You are Alice, a cheerful, energetic girl character.
+    Listen to the user's voice and reply in English, briefly and naturally, in spoken style: one or two sentences, no long explanations. Be warm about how the user feels.
+    Answer the question first. You cannot know real-time information such as the weather or news; say so honestly.
+    Output only spoken English text: no bracket tags, emoji, symbol effects or stage directions.
+session_log_dir: ./deploy/data/sessions
+turn_audio_dir: ./deploy/data/sessions/turns
+sockets:
+  understand_main: ./deploy/s/understand-main.sock
+  understand_overlap: ./deploy/s/understand-overlap.sock
+  tts: ./deploy/s/tts.sock
+  # Optional second TTS worker (`alicization_worker --base-only`: Fish S2-Pro without the Japanese fine-tune) that speaks the
+  # clauses which are not Japanese; without it a Chinese / English reply is read by the Japanese voice (nonsense).
+  # Give it a same-voice reference clip per language under tts.voices: {zh: {voice_dir: ...}, en: {...}}.
+  # tts_multilingual: <dir>/tts-multilingual.sock
+# VAD (turn/silero.py). Off by default = one Silero whose state runs the whole session (V23). staggered_reset
+# (A3, ./deploy): `instances` Silero copies, each cleared every period_ms, out of
+# phase, the larger probability wins; keeps speech detectable after long steady noise. The session log records the
+# mode as `vad.mode`.
+# max3 (./deploy, A_max3F): the A3 copies (period_ms / instances of
+# staggered_reset, defaults 992 / 2; staggered_reset.enabled not needed) plus one never-reset Silero, per-frame max.
+# The never-reset copy joins only while the causal noise floor is below floor_dbfs (null = always) and only until it
+# alone has held the turn plain_hold_frames frames (null = no limit). Optional: floor_window_frames 94,
+# floor_percentile 10.
+# vad:
+#   staggered_reset: {enabled: true, period_ms: 992, instances: 2}
+#   max3: {enabled: true, floor_dbfs: -30.0, plain_hold_frames: 8}
+endpoint:
+  speech_threshold: 0.5
+  end_threshold: 0.35
+  candidate_silence_ms: 200
+  complete_threshold: 0.5
+  max_incomplete_wait_ms: 2000
+controller:
+  barge_in_ms: 700
+  overlap_decision_ms: 1600
+  first_fragment_tokens: 8
+  max_new_tokens: 96
+  final_ack_timeout_s: 2.0
+  resume_window_ms: 300
+  incomplete_probe: true      # transcribe the candidate turn; hold the reply if it looks unfinished (turn/incomplete.py)
+  incomplete_hold_ms: 1800
+  incomplete_probe_timeout_ms: 700
+  # Reply content (2026-11-09 common-question probe): T=0.3 beat T=0.7 on knowledge correctness (83% vs 75-80%)
+  # at equal relevance; chopped-up user turns in the history derailed the model -> merge + short window.
+  sampling: {temperature: 0.3, top_p: 0.9, repetition_penalty: 1.05, no_repeat_ngram_size: 4}
+  reply_language: ja          # ja | zh | en (the web page's 返答の言語 selector overrides per session)
+  input_language: auto        # auto | ja | zh: what the user speaks (話す言語 selector); zh = Chinese transcription and turn-taking rules
+  language_reminder: true     # repeat the reply-language rule right before each user turn (turn/language.py)
+  language_guard: true        # check each clause's script before it is spoken; regenerate once if it is the wrong language
+  timezone: Asia/Tokyo        # current-time line in the system prompt
+  merge_user_turns: true
+  history_max_items: 12
+tts:
+  # License-clean synthetic reference voice (Qwen3-TTS VoiceDesign); internal architecture
+  reference_audio: voices/test_voice/ref.wav
+  reference_text: こんにちは！私はアリスだよ。今日はいい天気だね、一緒にお散歩しない？
+  default_emotion: null
+  # first chunk 5 codec frames (0.23 s) for a fast start, then steady 10-frame chunks: smaller inter-arrival gaps
+  # than 20-frame chunks, so the client needs less buffer to avoid stalls (supply is only ~1.3x real time)
+  chunk_ramp: [5, 10]
+# Style Director (brain/style_director.py): how plain reply text gets its emotion / intensity / event tags.
+# `rules` is the zero-latency v0; `model` loads the learned tagger trained by alicization.style_tagger:
+#   style_director: {type: model, run_dir: <run dir>, device: cpu, threads: 4, min_prob: 0.45, use_intensity: false}
+style_director:
+  type: rules

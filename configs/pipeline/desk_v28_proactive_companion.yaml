@@ -1,0 +1,182 @@
+# Full-stack desk profile: V28 Proactive Companion AI Complete Edition (local Qwen3.8-27B + VoxTurn +
+# Memory V4.1 + Wave 1 lossless perf + V27 4-fix + Proactive Companion + Conversational UX).
+#
+# Overrides legacy . paths inherited from frozen desk.yaml via ${WORKSPACE:-...}
+# so desk.yaml stays byte-identical to release/v28-benchmark-20261207.
+# Live DuplexController hooks enabled: persona-bound tool fillers, short-filler echo stripping, trilingual
+# (ZH/EN/JA) Stage-1 crisis preemption, and ProactiveEngine config (opt-in live scheduler via live_outreach).
+# Also carries the validated V28 perf fold (serving.prewarm_*, controller.client_cancel_ack_wait_s, opt-in
+# style_director.device); tts.chunk_ramp stays inherited [5, 10] after G5 showed 0-prebuffer underrun regression.
+extends: desk_persona_memory_v41.yaml
+name: desk_v28_proactive_companion
+
+# Writable state (sockets, sessions, memory, user personas) follows DESK_DEPLOY like desk.yaml, but falls back to a
+# relative ./deploy instead of the pre-12-03 . root when DESK_DEPLOY is unset. With DESK_DEPLOY
+# set (launch.sh, deploy scripts, every test stack) these resolve exactly as the inherited desk.yaml values.
+session_log_dir: ${DESK_DEPLOY:-./deploy}/data/sessions
+turn_audio_dir: ${DESK_DEPLOY:-./deploy}/data/sessions/turns
+sockets:
+  understand_main: null       # unused with a `brains` registry (serving/app.py); was a dead legacy-root socket path
+  understand_overlap: ${DESK_DEPLOY:-./deploy}/s/asr/asr.sock
+  tts: ${DESK_DEPLOY:-./deploy}/s/tts/tts.sock
+  tts_multilingual: ${DESK_DEPLOY:-./deploy}/s/tts/tts-multilingual.sock
+personas:
+  user_dir: ${DESK_DEPLOY:-./deploy}/data/personas
+# Same registry as desk.yaml (a YAML list is replaced, not merged): only the socket fallbacks differ.
+brains:
+  items:
+    - id: qwen38
+      arch: cascade
+      label: Qwen3.8-27B
+      note: 本地 · 默认
+      socket: ${DESK_DEPLOY:-./deploy}/s/brains/qwen38/brain.sock
+      brain_transcribes: true
+      spoken_time: true
+    - id: flash
+      arch: cascade
+      label: DeepSeek Flash
+      note: API · 可选
+      socket: ${DESK_DEPLOY:-./deploy}/s/brains/flash/brain.sock
+      brain_transcribes: true
+      gate_host: api.deepseek.com
+    - id: moss8b
+      arch: audio
+      label: MOSS-Audio-8B
+      note: 直接听语音
+      socket: ${DESK_DEPLOY:-./deploy}/s/brains/moss8b/brain.sock
+      brain_transcribes: false
+      tools: false
+      copilot: {brain: qwen38, mode: speculative}
+      persona_profile: compact
+      echo_guard: true
+    - id: moss4b
+      arch: audio
+      label: MOSS-Audio-4B
+      note: 直接听语音 · 轻量
+      socket: ${DESK_DEPLOY:-./deploy}/s/brains/moss4b/brain.sock
+      brain_transcribes: false
+      tools: false
+      copilot: {brain: qwen38, mode: speculative}
+      persona_profile: compact
+      echo_guard: true
+
+tts:
+  voice_dir: ${TTS_VOICE_DIR:-voices/test_voice}
+  voice_name: Default Voice
+  custom_upload: true
+  custom_dir: ${DESK_DEPLOY:-./deploy}/data/voices
+  voices:
+    zh:
+      voice_dir: ${TTS_ZH_VOICE_DIR:-voices/test_voice/zh}
+    en:
+      voice_dir: ${TTS_EN_VOICE_DIR:-voices/test_voice/en}
+  # Keeps the inherited [5, 10] chunk_ramp for 0-prebuffer clients (Electron Desktop 0.1.1/0.2.0 / bench rigs),
+  # and negotiates [3, 4, 6, 10] automatically only when the client reports audio.output.prebuffer_ms >= 180
+  # (GPU A/B/C measured: same -26 ms first chunk as [3, 8, 10] with 2.2-2.75x wider chunk-2 margin and 0 RTF penalty).
+  chunk_ramp_buffered: [3, 4, 6, 10]
+  chunk_ramp_min_prebuffer_ms: 180
+
+style_director:
+  # Learned multilingual emotion & paralinguistic style tagger (kkcc-x/Alice-Style-Tagger, CPU default).
+  type: ${STYLE_DIRECTOR_TYPE:-model}
+  run_dir: "${ALICE_STYLE_TAGGER_DIR:-kkcc-x/Alice-Style-Tagger}"
+  device: ${STYLE_DIRECTOR_DEVICE:-cpu}
+  threads: 4
+  min_prob: 0.45
+  use_intensity: false
+
+# Validated perf candidate: load the lazily loaded models before /health answers (serving/app.py).
+# prewarm_memory_embedder also changes what the first turns of a fresh process retrieve: hybrid (E5 + keyword) from
+# the first turn instead of the keyword fallback used until E5 has loaded.
+serving:
+  prewarm_memory_embedder: true      # E5 load at start-up (about +2.2 s); no first-retrieval load stall
+  prewarm_speaker: true              # CAM++ session at start-up (about +0.3-0.9 s); no ~0.5 s loop freeze at session 1
+  session_event_spill: true          # cap long-session RAM events and finalize JSONL atomically on close
+
+controller:
+  addressee:
+    speaker:
+      model: ${CAMPPLUS_ONNX:-./models/campplus/campplus_cn_common.onnx}
+  turn_model:
+    voxturn:
+      socket: ${DESK_DEPLOY:-./deploy}/s/turn/voxturn.sock
+  earfix:
+    socket: ${DESK_DEPLOY:-./deploy}/s/earfix/earfix.sock
+    worker:
+      persona_dirs:
+        - configs/personas
+        - ${DESK_DEPLOY:-./deploy}/data/personas
+  benchmark_mode: false
+  style_dedicated_executor: true
+  style_prefetch: true
+  prefix_prime: true
+  clock_in_reminder: true            # keep minute-level clock in per-turn reminder so KV prefix survives minute boundaries
+  client_cancel_ack_wait_s: 0.0      # validated perf candidate: the page's stop button frees the /ws loop at once
+  async_turn_score: true
+  perf_trace: true
+  asr_prior_measure: speech
+  thinking_safe_overlap: true
+  thinking_safe_min_speech_ms: 450
+  empty_gen_retries: 1
+  resume:
+    pcm_tail: no_context
+  harness:
+    tool_write_serial: true
+    # Configurable web-search sensitivity (conservative | balanced | proactive) + silent async DeepSeek fallback
+    # when the fast reply brain still answers "don't know / haven't heard" without emitting a tool call.
+    search_sensitivity: balanced
+    auto_search_on_unknown:
+      enabled: true
+      announce_not_found: true
+      use_llm_gate: true
+      timeout_s: 3.0
+      cooldown_s: 15.0
+    memory:
+      kwargs:
+        dir: ${DESK_DEPLOY:-./deploy}/data/memory
+        # E5 query-embed thread floor. The CPU StyleTagger already raises the process-wide torch floor to 4, so this
+        # is a no-op today; it keeps retrieval at 4 threads if the style director moves to cuda (E5 query embed
+        # measured 18.52 ms at 2 threads vs 11.82 ms at 4).
+        embed:
+          threads: 4
+  tools:
+    write_exempt_absorbed_backchannel: true
+    receipt_playback_progress_cap_s: 45.0
+  conversational_ux:
+    enabled: true
+    fillers_enabled: true
+    presence_check_enabled: false    # dead runtime hook (no live caller); kept off to avoid misleading config surface
+    allow_latency_cliff_fillers: false
+    latency_cliff_ms_zh: 1200
+    latency_cliff_ms_ja: 1000
+    latency_cliff_ms_en: 1200
+    presence_min_task_elapsed_s: 45
+    presence_min_user_idle_s: 60
+    presence_recent_speech_bypass_s: 15
+    presence_probe_timeout_s: 18
+    presence_max_hold_s: 1800
+    echo_strip_window_s: 6.0
+  proactive_companion:
+    enabled: true
+    live_outreach: true
+    voice_outreach: true
+    frequency_preset: balanced
+    poll_interval_s: 30.0
+    min_idle_s: 120.0
+    max_cross_persona_outreach_24h: 3
+    allow_cold_greeting: true
+    cold_greeting_cooldown_s: 900.0
+    dir: ${DESK_DEPLOY:-./deploy}/data/proactive
+    quiet_from_hour: 23
+    quiet_until_hour: 7
+    cooldown_backoff_multiplier: 2.0
+    max_cooldown_hours: 168.0
+    utility_noise_sigma: 0.03
+    p_silent_hard_gate: 0.99
+    p_silent_defer_gate: 0.98
+    p_silent_withdraw: 0.99
+    desktop_utility_threshold: 0.52
+    desktop_interruptive_threshold: 0.72
+    desktop_calibration_temp: 0.14
+    desktop_cooldown_steps: 0
+    desktop_surface: passive_suggestion

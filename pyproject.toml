@@ -1,0 +1,75 @@
+[project]
+name = "alicization"
+version = "0.28.0"
+description = "Modular full-duplex spoken dialogue and proactive voice companion system"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+license = { text = "Apache-2.0" }
+dependencies = [
+    "numpy",
+    "soundfile",
+    "fastapi",
+    "uvicorn[standard]",
+    "websockets",
+    "pyyaml",
+    "onnxruntime",
+    "opencc",
+]
+
+[project.optional-dependencies]
+# Runtime extras for Alice-TTS (src/emotts + third_party/fish_speech)
+tts = [
+    "torch",
+    "torchaudio",
+    "safetensors",
+    "huggingface-hub",
+    "transformers",
+    "einops",
+    "loguru",
+    "tqdm",
+    "click",
+    "hydra-core",
+    "omegaconf",
+    # Runtime deps for Fish Audio S2-Pro DAC codec (install descript-audio-codec + descript-audiotools
+    # with --no-deps per docs/DEPLOY.md because descript-audiotools==0.7.2 pins legacy protobuf<3.20,
+    # which conflicts with vLLM's protobuf>=5.29.6).
+    "argbind",
+    "ffmpy",
+    "flatten-dict",
+    "importlib-resources",
+    "ipython",
+    "julius",
+    "librosa",
+    "markdown2",
+    "matplotlib",
+    "pyloudnorm",
+    "pystoi",
+    "randomname",
+    "rich",
+    "tensorboard",
+    "torch-stoi",
+]
+# Serving extras (`serving/app.py` needs httpx, python-multipart, huggingface-hub).
+serve = ["httpx>=0.28,<0.29", "aiohttp", "scipy", "python-multipart", "huggingface-hub"]
+# GPU model servers: vLLM 0.32 for ASR/LLM serving, plus peft for optional VoxTurn (`START_VOXTURN=1`).
+gpu = ["vllm==0.32.0", "peft>=0.13"]
+# Optional earfix worker NLP libs (separate env recommended: configs/earfix/requirements.txt pins them).
+earfix = ["sudachipy", "sudachidict_core", "pypinyin", "jieba", "rapidfuzz"]
+# Optional CrossEncoder reranker of the harness memory (harness/memory/sota.py).
+memory-rerank = ["sentence-transformers"]
+# Pin a fresh install with: pip install -e '.[...]' -c constraints-v28.txt
+dev = ["ruff"]
+
+[project.scripts]
+alicization = "alicization.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/alicization", "src/emotts"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"

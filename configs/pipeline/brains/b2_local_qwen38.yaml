@@ -1,0 +1,29 @@
+# B2 default: ASR text -> Qwen3.8-27B on local vLLM (thinking off).
+name: b2_local_qwen38
+mode: cascade
+server:
+  script: scripts/serve_local_llm.sh
+  gpu: 0
+  port: 18882
+  gmu: 0.40
+  env: {MODEL: Qwen/Qwen3.8-27B, SERVED_NAME: qwen3.8-27b}
+backend:
+  base_url: http://127.0.0.1:18882/v1
+  model: qwen3.8-27b
+  api_key_env: null
+  supports_audio: false
+  connect_timeout_s: 3
+  read_timeout_s: 30
+  extra_body:
+    chat_template_kwargs: {enable_thinking: false}
+sampling_keys: [temperature, top_p, top_k, repetition_penalty, seed]
+reminder_role: user           # the Qwen3.6 template raises on a system message that is not first
+language_enforcement:
+  regex: true
+asr:
+  socket: null                # W1a ASR worker (BRAIN_ASR_SOCKET); requests may carry user_text instead
+normalize: true
+max_concurrency: 8
+# Stop on triple newlines to prevent duplicate turn echoes.
+stop: ["\n\n\n"]
+warmup: true

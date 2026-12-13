@@ -1,0 +1,336 @@
+{
+  "version": "addressee-params v3-en",
+  "wait_limit_ms": {
+    "value": 250,
+    "source": "PLAN.md 修订 1 第 5 条 / 修订 3；超时放行"
+  },
+  "speaker": {
+    "model": "CAM++ zh-cn common (3D-Speaker CAMPPlus, feat_dim 80, emb 192), Apache-2.0. Run time: ${CAMPPLUS_ONNX:-./models/campplus/campplus_cn_common.onnx} (onnxruntime, CPU); weights campplus_cn_common.bin copied to the same directory. (The offline experiment read a copy in another team's model directory.)",
+    "frontend": "torchaudio Kaldi fbank 80 维, dither 0, 每句减均值；16 kHz 单声道 float",
+    "min_voiced_s": {
+      "value": 1.0,
+      "source": "修订 2/3；有声短于 1 s 不算声纹"
+    },
+    "crop_s": {
+      "value": 1.0,
+      "source": "final/speaker-final.json roc：1.0/2.0/3.0 s 的 EER 都是 0.67%（HumDial 主说话人 ≥1 s 1,214 段对第三方 149 段）；取最短的 1 s"
+    },
+    "threshold": {
+      "value": 0.32,
+      "source": "阈值扫描（交回里）：1.0 s 片段、画像=第一轮整段，主说话人 ≥1 s 被判成别人 dev 0.2% / test 0.5%，第三方在后拦下 148/149、在前（事后画像）150/150。dev 上严格取「错拦 ≤1%」分位点得 0.4215（final/speaker-final.json threshold.1.0），但 test 错拦 21/588=3.6%（说话人 0010 一人 20.8%），所以退到 0.32"
+    },
+    "profile_init": "会话里第一轮被回应、有声 ≥1 s 的正常话的整段嵌入（HumDial 中位 3.4 s；B1-humdial-kprof.json：2/3 轮几乎无差别）",
+    "profile_update": {
+      "rule": "EMA：v = normalize(0.8·v + 0.2·e)，只用被回应、有声 ≥1 s、且声纹判为主说话人的轮",
+      "source": "final/speaker-final.json profile_update：阈值 0.4215、6 轮后主说话人被判成别人 first_only 2.3% / mean 1.8% / ema0.2 1.3% / ema0.5 3.0%，第三方放行 0–0.7%"
+    },
+    "notes": [
+      "HumDial 附和 300 条在 0.32 下：全部片段 24/300 被判成别人，≥1 s 的 0/71（<1 s 本来不算声纹）",
+      "主说话人比画像轻 ≥6 dB 的 ≥1 s 片段：0.4215 下 3/27；合成离远 G-far 1/8（DuplexAddr 克隆音色，只作参考）",
+      "合成数据上声纹不作数（克隆音色区分度低）"
+    ]
+  },
+  "content": {
+    "endpoint": {
+      "api": "OpenAI 兼容 /v1/chat/completions（本机 Qwen3.8-27B-FP8，vLLM）",
+      "model": "qwen3.8-27b",
+      "max_tokens": 1,
+      "temperature": 0,
+      "logprobs": true,
+      "top_logprobs": 20,
+      "chat_template_kwargs": {
+        "enable_thinking": false
+      },
+      "prob": "p_addressed = ΣP(Y)/(ΣP(Y)+ΣP(N))，在第一个 token 的 top20 里按 token.strip().upper() 求和；两者都不在 top20 时取 0.5",
+      "latency_ms": "串行中位 80 / p90 104（:18995，同时另有 1 个请求在跑，C-qwen-latency.json）；3 并发批量时中位约 122"
+    },
+    "chosen_prompt": "fs-prev (few-shot + assistant previous turn + timing)",
+    "input_text": "earfix 修正后的文字（history_text；没有修正时就是原始听写）",
+    "system": "你在给一个家用语音助手做判断。{NAMEPART}麦克风收到了一句话（语音识别结果，可能有错字）。判断这句话是不是用户对助手说的：在问她、让她做事、回应她或和她聊天，都算 Y。如果是对旁边别人说的、在打电话、对宠物或小孩说的、自言自语，或者只是跟别人提到助手（包括提到她的名字但不是在叫她），算 N。只输出一个字母：Y 或 N。",
+    "system_note": "{NAMEPART} 有人设名字时替换为「助手名字叫「<名字>」。」，否则为空串",
+    "fewshot": [
+      {
+        "lang": "ja",
+        "her_prev": "今日は一日中晴れの予報ですよ。",
+        "during_her": false,
+        "utt": "じゃあ洗濯物外に干しても大丈夫かな",
+        "answer": "Y"
+      },
+      {
+        "lang": "ja",
+        "her_prev": "それでは、次の手順ですが…",
+        "during_her": true,
+        "utt": "ちょっとお父さん、テレビの音下げてくれる？",
+        "answer": "N"
+      },
+      {
+        "lang": "ja",
+        "her_prev": "お茶の淹れ方は、まずお湯を…",
+        "during_her": true,
+        "utt": "あれ、スマホどこ置いたっけ",
+        "answer": "N"
+      },
+      {
+        "lang": "ja",
+        "her_prev": "明日の予定を確認しますね。",
+        "during_her": false,
+        "utt": "で、何時からだっけ",
+        "answer": "Y"
+      },
+      {
+        "lang": "zh",
+        "her_prev": "这首歌是九十年代的作品哦。",
+        "during_her": false,
+        "utt": "你刚才说是谁唱的",
+        "answer": "Y"
+      },
+      {
+        "lang": "zh",
+        "her_prev": "下一步要把面团揉到光滑…",
+        "during_her": true,
+        "utt": "宝宝别碰那个，烫",
+        "answer": "N"
+      },
+      {
+        "lang": "zh",
+        "her_prev": "明天上午有雨，记得带伞。",
+        "during_her": false,
+        "utt": "我跟你说{NAME}刚说明天下雨，你出门带伞啊",
+        "answer": "N"
+      },
+      {
+        "lang": "zh",
+        "her_prev": "我们可以先列一个清单。",
+        "during_her": true,
+        "utt": "等一下，换个话题，帮我查下高铁票",
+        "answer": "Y"
+      }
+    ],
+    "fewshot_note": "8 hand-crafted few-shot examples; {NAME} is substituted with the active persona name.",
+    "user_template": [
+      "助手上一句：{her_prev}   （her_prev 为空时省略这一行）",
+      "（这句话是在助手正在说话时插进来的）   或   （助手已经说完，这句话是在安静时说的）",
+      "听到的话：{utt}"
+    ],
+    "rendered_example": [
+      {
+        "role": "system",
+        "content": "你在给一个家用语音助手做判断。助手名字叫「爱丽丝」。麦克风收到了一句话（语音识别结果，可能有错字）。判断这句话是不是用户对助手说的：在问她、让她做事、回应她或和她聊天，都算 Y。如果是对旁边别人说的、在打电话、对宠物或小孩说的、自言自语，或者只是跟别人提到助手（包括提到她的名字但不是在叫她），算 N。只输出一个字母：Y 或 N。"
+      },
+      {
+        "role": "user",
+        "content": "助手上一句：今日は一日中晴れの予報ですよ。\n（助手已经说完，这句话是在安静时说的）\n听到的话：じゃあ洗濯物外に干しても大丈夫かな"
+      },
+      {
+        "role": "assistant",
+        "content": "Y"
+      },
+      {
+        "role": "user",
+        "content": "助手上一句：それでは、次の手順ですが…\n（这句话是在助手正在说话时插进来的）\n听到的话：ちょっとお父さん、テレビの音下げてくれる？"
+      },
+      {
+        "role": "assistant",
+        "content": "N"
+      },
+      {
+        "role": "user",
+        "content": "助手上一句：お茶の淹れ方は、まずお湯を…\n（这句话是在助手正在说话时插进来的）\n听到的话：あれ、スマホどこ置いたっけ"
+      },
+      {
+        "role": "assistant",
+        "content": "N"
+      },
+      {
+        "role": "user",
+        "content": "助手上一句：明日の予定を確認しますね。\n（助手已经说完，这句话是在安静时说的）\n听到的话：で、何時からだっけ"
+      },
+      {
+        "role": "assistant",
+        "content": "Y"
+      },
+      {
+        "role": "user",
+        "content": "助手上一句：这首歌是九十年代的作品哦。\n（助手已经说完，这句话是在安静时说的）\n听到的话：你刚才说是谁唱的"
+      },
+      {
+        "role": "assistant",
+        "content": "Y"
+      },
+      {
+        "role": "user",
+        "content": "助手上一句：下一步要把面团揉到光滑…\n（这句话是在助手正在说话时插进来的）\n听到的话：宝宝别碰那个，烫"
+      },
+      {
+        "role": "assistant",
+        "content": "N"
+      },
+      {
+        "role": "user",
+        "content": "助手上一句：明天上午有雨，记得带伞。\n（助手已经说完，这句话是在安静时说的）\n听到的话：我跟你说爱丽丝刚说明天下雨，你出门带伞啊"
+      },
+      {
+        "role": "assistant",
+        "content": "N"
+      },
+      {
+        "role": "user",
+        "content": "助手上一句：我们可以先列一个清单。\n（这句话是在助手正在说话时插进来的）\n听到的话：等一下，换个话题，帮我查下高铁票"
+      },
+      {
+        "role": "assistant",
+        "content": "Y"
+      },
+      {
+        "role": "user",
+        "content": "助手上一句：今日はとても良いお天気ですね。\n（助手已经说完，这句话是在安静时说的）\n听到的话：じゃあ散歩行こうかな"
+      }
+    ],
+    "strict_threshold_not_addressed": {
+      "value": 0.01243,
+      "rule": "p_addressed < 阈值 → 判「不是对她说」",
+      "source": "final/content-calib.json by_text.earfix.qwen-fs-prev：大对照集 dev 409 句错拦 ≤1% 的分位点；test 395 句错拦 6/395（95% CI [0.007, 0.0327]）"
+    },
+    "high_threshold_other_voice": {
+      "value": 0.995,
+      "rule": "声纹判成别人时，p_addressed ≥ 0.995 才照常回应（并记为第二说话人）",
+      "source": "final/content-calib.json high_threshold.qwen-fs-prev：0.995 时 HumDial 第三方放行 3/299、DuplexAddr D/F 1/140，对照集对她说放行 223/804（28%）、HumDial 插话 152/500；0.999 时第三方 0/299 但对照集只放行 96/804"
+    },
+    "presets": {
+      "default": "balanced (1% false-accept tier with require_her_prev guard)",
+      "balanced": {
+        "strict_threshold_not_addressed": 0.01243,
+        "source": "final/tradeoff.json curve.qwen-fs-prev@0.01：对照集 dev 错拦 4/409，test 6/395（95% CI [0.007, 0.0327]）；DuplexAddr test C 拦 ja 9/10+9/10、zh 8/10+7/10，E ja 6/7+5/8、zh 6/7+4/8；HumDial 对别人说拦 28/99"
+      },
+      "conservative": {
+        "strict_threshold_not_addressed": 0.00522,
+        "source": "final/tradeoff.json curve.qwen-fs-prev@0.005：对照集 dev 错拦 2/409，test 2/395（95% CI [0.0014, 0.0183]）；DuplexAddr test C 拦 ja 8/10+9/10、zh 8/10+7/10，E ja 6/7+4/8、zh 6/7+3/8；HumDial 对别人说拦 12/99"
+      },
+      "note": "被错拦的对照句全部是会话第一句、没有「她上一句」的陈述句（final/missed-ctrl.jsonl；有上一句的对照句在 0.5% / 1% 点 dev+test 都是 0 漏）"
+    },
+    "require_her_prev": {
+      "value": true,
+      "rule": "这个会话里她还没有说过话（没有「她上一句」）时，不许凭内容判断不回应：一律回应。声纹门不受这条影响（冷启动时本来也没有画像）。",
+      "source": "final/tradeoff.json、final/missed-ctrl.jsonl：1% 点被错拦的对照句 10 / 10 都是没有她上一句的会话第一句；有上一句的对照句（dev 204 / test 193）在 0.5% 和 1% 点都是 0 句被错拦。代价：冷启动的旁人话拦不住（K 组 1% 点原本拦 13 / 20）。"
+    },
+    "fewshot_en": [
+      {
+        "lang": "en",
+        "her_prev": "It should stay sunny all day today.",
+        "during_her": false,
+        "utt": "So I can hang the laundry outside then?",
+        "answer": "Y"
+      },
+      {
+        "lang": "en",
+        "her_prev": "Next, you'll want to preheat the oven…",
+        "during_her": true,
+        "utt": "Hey Mike, can you turn the TV down a little?",
+        "answer": "N"
+      },
+      {
+        "lang": "en",
+        "her_prev": "To brew it, first heat the water…",
+        "during_her": true,
+        "utt": "Ugh, where did I leave my keys?",
+        "answer": "N"
+      },
+      {
+        "lang": "en",
+        "her_prev": "I can go over your plans for tomorrow.",
+        "during_her": false,
+        "utt": "What time does it start again?",
+        "answer": "Y"
+      },
+      {
+        "lang": "en",
+        "her_prev": "That song came out in the nineties.",
+        "during_her": false,
+        "utt": "Who did you say sang it?",
+        "answer": "Y"
+      },
+      {
+        "lang": "en",
+        "her_prev": "Then knead the dough until it's smooth…",
+        "during_her": true,
+        "utt": "Buddy, don't touch that, it's hot.",
+        "answer": "N"
+      },
+      {
+        "lang": "en",
+        "her_prev": "It's supposed to rain tomorrow morning.",
+        "during_her": false,
+        "utt": "Honey, she says it'll rain tomorrow, take an umbrella.",
+        "answer": "N"
+      },
+      {
+        "lang": "en",
+        "her_prev": "We could start by making a short list.",
+        "during_her": true,
+        "utt": "Wait, different topic, help me find a train ticket.",
+        "answer": "Y"
+      },
+      {
+        "lang": "en",
+        "her_prev": "Let me know if you need anything else.",
+        "during_her": false,
+        "utt": "Yeah, I'm on my way, I'll see you in ten.",
+        "answer": "N"
+      },
+      {
+        "lang": "en",
+        "her_prev": "Octopuses have three hearts, by the way.",
+        "during_her": false,
+        "utt": "Huh, why three?",
+        "answer": "Y"
+      }
+    ],
+    "fewshot_en_note": "English utterances (Latin only, >= 3 letters; addressee/judge.is_english) use these 10 examples instead of the ja / zh ones (judge.examples_en); the ja / zh examples, system prompt and thresholds above are unchanged.",
+    "thresholds_en": {
+      "strict_p": 0.01243,
+      "strict_p_idle_main": 0.0033,
+      "how": "as ja / zh: half the lowest P of a turn said to her (DuplexAddr-en dev G, with fewshot_en): idle main voice .00669 -> .0033; the general strict_p stays .01243 (G not idle: lowest .060).",
+      "wired": "strict_p_idle_main_en is NOT wired: fuse.py has one threshold for every language (needs a per-language key; left to the integration owner)",
+      "dev_replay": {
+        "current_examples_current_thresholds": {
+          "C": "47/91",
+          "D": "27/64",
+          "E": "6/43",
+          "F": "3/32",
+          "G_ignored": "0/142"
+        },
+        "fewshot_en_current_thresholds": {
+          "C": "55/91",
+          "D": "33/64",
+          "E": "15/43",
+          "F": "6/32",
+          "G_ignored": "0/142"
+        },
+        "fewshot_en_idle_main_en_.0033": {
+          "C": "56/91",
+          "D": "34/64",
+          "E": "24/43",
+          "F": "8/32",
+          "G_ignored": "0/142"
+        },
+        "note": "blocked on content / turns with a content verdict, offline (logged judge_text + her previous line from the integration run, local Qwen3.8)"
+      }
+    }
+  },
+  "resay": {
+    "window_s": 10,
+    "similarity": "difflib.SequenceMatcher(None,a,b).ratio()，比较前 NFKC + 小写 + 去掉空白和标点",
+    "threshold": 0.5,
+    "also_if": "新一句里叫了她的名字（earfix 修正后的文字）",
+    "after": {
+      "value": "被判「不是对她说」之后触发了重说就接：本会话余下的时间里严阈值改用 conservative 预设的值（0.00522）；再触发一次就在本会话里关掉内容判断的不回应（只留声纹门）。",
+      "source": "conservative default calibrated on addressee regression checks"
+    },
+    "source": "final/repeat-sim.json（日中各 40 句，每种对子 80 个，加约 10% 字符噪声）：ratio≥0.5 时同一句重说 77/80、加称呼 52/80、换说法只有 18/80；不相干 2/80、同场景别的请求 5/80"
+  },
+  "_provenance": {
+    "sha256": "335aa329da65ead490c449da5a4c148947357f58b2b1fefae080aa31b44122f0",
+    "note": "speaker.model: the run-time copy is ${CAMPPLUS_ONNX:-./models/campplus/campplus_cn_common.onnx} (the CosyVoice / 3D-Speaker CAM++ zh-cn common export, Apache-2.0, sha256 a6ac6a63...; same weights as campplus_cn_common.bin, copied next to it). The server does not read this file; configs/pipeline/desk.yaml carries the values.",
+    "v3_en": "English addressee calibration examples (hand-crafted, zero overlap with evaluation sets)"
+  }
+}

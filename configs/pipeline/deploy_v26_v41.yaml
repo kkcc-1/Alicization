@@ -1,0 +1,113 @@
+# Portable standalone deployment config: V26 + Persona & Memory v4.1 (no host-specific paths).
+#
+# Defaults to local Qwen3.8-27B (`qwen38`, vLLM on 127.0.0.1:${QWEN38_PORT:-18882}) matching the
+# benchmarked stack; DeepSeek Flash (`flash`) is available as an optional API brain for 24–32 GB GPUs.
+#
+# Usage:
+#   cp .env.example .env   # fill HF_TOKEN (and optional DEEPSEEK_API_KEY)
+#   bash scripts/deploy_rtx5090.sh start --config configs/pipeline/deploy_v28_proactive_companion.yaml
+#
+# Optional environment overrides:
+#   DESK_DEPLOY           state dir for sockets, logs, sessions, memory SQLite (default: ./deploy)
+#   DEPLOY_DEFAULT_BRAIN  default brain id: qwen38 (default) | flash
+#   TTS_VOICE_DIR         optional directory containing ref.wav + ref.txt for voice cloning
+#   DESK_AGENT_CWD        working directory for optional background agent tools (default: .)
+#   DESK_PASSWORD_FILE    optional password file (or set ALICIZATION_ACCESS_PASSWORD)
+extends: desk_persona_memory_v41.yaml
+name: deploy_v26_v41
+
+session_log_dir: ${DESK_DEPLOY:-./deploy}/data/sessions
+turn_audio_dir: ${DESK_DEPLOY:-./deploy}/data/sessions/turns
+
+sockets:
+  understand_main: null
+  understand_overlap: ${DESK_DEPLOY:-./deploy}/s/asr/asr.sock
+  tts: ${DESK_DEPLOY:-./deploy}/s/tts/tts.sock
+  tts_multilingual: ${DESK_DEPLOY:-./deploy}/s/tts/tts-multilingual.sock
+
+brains:
+  default: ${DEPLOY_DEFAULT_BRAIN:-qwen38}
+  ping_ttl_s: 3
+  items:
+    - id: qwen38
+      arch: cascade
+      label: Qwen3.8-27B
+      note: 本地 vLLM · 默认
+      socket: ${DESK_DEPLOY:-./deploy}/s/brains/qwen38/brain.sock
+      brain_transcribes: true
+      spoken_time: true
+    - id: flash
+      arch: cascade
+      label: DeepSeek Flash
+      note: API · 可选
+      socket: ${DESK_DEPLOY:-./deploy}/s/brains/flash/brain.sock
+      brain_transcribes: true
+      gate_host: api.deepseek.com
+
+personas:
+  user_dir: ${DESK_DEPLOY:-./deploy}/data/personas
+
+# Voice cloning: defaults to the bundled trilingual test reference under voices/test_voice/ (non-commercial testing only).
+# Override via TTS_VOICE_DIR / TTS_ZH_VOICE_DIR / TTS_EN_VOICE_DIR if you want a different voice.
+tts:
+  voice_dir: "${TTS_VOICE_DIR:-voices/test_voice}"
+  voice_name: Default Voice
+  custom_upload: true
+  custom_dir: ${DESK_DEPLOY:-./deploy}/data/voices
+  voices:
+    zh:
+      voice_dir: "${TTS_ZH_VOICE_DIR:-voices/test_voice/zh}"
+    en:
+      voice_dir: "${TTS_EN_VOICE_DIR:-voices/test_voice/en}"
+
+# Multilingual learned style director (kkcc-x/Alice-Style-Tagger, CPU ~29 ms, hidden by style_prefetch).
+# Override ALICE_STYLE_TAGGER_DIR with a local directory, or set STYLE_DIRECTOR_TYPE=rules for rule-based fallback.
+style_director:
+  type: ${STYLE_DIRECTOR_TYPE:-model}
+  run_dir: "${ALICE_STYLE_TAGGER_DIR:-kkcc-x/Alice-Style-Tagger}"
+  device: ${STYLE_DIRECTOR_DEVICE:-cpu}
+  threads: 4
+  min_prob: 0.45
+  use_intensity: false
+
+controller:
+  # VoxTurn worker is optional; when not running, the server automatically falls back to Smart Turn ONNX.
+  turn_model:
+    voxturn:
+      socket: ${DESK_DEPLOY:-./deploy}/s/turn/voxturn.sock
+
+  # Auxiliary modules that require a local Qwen3.8 vLLM (:18882), a separate earfix venv, or local CAM++ ONNX
+  # are disabled in the lightweight standalone profile so single-GPU + DeepSeek API deployments start cleanly.
+  earfix:
+    enabled: false
+    socket: ${DESK_DEPLOY:-./deploy}/s/earfix/earfix.sock
+    worker:
+      persona_dirs:
+        - configs/personas
+        - ${DESK_DEPLOY:-./deploy}/data/personas
+  overlap2:
+    enabled: false
+  addressee:
+    enabled: false
+    speaker:
+      model: null
+  repair:
+    enabled: false
+
+  harness:
+    backend:
+      cwd: ${DESK_AGENT_CWD:-.}
+    memory:
+      kwargs:
+        dir: ${DESK_DEPLOY:-./deploy}/data/memory
+    office:
+      enabled: false
+    reason:
+      enabled: false
+
+translate:
+  enabled: true
+  target: zh
+  default_on: true
+  llm: {preset: deepseek-flash}
+  fallback_llm: null

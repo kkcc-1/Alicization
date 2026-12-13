@@ -1,0 +1,42 @@
+# V28 Proactive Relational Companion configuration (loaded via ProactiveConfig.from_dict).
+enabled: true
+dir: ${DESK_DEPLOY:-./deploy}/data/proactive
+quiet_from_hour: 23
+quiet_until_hour: 7
+max_cross_persona_outreach_24h: 1
+cooldown_backoff_multiplier: 2.0
+max_cooldown_hours: 168.0
+utility_noise_sigma: 0.03
+p_silent_hard_gate: 0.99
+p_silent_defer_gate: 0.98
+p_silent_withdraw: 0.99
+desktop_utility_threshold: 0.52
+desktop_interruptive_threshold: 0.72
+desktop_calibration_temp: 0.14
+desktop_cooldown_steps: 0
+desktop_surface: passive_suggestion
+personas:
+  polite:
+    persona_id: polite
+    display_name: ハナ
+    utility_threshold: 0.58
+    friend_stage_delta: 0.10
+    acquaintance_stage_delta: 0.34
+    light_checkin_delta: 0.07
+    max_outreach_24h: 1
+    min_gap_hours: 12.0
+    base_cooldown_hours: 36.0
+    max_cjk_chars: 85
+    max_en_words: 40
+  alice:
+    persona_id: alice
+    display_name: アリス
+    utility_threshold: 0.46
+    friend_stage_delta: 0.07
+    acquaintance_stage_delta: 0.34
+    light_checkin_delta: 0.04
+    max_outreach_24h: 1
+    min_gap_hours: 12.0
+    base_cooldown_hours: 24.0
+    max_cjk_chars: 75
+    max_en_words: 35

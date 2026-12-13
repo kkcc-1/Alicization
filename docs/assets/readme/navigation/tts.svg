@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="115" height="44" viewBox="0 0 115 44" role="img" aria-label="Alice-TTS">
+  <style>
+    @media (prefers-color-scheme: dark) {
+      rect.surface { fill: #1c2944; stroke: #445c87 }
+      g { stroke: #98b9ff }
+      text { fill: #e1eaff }
+    }
+  </style>
+  <rect class="surface" x="1.5" y="3.5" width="112" height="37" rx="11" stroke="#b8cbed" fill="#f2f6ff"/>
+  <g transform="translate(14 12.5) scale(.79)" fill="none" stroke="#476dc2" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round">
+    <path stroke-width="2.3" d="M2 10.7v2.6m4-6.1v9.6M10 3.5v17m4-14v11m4-8.9v6.8m4-4.6v2.4"/>
+  </g>
+  <text x="70" y="27" text-anchor="middle" fill="#304575" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, 'Noto Sans CJK SC', sans-serif" font-size="14" font-weight="600">Alice-TTS</text>
+</svg>

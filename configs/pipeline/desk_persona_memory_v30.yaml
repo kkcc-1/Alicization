@@ -1,0 +1,38 @@
+# Desk assistant with Persona & Memory System v3.0 (Firewalled Associative Evidence-Card Memory).
+#
+# Extends configs/pipeline/desk_persona_memory_v23.yaml with the V3 upgrades:
+# - V3-M1: Non-BLOB search SQL + rev-keyed preload() cache + CJK-guarded phonetic + pre-filter starvation fix
+# - V3-M2: Perspective normalization + EN "last <weekday>" most-recent-past fix & read-time reconciliation +
+#          token-parity category-balanced preload() + expanded EN/ZH/JA medical safety + 3-day recent follow-up
+# - V3-M3: Turn-grouped Evidence Cards (sibling atom folding + visible_turn_text quote hydration) +
+#          informative-preserving dedup + smart hot-matrix backfill
+# - V3-M4: Deterministic trilingual query-intent router + relevance-ranked date channel + IDF-weighted FTS +
+#          CJK entity-alias substring lookup + episode cap + sub-ms mathematical cross-signal reranker
+# - V3-M5: Fixed entity DF + rev-cached bounded 2-step Ripple-PPR + zero-LLM derived Entity/Theme MemScenes
+# - V3-M6: Companion Persona Firewall 2.0 (character-name leakage guard, cross-persona private secret scope,
+#          expanded ZH/JA assistant recall cues, full tombstone cascade across MemScenes & Evidence Cards)
+extends: desk_persona_memory_v23.yaml
+name: desk_persona_memory_v30
+
+controller:
+  harness:
+    memory:
+      kwargs:
+        retrieve:
+          entity_max_neighbors: 4
+          evidence_cards: true
+          intent_router: true
+          max_episodes: 0
+          ripple_ppr: true
+          smart_hot_fill: true
+          perspective_norm: true
+          v3_time_reconcile: true
+          memscenes: true
+        preload:
+          token_parity: true
+          recent_followup_days: 3
+        ledger:
+          private_secret_scope: true
+        dream:
+          memscenes_enabled: true
+          policy_version: dream-v3

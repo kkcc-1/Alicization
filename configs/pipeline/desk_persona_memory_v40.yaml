@@ -1,0 +1,31 @@
+# Desk assistant with Persona & Memory System v4.0 (Dual-Mode: V4-Fast Real-Time Voice + V4-SOTA Deliberative).
+#
+# Extends configs/pipeline/desk_persona_memory_v30.yaml with the V4 upgrades:
+# - V4-Substrate: calendar-period glosses (last/next year|month|season|weekend, ZH/JA/EN),
+#                 anti-Memory-Tax ledger extraction prompt, V3.0.1 expire_cutoff grace-days fix,
+#                 ZH pure-fact recent-event tag ("结果未确认"), optional on_session_consolidated hook.
+# - V4-Fast (online voice default, 0 LLM retrieval calls, <40 ms warm CPU P95):
+#                 wired intent_router (multi_list / temporal / pref_advice), topic_hub_cap=48 for
+#                 non-person topic hubs, submodular session/date diversity reordering, <1.5 ms
+#                 dual-clause temporal join, anti-double-date rendering, sibling-atom date reconcile,
+#                 firewall-checked +-1 neighbor turn context on Top-5 atom cards, verbatim turn reserve.
+# - V4-SOTA (offline/academic deliberative recollection via store.search_sota()):
+#                 bounded <=2 LLM calls (Stage-0 early exit + Stage-1 planner + Stage-2 Recognition
+#                 Memory & bridge hop) + non-quantized FP32 multilingual cross-encoder reranking,
+#                 100% inside the identical Companion Persona Firewall.
+extends: desk_persona_memory_v30.yaml
+name: desk_persona_memory_v40
+
+controller:
+  harness:
+    memory:
+      kwargs:
+        retrieve:
+          date_adjacent_days: 2
+          v4_fast: true
+          topic_hub_cap: 48
+          neighbor_turns: true
+          v4_sota: false
+          sota_rerank_model: cross-encoder/mmarco-mMiniLMv2-L12-H384-v1
+          sota_max_llm_calls: 2
+          sota_early_exit: true

@@ -1,0 +1,85 @@
+Project Alicization (ALICE)
+Copyright 2026 kkcc-1 (https://github.com/kkcc-1/Alicization)
+
+========================================================================
+First-Party Code & Models (Project Alicization / kkcc-1)
+========================================================================
+
+1. Original Source Code (Apache-2.0)
+   This product includes original software developed by kkcc-1 as part of
+   Project Alicization (https://github.com/kkcc-1/Alicization) — including
+   src/alicization/, src/emotts/, scripts/, configs/, and web/ (excluding the
+   third-party modules and assets listed below) — licensed under the Apache
+   License, Version 2.0 (see LICENSE). Commercial use, modification, and
+   redistribution of Project Alicization's original source code are permitted
+   under Apache-2.0, provided that any redistribution or derivative work retains
+   this attribution notice in its NOTICE file, documentation, or product display
+   per Apache-2.0 Section 4(d).
+
+2. First-Party Expressive Speech Adapters: Alice-TTS
+   (kkcc-x/Alice-TTS, kkcc-x/Alice-TTS-ZH, kkcc-x/Alice-TTS-EN)
+   - Trained by kkcc-1 (Project Alicization) as derivative LoRA, RL, and
+     intensity-steering adapters on top of Fish Audio S2-Pro.
+   - Built with Fish Audio.
+   - Because these adapters are derivative works of Fish Audio S2-Pro, they are
+     governed by the Fish Audio Research License (non-commercial and research
+     use only; Copyright (c) 39 AI, INC. for upstream Fish Audio Materials).
+   - Commercial deployment requires replacing the TTS backend or obtaining a
+     separate commercial license from Fish Audio (https://fish.audio).
+
+3. First-Party Multilingual Style Tagger: Alice-Style-Tagger
+   (kkcc-x/Alice-Style-Tagger)
+   - Trained by kkcc-1 (Project Alicization) on top of MIT-licensed
+     FacebookAI/xlm-roberta-base (Copyright (c) Facebook, Inc. / Meta Platforms, Inc.).
+   - Licensed under the Apache License, Version 2.0 (permissive and commercially
+     usable, retaining the upstream MIT attribution for FacebookAI/xlm-roberta-base).
+
+========================================================================
+Third-Party Components, Upstream Base Weights & Assets
+========================================================================
+
+All third-party code, vendored modules, upstream base model weights, voice
+assets, and 2.5D character assets bundled in or referenced by this repository
+strictly follow their respective original upstream licenses (see
+THIRD_PARTY_NOTICES.md):
+
+1. Fish Audio S2-Pro Base Weights (fishaudio/s2-pro) & third_party/fish_speech/
+   - Built with Fish Audio.
+   - Copyright (c) 39 AI, INC.
+   - Licensed under the Fish Audio Research License (third_party/fish_speech/LICENSE.md,
+     third_party/fish_speech/NOTICE) — non-commercial and research use only.
+   - Commercial deployment requires replacing the TTS model/backend or obtaining
+     a separate commercial license from Fish Audio (https://fish.audio).
+
+2. Bundled Default Customer-Service Voice (voices/alice_ljspeech_cc0/en/)
+   - Source: The LJ Speech Dataset v1.1 (Linda Johnson, LibriVox)
+   - License: Public Domain (CC0) — open-source and directly usable, including
+     for commercial deployments (see voices/alice_ljspeech_cc0/en/PROVENANCE.md).
+
+3. Bundled Default 2.5D Avatar & Derived Brand Icons (web/assets/kujira/, web/assets/brand/, Kujira / p01)
+   - Kujira: 上善无形, ZipZipPipe (CC BY-NC-SA 4.0); model by LivLiv (AI-assisted).
+   - Non-commercial ShareAlike (web/assets/kujira/LICENSE, credits.html).
+   - Commercial deployment requires replacing both web/assets/kujira/ and the
+     Kujira-derived header logo/favicons under web/assets/brand/.
+
+4. Optional Turn-Taking Model (VoxTurn, AustinXiao/voxturn)
+   - Licensed under CC BY-NC 4.0 (non-commercial research only; not bundled).
+   - Commercial deployment should disable VoxTurn and use the built-in
+     Apache-2.0 / MIT / BSD-2 turn-taking stack.
+
+5. Non-Commercial Placeholder Voice (voices/test_voice/)
+   - Provided strictly for local non-commercial testing (see voices/test_voice/README.md).
+   - Replace with voices/alice_ljspeech_cc0/en/ or your own authorized voice for
+     public or commercial deployments.
+
+6. Permissive Third-Party Components
+   - @livliv-dev/player@0.6.2 (web/vendor/livliv/): Apache License 2.0
+   - Qwen3 / Qwen3-ASR / Qwen3.8, Sherpa-ONNX, CAM++ (3D-Speaker),
+     mmarco-mMiniLMv2: Apache License 2.0
+   - Silero VAD ONNX, intfloat/multilingual-e5-small,
+     FacebookAI/xlm-roberta-base: MIT License
+   - Smart Turn v3 (pipecat-ai/smart-turn-v3): BSD-2-Clause License
+
+Non-Affiliation Notice: Project Alicization, digital human ALICE, and Alice-TTS
+are an independent open-source project and are not affiliated with Yandex Alice,
+Microsoft VibeVoice, Fish Audio (39 AI, INC.), or any commercial anime/game IP.

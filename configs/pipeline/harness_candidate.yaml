@@ -1,0 +1,76 @@
+# Local cascade deployment with agent harness enabled: Qwen3-ASR -> Qwen3.8-27B on local vLLM
+# (brains/b2_local_qwen38.yaml), with tools, web lookup, background agents, long-term memory, and persona cards.
+# Socket, log, and memory paths are overridable via environment variables:
+#
+#   HARNESS_STACK_DIR    sockets: <dir>/brain/brain.sock, <dir>/asr/asr.sock, <dir>/tts/{tts,tts-multilingual}.sock
+#   HARNESS_DATA_DIR     memory library, session logs, turn audio
+#   HARNESS_BACKEND      claude | codex (the registry's default config, sandbox = the harness workspace)
+#   HARNESS_PASSWORD_FILE  shared-password file (mode 0600) for the access gate; empty = no gate (local tests only)
+#
+# The extraction / consolidation model needs DEEPSEEK_API_KEY in the server's environment (export only that one).
+# Turn-taking: the new-ear overlay (ears_qwen3asr.yaml, internal architecture): the ASR worker judges
+# overlap / backchannel / interrupt and the trained end-of-utterance classifier holds unfinished sentences.
+# Responsiveness over pause handling: `controller.incomplete_threshold: 0.784` (the classifier's 2 % false-alarm
+# point for Japanese; the default is the cost-tuned 0.289 / zh 0.224), see the recipe.
+extends: pause_v2.yaml
+name: harness_candidate
+session_log_dir: ${HARNESS_DATA_DIR:-./deploy/harness/data}/sessions
+turn_audio_dir: ${HARNESS_DATA_DIR:-./deploy/harness/data}/sessions/turns
+sockets:
+  understand_main: ${HARNESS_STACK_DIR:-./deploy/harness/s}/brain/brain.sock
+  # the same ASR stack is the brain worker's ear (ASR_SOCKET of brain_stack.sh), the overlap / probe ear and the
+  # transcriber: one Qwen3-ASR for everything
+  understand_overlap: ${HARNESS_STACK_DIR:-./deploy/harness/s}/asr/asr.sock
+  tts: ${HARNESS_STACK_DIR:-./deploy/harness/s}/tts/tts.sock
+  tts_multilingual: ${HARNESS_STACK_DIR:-./deploy/harness/s}/tts/tts-multilingual.sock
+access:
+  password_file: ${HARNESS_PASSWORD_FILE:-}
+tts:
+  # licence-clean synthetic reference voice (Qwen3-TTS VoiceDesign, internal architecture); another voice: a
+  # git-ignored local overlay with `tts.voice_dir: <dir with ref.wav + ref.txt>` (see the recipe)
+  reference_audio: voices/test_voice/ref.wav
+  reference_text: こんにちは！私はアリスだよ。今日はいい天気だね、一緒にお散歩しない？
+  voices:
+    # the multilingual worker reads Chinese / English clauses with the same reference (no separate zh clip yet)
+    zh: {reference_audio: voices/test_voice/ref.wav,
+         reference_text: こんにちは！私はアリスだよ。今日はいい天気だね、一緒にお散歩しない？}
+    en: {reference_audio: voices/test_voice/ref.wav,
+         reference_text: こんにちは！私はアリスだよ。今日はいい天気だね、一緒にお散歩しない？}
+controller:
+  use_reply_transcript: true
+  brain_transcribes: true       # the cascade brain returns the transcript in done: no second ASR pass
+  transcriber: overlap          # (ears overlay) only used when a reply carried no transcript (cancelled early)
+  harness:
+    enabled: true
+    tools: null
+    max_tool_rounds: 3
+    sync_budget_s: 1.5
+    transcript_wait_s: 1.0
+    notification_max_age_s: 600
+    floor_quiet_ms: 800
+    announce_permissions: all
+    poll_ms: 200
+    timezone: Asia/Tokyo
+    default_city: 東京
+    user_id: default
+    web_search:
+      enabled: true
+      timeout_s: 8
+      llm: {base_url: https://api.deepseek.com, model: deepseek-flash, api_key_env: DEEPSEEK_API_KEY,
+            extra_body: {thinking: {type: disabled}}}
+    backend:
+      name: ${HARNESS_BACKEND:-claude}
+    memory:
+      factory: alicization.harness.memory:harness_memory
+      kwargs:
+        dir: ${HARNESS_DATA_DIR:-./deploy/harness/data}/memory
+        language: ja
+        embed: {model: intfloat/multilingual-e5-small, device: cpu, threads: 2}
+        retrieve: {k: 3, budget_ms: 100, min_sim: 0.84}
+        consolidate:
+          llm: {preset: deepseek-flash}
+    memory_catchup_min_age_s: 0
+    retrieval: {enabled: true, k: 3, budget_ms: null, wait_ms: 0, query_turns: 2, max_chars: 700}
+    prompt_provider:
+      factory: alicization.harness.prompting:harness_prompt_provider
+      kwargs: {spec: configs/personas/alice.yaml, mode: replace, variant: card}

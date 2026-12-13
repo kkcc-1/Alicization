@@ -1,0 +1,28 @@
+# B3: ASR text -> DeepSeek API (deepseek-flash), thinking off. The key comes from the environment variable named
+# in api_key_env; scripts/brain_stack.sh exports only that one variable from ./.env.
+# deepseek-flash is DeepSeek's alias for its newest Flash model: DeepSeek-V4.1-Flash-1017 since 2026-10-17. The API
+# rejects dated names, so the version cannot be pinned. This is the DeepSeek brain to use (user decision 2026-11-11).
+name: b3_deepseek_flash
+mode: cascade
+backend:
+  base_url: https://api.deepseek.com
+  model: deepseek-flash
+  api_key_env: DEEPSEEK_API_KEY
+  supports_audio: false
+  connect_timeout_s: 2.5   # per attempt; connection failures are retried (connect_retries, default 2)
+  read_timeout_s: 30
+  # While a session is attached to this worker, one GET /models every 20 s (no tokens) keeps the connection and
+  # the provider's edge -> origin path hot: response headers after ~300 ms instead of ~470 ms (connection idle
+  # for a minute) or ~680 ms (new connection). Measured 2026-11-11, internal architecture.
+  keepwarm_s: 20
+  extra_body:
+    thinking: {type: disabled}  # on by default
+sampling_keys: [temperature, top_p]
+reminder_role: system
+language_enforcement:
+  regex: false                # no structured-output regex on the API
+asr:
+  socket: null
+normalize: true
+max_concurrency: 8
+warmup: true                  # one tiny completion at start (opens the connection; keepwarm_s keeps it)

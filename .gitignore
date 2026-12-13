@@ -1,0 +1,28 @@
+.venv/
+envs/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+/outputs/
+/exp/
+*.wav
+!web/assets/*.wav
+# bundled default reference voices (see THIRD_PARTY_NOTICES.md)
+!voices/**/*.wav
+
+# local pipeline variants (voices / paths that must not be committed)
+configs/pipeline/local/
+
+# local agent instruction files (never commit private user/machine rules)
+/CLAUDE.md
+/CLAUDE.local.md
+/AGENTS.md
+
+# runtime secrets and local state
+.env
+/deploy/
+/deploy-rtx5090-*/
+/tmp/
+/cache/
