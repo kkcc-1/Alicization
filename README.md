@@ -89,6 +89,13 @@ ALICE respects quiet hours and yields when you speak. In [128 privacy tests](doc
 
 [![Companion evaluations with and without ALICE modules, including proactive timing, role-play, emotional support and privacy.](docs/assets/readme/companion-comparison.png)](docs/assets/readme/companion-comparison.png)
 
+## <picture><img src="docs/assets/readme/navigation/section-notebook.svg" width="36" align="top" alt=""></picture>Project Notebook
+
+<picture>
+  <source media="(max-width: 700px)" srcset="docs/assets/readme/notebook/notebook-mobile.svg">
+  <img src="docs/assets/readme/notebook/notebook.svg" width="100%" alt="Current issue — Japanese expressive TTS works well. We’re fixing sudden shifts in timbre in Chinese and English. To-do list — Add screen and camera interaction (30% complete). Publish a benchmark for proactive, full-duplex AI companions. Improve desktop tasks with Codex and Claude. Release Windows and macOS clients.">
+</picture>
+
 ---
 
 ## Setup

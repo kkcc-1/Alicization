@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="40" height="34" viewBox="0 0 40 34">
+  <style>@media (prefers-color-scheme: dark) { g { stroke: #ffe7bf } g path[fill] { fill: #9a612d } }</style>
+  <g fill="none" stroke="#9c5b2f" stroke-width="2.05" stroke-linecap="round" stroke-linejoin="round">
+    <path fill="#ffedce" d="M6 9q0-3 3-3h15q3 0 3 3v18q0 3-3 3H9q-3 0-3-3Z"/>
+    <path d="M3 11h6m-6 7h6m-6 7h6m4-11h8m-8 5h8m-8 5h5"/>
+  </g>
+  <path fill="#dc924b" stroke="#fff" stroke-width=".9" d="M27 0c1.1 4.8 1.9 5.6 6.9 6.9-5 1.1-5.8 2-6.9 6.8-1.2-4.9-2-5.8-6.8-6.8C25 5.6 25.8 4.8 27 0Z"/>
+</svg>
