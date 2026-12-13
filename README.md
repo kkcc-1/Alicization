@@ -73,6 +73,8 @@ Full-duplex voice cannot wait hundreds of milliseconds for memory lookup. Unlike
 
 **ALICE Memory Fast** searches five local indexes on the CPU without an LLM call. **Dreaming** checks new facts against earlier conversations between sessions and pauses when you speak. [Figure 2, p. 8](docs/Project-Alicization-Technical-Report.pdf#page=8) · [Full resolution](docs/assets/alice-memory-architecture.png)
 
+[![ALICE Memory records conversations, checks facts between sessions and retrieves evidence through Fast or Deep recall. Each persona has a separate memory vault.](docs/assets/readme/memory-overview.png)](docs/assets/readme/memory-overview.png)
+
 **LoCoMo10 · 26.5 ms median retrieval** · One CPU thread, warm cache, 1,540 questions (categories 1–4) · [Table 4, Panel A, p. 8](docs/Project-Alicization-Technical-Report.pdf#page=8)
 
 [![ALICE Memory Fast on LoCoMo10 with GPT-4o-mini. Overall accuracy is 77.08% and median retrieval time is 26.5 ms.](docs/assets/readme/memory-retrieval.png)](docs/assets/readme/memory-retrieval.png)

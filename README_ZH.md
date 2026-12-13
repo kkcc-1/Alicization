@@ -73,6 +73,8 @@ Alice-TTS 能[在一句话中切换情绪](docs/Project-Alicization-Technical-Re
 
 **ALICE Memory Fast** 在本地 CPU 上查询五路索引，无需调用大模型。**离线整理**在会话间隙用原始对话核对新事实，你一开口就暂停。[技术报告图 2，第 8 页](docs/Project-Alicization-Technical-Report.pdf#page=8) · [高清静态图](docs/assets/alice-memory-architecture.png)
 
+[![ALICE Memory 保存对话原文，在会话间隙核对事实，并通过 Fast 或 Deep 两种检索方式找回相关记忆。不同角色的记忆彼此隔离。](docs/assets/readme/memory-overview.png)](docs/assets/readme/memory-overview.png)
+
 **LoCoMo10 · CPU 单线程预热后检索中位耗时 26.5 毫秒** · 第 1–4 类共 1,540 道题 · [技术报告表 4 的 A 组，第 8 页](docs/Project-Alicization-Technical-Report.pdf#page=8)
 
 [![ALICE Memory Fast 搭配 GPT-4o-mini 在 LoCoMo10 上的总体准确率为 77.08%，检索中位耗时为 26.5 毫秒。](docs/assets/readme/memory-retrieval.png)](docs/assets/readme/memory-retrieval.png)
