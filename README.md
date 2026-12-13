@@ -106,13 +106,15 @@ ALICE respects quiet hours and yields when you speak. No memories crossed betwee
 
 Give your coding agent the repository URL and this request.
 
-> Deploy https://github.com/kkcc-1/Alicization following [AGENT_GUIDE.md](AGENT_GUIDE.md). Run the preflight and default to the Full-Blood Edition; never downgrade without telling me it is not Full-Blood, explaining the trade-offs, and getting my explicit approval first. Verify the active models and a spoken reply, then give me the full Configuration Report.
+> Deploy https://github.com/kkcc-1/Alicization using [AGENT_GUIDE.md](AGENT_GUIDE.md). Run the preflight check and use the recommended configuration for best quality. If any downgrade is necessary, explain each change and its impact, then wait for my explicit approval. Verify the active models, test a spoken reply and give me the full configuration report.
 
 **Prepare** a Linux host, Python 3.12, a compatible NVIDIA GPU (≥ 48 GB for local Qwen3.8-27B, or ≥ 24 GB with an optional DeepSeek API key), and Hugging Face access to Alice-TTS. Configure secrets locally.
 
 **Performance note** — Your GPU can noticeably affect how quickly ALICE responds. Using a smaller or quantized model to fit available VRAM may also reduce reasoning quality. The local ALICE-Live voice benchmarks above used an [unquantized configuration](docs/Project-Alicization-Technical-Report.pdf#page=4).
 
-**Default V28 companion (experience-first)** runs the full-stack local pipeline — **Qwen3.8-27B**, Qwen3-ASR-1.7B, trilingual Alice-TTS + [Alice-Style-Tagger](https://huggingface.co/kkcc-x/Alice-Style-Tagger), VoxTurn, EarFix, CAM++ voice-print addressee gating, overlap/repair guards, and Memory v4.1 (matching the benchmarked stack; auto-scaling precision from unquantized BF16 on ≥ 96 GB GPUs down to FP8 on 80 GB and AWQ-INT4 on 48 GB). On 24–32 GB GPUs, switch to `PROFILE=hybrid` (DeepSeek Flash API) or the 32 GB local 4B preset. Smaller ASR models can miss names and numbers, and the 4B option can struggle with multi-step requests.
+The **recommended V28 configuration** runs Qwen3.8-27B and Qwen3-ASR-1.7B locally in BF16 with full-precision trilingual Alice-TTS, [Alice-Style-Tagger](https://huggingface.co/kkcc-x/Alice-Style-Tagger), VoxTurn, EarFix, CAM++ speaker filtering, overlap detection, reply repair and Memory v4.1. This setup requires at least **96 GB of VRAM**.
+
+On GPUs with less VRAM, the launcher selects a quantized 27B model (FP8 on 80 GB or AWQ-INT4 on 48 GB). For 24–32 GB, use `PROFILE=hybrid` with the DeepSeek Flash API. A local 4B model also fits on 32 GB but can struggle with multi-step requests. Smaller ASR models can miss names and numbers.
 
 [Install manually](docs/DEPLOY.md) · [Check your setup](AGENT_GUIDE.md#verify-the-running-stack) · [Use the web app](docs/DEPLOY.md#using-the-web-app)
 

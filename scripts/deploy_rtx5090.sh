@@ -1,8 +1,8 @@
 #!/bin/bash
-# Single-GPU sequential-load deployment launcher for Alicization (Full-Blood Experience-First Default).
+# Single-GPU sequential-load deployment launcher for Alicization.
 #
 # Profiles:
-#   PROFILE=local  (default): Full-blood local Qwen3.8-27B + unified trilingual Alice-TTS + Qwen3-ASR-1.7B +
+#   PROFILE=local  (default): Local Qwen3.8-27B + unified trilingual Alice-TTS + Qwen3-ASR-1.7B +
 #                             VoxTurn + EarFix + CAM++ Addressee + Overlap2 + Repair + Proactive Companion.
 #                             Auto-scales precision to GPU VRAM (unquantized BF16 on >= 96 GB, FP8 on 80 GB,
 #                             AWQ-INT4 on 48 GB).
@@ -83,11 +83,11 @@ ASR_MAX_NUM_SEQS="${ASR_MAX_NUM_SEQS:-4}"
 ASR_GMU="${ASR_GMU:-0.05}"
 LOCAL_LLM_GMU="${LOCAL_LLM_GMU:-0.40}"
 
-# Detect total GPU VRAM once and pick full-blood experience-first defaults automatically.
+# Choose default model precision and features based on total GPU VRAM.
 _gpu_mib="${GPU_MEM_TOTAL_MIB:-$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits -i "$GPU" 2>/dev/null | head -n 1 | tr -d ' ')}" || _gpu_mib=""
 if [ "$PROFILE" = "local" ]; then
   if [[ "$_gpu_mib" =~ ^[0-9]+$ ]] && [ "$_gpu_mib" -ge 96000 ]; then
-    # >= 96 GB (e.g. B300 / H200 / A100-141G): 100% unquantized full-blood stack
+    # >= 96 GB (e.g. B300 / H200 / A100-141G): recommended unquantized configuration
     LOCAL_LLM_MODEL="${LOCAL_LLM_MODEL:-Qwen/Qwen3.8-27B}"
     LOCAL_LLM_MAX_LEN="${LOCAL_LLM_MAX_LEN:-32768}"
     LOCAL_LLM_KV_BYTES="${LOCAL_LLM_KV_BYTES:-17179869184}"
@@ -241,7 +241,7 @@ if [ -f "$VOICE_ZH/ref.wav" ] && [ -f "$VOICE_ZH/ref.txt" ]; then
   WARM_ARGS+=(--warm-multi-ref "$VOICE_ZH/ref.wav" --warm-multi-ref-text "$VOICE_ZH/ref.txt")
 fi
 if [ "$TTS_FULL_PRECISION" = "1" ]; then
-  # Full-blood unified trilingual TTS (>= 96 GB): full precision, resident codec encoder, no 2048-token cap
+  # Unified trilingual TTS (>= 96 GB): full precision, resident codec encoder, no 2048-token cap
   TTS_UNIFIED_ARGS=(--socket "$S/tts/tts.sock" --multilingual-socket "$S/tts/tts-multilingual.sock"
     --unified --fast-ar --codec-stream --no-precapture-steered
     --prefix-slots "$TTS_PREFIX_SLOTS"

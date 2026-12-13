@@ -1,4 +1,4 @@
-# Default deployment config: V28 Proactive Companion AI — Full-Blood Experience-First Edition.
+# Default V28 Proactive Companion configuration.
 #
 # Full-stack companion profile matching the benchmarked experience:
 #   - Default brain: local Qwen3.8-27B (`qwen38`, with optional DeepSeek Flash API brain)
@@ -11,7 +11,7 @@
 # Usage:
 #   (umask 077 && cp -n .env.example .env)
 #   python3 scripts/deploy_preflight.py --strict
-#   # Default (>= 48 GB GPU, full-blood local Qwen3.8-27B):
+#   # Local Qwen3.8-27B (>= 48 GB VRAM, >= 96 GB for unquantized BF16)
 #   bash scripts/deploy_rtx5090.sh start --config configs/pipeline/deploy_v28_proactive_companion.yaml
 #   # 24–32 GB GPU (optional DeepSeek Flash API hybrid):
 #   # PROFILE=hybrid DEPLOY_DEFAULT_BRAIN=flash bash scripts/deploy_rtx5090.sh start
@@ -26,7 +26,7 @@ tts:
   custom_upload: true   # enabled by default for local self-hosted companion runs (set ALICIZATION_DISABLE_VOICE_UPLOAD=1 or custom_upload: false for public/shared demos)
   custom_dir: ${DESK_DEPLOY:-./deploy}/data/voices
 
-# Full-blood multilingual emotion & paralinguistic style tagger (kkcc-x/Alice-Style-Tagger, Apache-2.0, CPU ~29 ms).
+# Multilingual emotion & paralinguistic style tagger (kkcc-x/Alice-Style-Tagger, Apache-2.0, CPU ~29 ms).
 style_director:
   type: ${STYLE_DIRECTOR_TYPE:-model}
   run_dir: "${ALICE_STYLE_TAGGER_DIR:-kkcc-x/Alice-Style-Tagger}"
@@ -48,7 +48,7 @@ controller:
   thinking_safe_min_speech_ms: 450
   empty_gen_retries: 1
 
-  # Full-blood speech & turn-taking modules (all enabled by default; gracefully degrade if optional workers are omitted)
+  # Speech and turn-taking modules (enabled by default, with fallbacks for missing workers)
   earfix:
     enabled: true
     socket: ${DESK_DEPLOY:-./deploy}/s/earfix/earfix.sock

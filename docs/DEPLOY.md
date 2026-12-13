@@ -59,7 +59,7 @@ Follow [the default Qwen3.8-27B setup](#default-v28-companion-local-qwen38-27b) 
 python3.12 -m venv .venv
 source .venv/bin/activate
 
-# Option A: Reproducible CUDA 13.0 install (full-blood stack including EarFix NLP deps)
+# Option A: Reproducible CUDA 13.0 install (includes EarFix NLP dependencies)
 pip install -e ".[tts,serve,gpu,earfix]" \
   --extra-index-url https://download.pytorch.org/whl/cu130 \
   -c constraints-v28.txt
@@ -90,12 +90,14 @@ pip install --no-deps descript-audio-codec==1.0.0 descript-audiotools==0.7.2
 
 Set `GPU` to the selected physical device and keep `HOST=127.0.0.1`. Exported variables take precedence over `.env`. Leave `ALICIZATION_BENCH` unset in both the shell and `.env`.
 
-### Default V28 companion (full-blood experience-first · local Qwen3.8-27B)
+### Default V28 companion (local Qwen3.8-27B)
 
-The default launch is the **Full-Blood V28 Companion** (`PROFILE=local`, `configs/pipeline/deploy_v28_proactive_companion.yaml`), running local **Qwen3.8-27B** (`qwen38`), **Qwen3-ASR-1.7B**, **unified trilingual Alice-TTS** (`ja`/`zh`/`en`), **Alice-Style-Tagger** ([`kkcc-x/Alice-Style-Tagger`](https://huggingface.co/kkcc-x/Alice-Style-Tagger), CPU ~29 ms), **VoxTurn** (auto-enabled on ≥ 75 GB GPUs), **EarFix** entity repair, **CAM++** voice-print addressee filtering, **Overlap2**, **Repair**, **Memory v4.1** (4-thread E5), and **Proactive Companion**. On ≥ 96 GB GPUs, `scripts/deploy_rtx5090.sh` runs unquantized BF16 LLM, BF16 ASR, and full-precision trilingual TTS automatically; on 80 GB it picks FP8 27B, and on 48 GB AWQ-INT4 27B. If `DEEPSEEK_API_KEY` is also set in `.env`, web search and the optional `DeepSeek Flash` brain are enabled alongside local Qwen3.8-27B.
+The default V28 companion profile (`PROFILE=local`, `configs/pipeline/deploy_v28_proactive_companion.yaml`) runs **Qwen3.8-27B** (`qwen38`), **Qwen3-ASR-1.7B** and trilingual **Alice-TTS** (`ja`/`zh`/`en`) locally. It includes [Alice-Style-Tagger](https://huggingface.co/kkcc-x/Alice-Style-Tagger) (~29 ms on CPU), VoxTurn (automatically enabled on ≥ 75 GB GPUs), EarFix, CAM++ speaker filtering, Overlap2, Repair, Memory v4.1 (4-thread E5) and Proactive Companion.
+
+For **best quality**, use a GPU with at least **96 GB of VRAM**. The launcher selects unquantized BF16 for dialogue and speech recognition and full precision for Alice-TTS. On 80 GB it selects FP8 for the 27B model, and on 48 GB it selects AWQ-INT4.
 
 ```dotenv
-# Example .env for full-blood default (>= 48 GB GPU)
+# Example .env for local 27B (>= 48 GB VRAM, >= 96 GB for unquantized BF16)
 GPU=0
 HOST=127.0.0.1
 PROFILE=local
@@ -117,11 +119,11 @@ bash scripts/deploy_rtx5090.sh start --config "$cfg"
 bash scripts/deploy_rtx5090.sh status
 ```
 
-> **Full-Blood Policy & Post-Deployment Configuration Report:** Unless the user explicitly consents to a downgrade, always deploy the **Full-Blood Edition** above (`deploy_v28_proactive_companion.yaml`, unquantized BF16 `Qwen/Qwen3.8-27B` + BF16 `Qwen/Qwen3-ASR-1.7B` + full-precision trilingual Alice-TTS + `Alice-Style-Tagger` + VoxTurn + EarFix + CAM++ + Overlap2 + Repair). If hardware or environment constraints require any downgrade (quantized 27B, FP8 ASR, VRAM-capped TTS, rule-based style director fallback, Smart Turn fallback, `PROFILE=hybrid`, 4B, or disabling any full-blood module), **explicitly notify the user that the setup is not Full-Blood and ask for approval before deploying**. Once deployed, always provide a **Configuration Report** (see [Post-Deployment Configuration Report](../AGENT_GUIDE.md#post-deployment-configuration-report)) confirming Full-Blood vs. Non-Full-Blood status and listing every actually running model and module.
+> **Get approval before deploying a reduced configuration.** Compare the launch plan with the [recommended configuration](../AGENT_GUIDE.md#2-choose-the-speech-and-dialogue-stack). Explain each downgrade and wait for explicit approval before proceeding. This includes automatic quantization, ASR or TTS changes, fallback models and disabled features. After deployment, provide a [configuration report](../AGENT_GUIDE.md#post-deployment-configuration-report) listing the active models, modules and any approved changes.
 >
 > **Optional cloud utilities alongside Qwen3.8-27B:** If you also set `DEEPSEEK_API_KEY` in `.env` (with `START_FLASH=1`, enabled by default), local **Qwen3.8-27B** stays the default dialogue brain while adding cloud web search and an optional DeepSeek Flash switch in the UI.
 >
-> **24–32 GB single-GPU fallback (`PROFILE=hybrid`, Non-Full-Blood — requires user consent):** If your card has < 48 GB VRAM and cannot fit 27B, inform the user it is not Full-Blood; after approval, set `PROFILE=hybrid`, `DEPLOY_DEFAULT_BRAIN=flash`, and `DEEPSEEK_API_KEY` in `.env`, then run the same commands with `cfg=configs/pipeline/deploy_rtx5090_hybrid.yaml` (use `START_VOXTURN=0` on 24 GB, or `1` on 32 GB with ≥ 25.5 GiB free). Or use local 4B on 32 GB (see [below](#launch-commands-by-gpu-tier)).
+> **24–32 GB single-GPU fallback.** With user approval, set `PROFILE=hybrid`, `DEPLOY_DEFAULT_BRAIN=flash` and `DEEPSEEK_API_KEY` in `.env`. Run the same commands with `cfg=configs/pipeline/deploy_rtx5090_hybrid.yaml`. Use `START_VOXTURN=0` on 24 GB, or `1` on 32 GB with at least 25.5 GiB free. On 32 GB, the [local 4B model](#launch-commands-by-gpu-tier) is another option that requires approval.
 
 [Verify the active models and a spoken turn](../AGENT_GUIDE.md#verify-the-running-stack). Use `bash scripts/deploy_rtx5090.sh stop` with the same profile and deployment directory to shut down.
 

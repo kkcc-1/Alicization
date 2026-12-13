@@ -4,10 +4,10 @@
 
 ## Deploy from a repository URL
 
-> **Mandatory Policy — Full-Blood Edition Default & Explicit Downgrade Consent**
-> 1. **Full-Blood Only by Default:** Unless the user explicitly agrees otherwise, you **MUST** deploy the **Full-Blood Experience-First Edition** (`PROFILE=local`, `configs/pipeline/deploy_v28_proactive_companion.yaml`): unquantized **BF16 `Qwen/Qwen3.8-27B`** (`qwen38`, 32k context), **BF16 `Qwen/Qwen3-ASR-1.7B`**, **full-precision unified trilingual Alice-TTS** (`ja`/`zh`/`en`, `--prefix-slots 8`), **`Alice-Style-Tagger`** (`kkcc-x/Alice-Style-Tagger`, `ModelStyleDirector`), **`VoxTurn`**, **`EarFix`**, **`CAM++`** voice-print addressee filtering, **`Overlap2`**, **`Repair`**, **`Office`/`Reason`/`Auto-Search`**, **Memory v4.1** (4-thread E5), and **Proactive Companion**.
-> 2. **No Silent Downgrades — Stop & Ask First:** If GPU VRAM (< 96 GB for full unquantized BF16, or < 48 GB for 27B), missing weights/keys, or missing dependencies prevent installing the Full-Blood Edition (for example: quantizing `Qwen3.8-27B` to FP8/AWQ-INT4, switching to `Qwen3-4B`, switching to `PROFILE=hybrid` DeepSeek Flash API, quantizing ASR to FP8, offloading/capping TTS, falling back from `ModelStyleDirector` to `RuleStyleDirector`, falling back from VoxTurn to Smart Turn, or disabling EarFix / CAM++ / Overlap2 / Repair / ZH-EN TTS adapters), you **MUST STOP before installing/launching**, explicitly inform the user that **the proposed setup is NOT the Full-Blood Edition**, list every exact downgrade and its experience impact, and **ask for the user's explicit consent** before proceeding.
-> 3. **Mandatory Configuration Report:** After deployment completes, you **MUST** output a complete [Post-Deployment Configuration Report](#post-deployment-configuration-report) stating explicitly whether the running system is the **Full-Blood Edition** or a **user-approved Non-Full-Blood (Downgraded) setup**, along with every verified runtime component.
+> **Use the recommended configuration by default. Get explicit approval for any downgrade.**
+> 1. Start with the **recommended configuration** (`PROFILE=local`, `configs/pipeline/deploy_v28_proactive_companion.yaml`). Use unquantized BF16 `Qwen/Qwen3.8-27B` (`qwen38`, 32k context), BF16 `Qwen/Qwen3-ASR-1.7B` and full-precision Alice-TTS (`ja`/`zh`/`en`, `--prefix-slots 8`). Enable `Alice-Style-Tagger` (`kkcc-x/Alice-Style-Tagger`, `ModelStyleDirector`), VoxTurn, EarFix, CAM++ speaker filtering, Overlap2, Repair, Office, Reason, Auto-Search, Memory v4.1 (4-thread E5) and Proactive Companion.
+> 2. If VRAM, model access, API keys or dependencies limit the setup, **stop before installing or launching**. List every difference from the recommended configuration, explain how each affects the user and **wait for explicit approval**. This includes automatic changes to model precision, smaller models, remote inference, CPU fallbacks and disabled features.
+> 3. After deployment, provide a [configuration report](#post-deployment-configuration-report) identifying the active setup as the **recommended configuration** or a **user-approved alternative**. Verify each component at runtime.
 
 Leave `ALICIZATION_BENCH` unset so users can [adjust proactive check-ins](docs/DEPLOY.md#using-the-web-app).
 
@@ -19,23 +19,23 @@ If given only the URL, clone the requested revision into a new directory, or use
 python3 scripts/deploy_preflight.py --json
 ```
 
-Read `hardware_plan.recommended`, `missing_requirements` and `warnings`. Report the chosen physical GPU, **free and total** VRAM, driver, disk space, missing access and proposed model choices. Exclude shared or reserved devices. Respect `GPU` and `CUDA_VISIBLE_DEVICES`. If numeric device mapping is ambiguous, resolve it with the host scheduler before launch. Never override a visibility restriction, stop other workloads or use `ALLOW_OVERCOMMIT` to make a plan fit.
+Read `hardware_plan.recommended`, `missing_requirements` and `warnings`. The preflight suggests a setup for the available hardware. Compare it with the [recommended configuration](#2-choose-the-speech-and-dialogue-stack) before proceeding. Report the chosen physical GPU, **free and total** VRAM, driver, disk space, missing access and proposed model choices. Exclude shared or reserved devices. Respect `GPU` and `CUDA_VISIBLE_DEVICES`. If numeric device mapping is ambiguous, resolve it with the host scheduler before launch. Never override a visibility restriction, stop other workloads or use `ALLOW_OVERCOMMIT` to make a plan fit.
 
 Establish the desired languages, whether the GPU has ≥ 48 GB for the default local **Qwen3.8-27B** (or needs the optional metered DeepSeek API hybrid fallback on 24–32 GB), and whether the user needs offline operation or background coding. Hybrid sends transcripts and relevant context to the provider. If any capability must change, explain the impact and get agreement before substituting models. Never request a secret in chat.
 
 ### 2. Choose the speech and dialogue stack
 
-| Check | Full-Blood default (experience-first) | What to tell the user & confirm BEFORE any downgrade |
+| Check | Recommended Configuration (Best Quality) | Changes that require user approval |
 | --- | --- | --- |
-| Host | Linux, Python 3.12, NVIDIA GPU (≥ 96 GB for 100% unquantized Full-Blood; 48–80 GB for quantized 27B; 24–32 GB for hybrid/4B). Allow 45–80 GiB of free disk for caches. | If VRAM cannot fit the unquantized Full-Blood stack, explicitly state it is **not Full-Blood** and ask for consent before choosing a lower-VRAM tier. |
+| Host | Linux, Python 3.12 and an NVIDIA GPU with at least **96 GB of VRAM** for the unquantized setup. Allow 45–80 GiB of free disk space for caches. | Explain the trade-offs before using a quantized 27B model on 48–80 GB, hybrid mode on 24–32 GB or a local 4B model on 32 GB. |
 | Speech recognition | Unquantized BF16 `ASR_MODEL=Qwen/Qwen3-ASR-1.7B` (`ASR_QUANT=`). Verify the identity of a local snapshot. | Switching to FP8 quantization (`ASR_QUANT=fp8_per_channel`) or a smaller ASR model is a downgrade and can affect names, numbers, and tool arguments — ask before downgrading. |
-| Turn detection | `START_VOXTURN=1` (VoxTurn on GPU). | Falling back to CPU Smart Turn (`START_VOXTURN=0`) changes pause/interruption behavior and is **not Full-Blood** — disclose and get consent first. |
-| Dialogue | Unquantized BF16 local **`Qwen/Qwen3.8-27B`** (`PROFILE=local`, `DEPLOY_DEFAULT_BRAIN=qwen38`, 32k ctx). Optional `DeepSeek Flash` (`START_FLASH=1`) alongside it if `DEEPSEEK_API_KEY` is configured. | Quantizing to FP8/NVFP4/AWQ-INT4 (48–80 GB), switching to `PROFILE=hybrid` (DeepSeek Flash API on 24–32 GB), or using 4B are all **non-Full-Blood** — explain VRAM/quality trade-offs and get explicit user approval first. |
-| Speech synthesis | Full-precision unified trilingual Alice-TTS (`TTS_FULL_PRECISION=1`, `ja`/`zh`/`en`, `--prefix-slots 8`, resident codec encoder) + `Alice-Style-Tagger` (`kkcc-x/Alice-Style-Tagger`, CPU ~29 ms). | BF16 + codec offload (`TTS_FULL_PRECISION=0`, `--max-seq-len 2048`), omitting ZH/EN emotion LoRAs, or falling back to `RuleStyleDirector` is **not Full-Blood** — disclose and confirm first. |
-| Full-blood guards & tools | `EarFix` (`START_EARFIX=1`, `.[earfix]`), `CAM++` voice-print addressee (`START_CAMPPLUS=1`), `Overlap2`, `Repair`, `Office`, `Reason`, `Auto-Search`, Memory v4.1 (4-thread E5), Proactive Companion. | Disabling any of these (e.g., under `deploy_rtx5090_hybrid.yaml` or `deploy_rtx5090_local.yaml`) means **not Full-Blood** — list every disabled module and ask for consent first. |
+| Turn detection | `START_VOXTURN=1` (VoxTurn on GPU). | Switching to CPU Smart Turn (`START_VOXTURN=0`) changes how ALICE handles pauses and interruptions. |
+| Dialogue | Local BF16 `Qwen/Qwen3.8-27B` (`PROFILE=local`, `DEPLOY_DEFAULT_BRAIN=qwen38`, 32k context). Optionally enable DeepSeek Flash (`START_FLASH=1`) alongside it with `DEEPSEEK_API_KEY`. | Explain how FP8, NVFP4 or AWQ-INT4 affects memory use and quality. Switching to 4B or using the DeepSeek Flash API for dialogue (`PROFILE=hybrid`) also requires approval. |
+| Speech synthesis | Full-precision Alice-TTS (`TTS_FULL_PRECISION=1`, `ja`/`zh`/`en`, `--prefix-slots 8`, resident codec encoder) with `Alice-Style-Tagger` (`kkcc-x/Alice-Style-Tagger`, CPU ~29 ms). | Ask before using BF16 with codec offload (`TTS_FULL_PRECISION=0`, `--max-seq-len 2048`), omitting the Chinese or English emotion adapters, or switching to `RuleStyleDirector`. |
+| Companion features and tools | EarFix (`START_EARFIX=1`), CAM++ speaker filtering (`START_CAMPPLUS=1`), Overlap2, Repair, Office, Reason, Auto-Search, Memory v4.1 (4-thread E5) and Proactive Companion. | List any features the selected preset disables and explain the impact of each before proceeding. |
 | Agent tools | Start with built-in tools. For delegated coding, review `configs/pipeline/deploy_v28_proactive_companion_acp.yaml` and [SECURITY.md](SECURITY.md) with the user first. | The default companion does not launch Claude Code or Codex. Use the ACP overlay only for an explicitly requested custom deployment. |
 
-**Local Qwen3.8-27B default vs. 24–32 GB fallback.** The [local preset](configs/pipeline/deploy_rtx5090_local.yaml) extends `deploy_v28_proactive_companion.yaml` (full V28 proactive companion + Memory v4.1 + optional `START_VOXTURN=1`, zero cloud APIs; only cloud web search is disabled). For local **Qwen3.8-27B**, check the [model and hardware matrix](docs/DEPLOY.md#launch-commands-by-gpu-tier): ≥ 100 GB uses unquantized BF16, 80 GB uses FP8 / NVFP4 (~60.4 GiB peak), and 48 GB uses AWQ-INT4 (~46.1 GiB peak). On a single 24–32 GB GPU where 27B does not fit, use `PROFILE=hybrid` (`DEPLOY_DEFAULT_BRAIN=flash`, DeepSeek Flash API) or the 32 GB local 4B fallback (peaks at 30.7 GiB; weaker reasoning and tool calls). A missing API key never authorizes an unapproved fallback.
+**Local Qwen3.8-27B default vs. 24–32 GB fallback.** The [local preset](configs/pipeline/deploy_rtx5090_local.yaml) extends `deploy_v28_proactive_companion.yaml` (full V28 proactive companion + Memory v4.1 + optional `START_VOXTURN=1`, zero cloud APIs; only cloud web search is disabled). For local **Qwen3.8-27B**, check the [model and hardware matrix](docs/DEPLOY.md#launch-commands-by-gpu-tier): ≥ 96 GB uses unquantized BF16, 80 GB uses FP8 / NVFP4 (~60.4 GiB peak), and 48 GB uses AWQ-INT4 (~46.1 GiB peak). On a single 24–32 GB GPU where 27B does not fit, use `PROFILE=hybrid` (`DEPLOY_DEFAULT_BRAIN=flash`, DeepSeek Flash API) or the 32 GB local 4B fallback (peaks at 30.7 GiB; weaker reasoning and tool calls). A missing API key never authorizes an unapproved fallback.
 
 ### 3. Prepare dependencies and model access
 
@@ -47,7 +47,7 @@ Establish the desired languages, whether the GPU has ≥ 48 GB for the default l
 
 ### 4. Dry-run the exact launch
 
-The following commands launch the default **Full-Blood Experience-First V28 Companion** (`PROFILE=local`, `deploy_v28_proactive_companion.yaml`: local `Qwen3.8-27B` + VoxTurn + EarFix + CAM++ Addressee + Overlap2 + Repair + trilingual Alice-TTS; on 24–32 GB GPUs with `PROFILE=hybrid`, set `cfg=configs/pipeline/deploy_rtx5090_hybrid.yaml`). Use the same console and settings throughout.
+These commands use the recommended local V28 configuration (`PROFILE=local`, `deploy_v28_proactive_companion.yaml`). For an approved hybrid setup on a 24–32 GB GPU, use `PROFILE=hybrid` and set `cfg=configs/pipeline/deploy_rtx5090_hybrid.yaml` instead. Use the same console and settings throughout.
 
 ```bash
 export VLLM_HOST_IP=127.0.0.1 GLOO_SOCKET_IFNAME=lo NCCL_SOCKET_IFNAME=lo
@@ -69,7 +69,7 @@ bash scripts/deploy_rtx5090.sh status
 ### Verify the running stack
 
 - **Server and brain.** Open the local address printed by the launcher (default `http://127.0.0.1:18880`). In the authenticated browser session, inspect `/health` and `/api/brains`. Expect `ok: true`, default `qwen38` and an available `qwen38` item (or `flash` when running 24–32 GB `PROFILE=hybrid`). Check the active session's selected brain too.
-- **Speech & full-blood modules.** Check `local-llm`, `asr-vllm`, `tts-unified` (`lora_modes=['ja', 'zh', 'en']`), `style director: ModelStyleDirector`, `voxturn`, `earfix`, and `prewarm: speaker model ready` (CAM++) in `$DESK_DEPLOY/logs/`. Under `DESK_DEPLOY` (default `deploy-rtx5090-local`, or `deploy-rtx5090-hybrid` in hybrid mode), compare the latest startup block in `logs/serve.log` with the plan. Check the actual modes for each requested language.
+- **Speech and companion features.** Check `local-llm`, `asr-vllm`, `tts-unified` (`lora_modes=['ja', 'zh', 'en']`), `style director: ModelStyleDirector`, `voxturn`, `earfix`, and `prewarm: speaker model ready` (CAM++) in `$DESK_DEPLOY/logs/`. Under `DESK_DEPLOY` (default `deploy-rtx5090-local`, or `deploy-rtx5090-hybrid` in hybrid mode), compare the latest startup block in `logs/serve.log` with the plan. Check the actual modes for each requested language.
 - **Live turn.** Speak a harmless name and number, check the transcript and audible answer, then interrupt a longer response. When using VoxTurn, check `/health` again after an eligible turn. Expect `turn_model.voxturn` to be `up`. An initial `unknown` means no score yet. A `down` result means you must investigate or report the fallback.
 - **Handoff & Mandatory Configuration Report:** Complete the live checks above and deliver the structured report below to the user (redacting all credentials and conversation content).
 
@@ -80,7 +80,7 @@ Every deployment **MUST** end with a clear Configuration Report filled with **ve
 ```markdown
 ## Alicization Deployment Configuration Report
 
-- **Edition Status:** FULL-BLOOD EDITION (满血版)  <!-- OR: NON-FULL-BLOOD / DOWNGRADED (非满血版 — user-approved) -->
+- **Configuration:** <Recommended | User-approved alternative>
 - **Access URL & Mode:** http://127.0.0.1:18880 (Local loopback only | Cloudflare Named Tunnel; Password gate: enabled/disabled)
 - **GPU & VRAM:** GPU <index> (<model name>), <used> GiB / <total> GiB
 - **Pipeline Config:** <path> (`PROFILE=local|hybrid`)
@@ -89,8 +89,8 @@ Every deployment **MUST** end with a clear Configuration Report filled with **ve
 - **Alice-TTS:** <full-precision | BF16+offload>, `lora_modes=['ja', 'zh', 'en']`, `prefix_slots=<N>`
 - **Style Tagger:** <ModelStyleDirector (`kkcc-x/Alice-Style-Tagger`) | RuleStyleDirector fallback>
 - **Turn-Taking:** <VoxTurn (`up`) | Smart Turn CPU fallback>
-- **Full-Blood Modules:** EarFix (`UP|off`), CAM++ Addressee (`ready|off`), Overlap2 (`on|off`), Repair (`on|off`), Office/Reason/Auto-Search (`on|off`), Memory v4.1 (`embed_threads=4|2`), Proactive Companion (`on|off`)
-- **Downgrades vs. Full-Blood:** None — 100% Full-Blood  <!-- OR: bulleted list of every downgraded item, its impact, and confirmation that the user explicitly approved it -->
+- **Companion features and tools:** EarFix (`UP|off`), CAM++ Addressee (`ready|off`), Overlap2 (`on|off`), Repair (`on|off`), Office/Reason/Auto-Search (`on|off`), Memory v4.1 (`embed_threads=4|2`), Proactive Companion (`on|off`)
+- **Downgrades:** <None | List each change, its impact and the user's approval>
 - **Verification:** `/health` OK, `/api/brains` verified, live spoken turn <passed | pending microphone>
 - **Stop Command:** `PROFILE=<profile> DESK_DEPLOY=<dir> bash scripts/deploy_rtx5090.sh stop`
 ```

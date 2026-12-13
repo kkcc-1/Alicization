@@ -334,17 +334,17 @@ def classify_hardware(os_name: str, gpus: list[dict[str, Any]], *, voxturn: bool
         if total >= 96000:
             q_model, q_peak, q_id = "Qwen/Qwen3.8-27B", 92.0, "local_27b_full_blood_bf16"
             asr_quant_flag = "ASR_QUANT="
-            full_label_en = "Full-blood V28 companion (default) · Local Qwen3.8-27B BF16 + BF16 ASR + full-precision trilingual Alice-TTS + Alice-Style-Tagger + VoxTurn + EarFix + CAM++"
+            full_label_en = "V28 companion (best quality) · Local Qwen3.8-27B BF16 + BF16 ASR + full-precision trilingual Alice-TTS + Alice-Style-Tagger + VoxTurn + EarFix + CAM++"
             full_label_zh = "满血 V28 陪伴版（默认·体验优先）· 本地 Qwen3.8-27B BF16 + 原精度 ASR/三语 Alice-TTS + Alice-Style-Tagger + VoxTurn + EarFix + CAM++"
         elif total >= 75000 and "A100" not in gpu["name"]:
             q_model, q_peak, q_id = "Qwen/Qwen3.8-27B-FP8", 64.0, "local_27b_full_fp8"
             asr_quant_flag = "ASR_QUANT="
-            full_label_en = "Full-blood V28 companion (default) · Local Qwen3.8-27B-FP8 + BF16 ASR + trilingual Alice-TTS + Alice-Style-Tagger + VoxTurn + EarFix + CAM++"
+            full_label_en = "V28 companion (quantized) · Local Qwen3.8-27B-FP8 + BF16 ASR + trilingual Alice-TTS + Alice-Style-Tagger + VoxTurn + EarFix + CAM++"
             full_label_zh = "满血 V28 陪伴版（默认·体验优先）· 本地 Qwen3.8-27B-FP8 + BF16 ASR + 三语 Alice-TTS + Alice-Style-Tagger + VoxTurn + EarFix + CAM++"
         else:
             q_model, q_peak, q_id = "cyankiwi/Qwen3.8-27B-AWQ-INT4", 46.1, "local_27b_awq"
             asr_quant_flag = "ASR_QUANT=fp8_per_channel"
-            full_label_en = f"V28 companion (default) · Local {q_model} + ASR 1.7B + trilingual Alice-TTS + Alice-Style-Tagger + EarFix + CAM++ · {turn}"
+            full_label_en = f"V28 companion (quantized) · Local {q_model} + ASR 1.7B + trilingual Alice-TTS + Alice-Style-Tagger + EarFix + CAM++ · {turn}"
             full_label_zh = f"V28 陪伴版（默认）· 本地 {q_model} + ASR 1.7B + 三语 Alice-TTS + Alice-Style-Tagger + EarFix + CAM++ · {turn}"
         default_vox = 1 if total >= 75000 else int(voxturn)
         req_mib = int(q_peak * 1024)
