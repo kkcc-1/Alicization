@@ -66,7 +66,7 @@ def resolve_tagger_dir(run_dir: str | None) -> str:
     from huggingface_hub import snapshot_download
 
     target_sub = sub or "style-tagger"
-    patterns = [f"{target_sub}/*", "LICENSE*", "NOTICE"] if sub else [f"{target_sub}/*", "*.json", "*.safetensors", "LICENSE*", "NOTICE"]
+    patterns = [f"{target_sub}/*", "config.json", "LICENSE*", "NOTICE"] if sub else [f"{target_sub}/*", "*.json", "*.safetensors", "LICENSE*", "NOTICE"]
     snap = snapshot_download(repo_id=repo_id, allow_patterns=patterns, local_files_only=_is_hf_offline())
     picked = _pick_tagger_dir(snap, preferred_sub=target_sub)
     if picked is None:

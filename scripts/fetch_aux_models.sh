@@ -141,7 +141,7 @@ spec = sys.argv[1]
 if ":" in spec:
     repo, sub = spec.split(":", 1)
     sub = sub.strip("/")
-    p = snapshot_download(repo, allow_patterns=[f"{sub}/*", "LICENSE*", "NOTICE"])
+    p = snapshot_download(repo, allow_patterns=[f"{sub}/*", "config.json", "LICENSE*", "NOTICE"])
 else:
     p = snapshot_download(spec, allow_patterns=["style-tagger/*", "*.json", "*.safetensors", "LICENSE*", "NOTICE"])
 print(f"  ready: {spec} -> {p}")

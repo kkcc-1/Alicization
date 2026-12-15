@@ -167,7 +167,7 @@ def _download_hf_tts(repo_spec: str, *, revision: str | None = None, default_sub
     repo_id, sub = parsed
     target_sub = sub or default_sub
     if target_sub:
-        patterns = [f"{target_sub}/*", "model/*", "LICENSE*", "NOTICE"]
+        patterns = [f"{target_sub}/*", "model/*", "config.json", "LICENSE*", "NOTICE"]
     else:
         patterns = ["tts-ja/*", "model/*", "*.json", "*.safetensors", "LICENSE*", "NOTICE"]
     snap = Path(snapshot_download(repo_id, revision=revision, allow_patterns=patterns, local_files_only=_is_hf_offline()))
