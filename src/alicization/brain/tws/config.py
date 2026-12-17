@@ -179,6 +179,10 @@ class TwsConfig:
     think_close: str = "</think>"
     # Explicit framing contract: True when the serving prompt/chat template prefills `<think>\n` (R10-P1-03).
     prompt_prefills_think_open: bool = True
+    # Explicit server-side reasoning parser contract (vllm_omni_chat): True when vLLM-Omni runs with
+    # `--reasoning-parser` (e.g. `qwen3`), so empty-reasoning completions without `delta.reasoning` are
+    # recognized immediately as post-think content / tool calls rather than falling back to raw-tag parsing.
+    server_reasoning_parser: bool = False
 
     def __post_init__(self) -> None:
         if self.mid_style == "auto":
@@ -203,11 +207,13 @@ class TwsConfig:
             raise ValueError(f"tws.first_segment must be one of {sorted(FIRST_SEGMENTS)}, got {self.first_segment!r}")
         for name in (
             "enabled", "tau_auto", "spoken_v2", "math_speech", "content_gate",
-            "correct_said", "prompt_prefills_think_open", "relax_brevity_prompt",
+            "correct_said", "prompt_prefills_think_open", "server_reasoning_parser", "relax_brevity_prompt",
         ):
             val = getattr(self, name)
             if not isinstance(val, bool):
                 raise ValueError(f"tws.{name} must be a boolean, got {val!r}")
+        if self.server_reasoning_parser and self.protocol != "vllm_omni_chat":
+            raise ValueError("tws.server_reasoning_parser=True is only supported for tws.protocol='vllm_omni_chat'")
         tag_vals: list[str] = []
         for name in ("im_start", "im_end", "think_open", "think_close"):
             val = getattr(self, name)

@@ -975,15 +975,20 @@ class VllmOmniAudioBackend:
     """Native Audio LLM dual-stream backend over local open-source vLLM-Omni ``/v1/chat/completions``.
 
     Designed for open-weight ``fishaudio/realtime1-mini-thinker`` served with ``vllm serve ... --omni``,
-    ``--enable-prefix-caching``, and ``--enable-auto-tool-choice --tool-call-parser qwen3_coder``:
+    ``--enable-prefix-caching``, ``--reasoning-parser qwen3``, and
+    ``--enable-auto-tool-choice --tool-call-parser qwen3_coder`` (``--reasoning-parser qwen3`` is required
+    alongside ``qwen3_coder`` on vLLM-Omni so streaming tool requests do not silently strip ``</think>``):
       * Passes raw user audio via OpenAI ``input_audio`` WAV parts (no ASR required).
       * F runs with ``chat_template_kwargs: {enable_thinking: true}`` and ``skip_special_tokens: false``;
         explicitly honors ``tws.prompt_prefills_think_open`` (default True for Fish template) so nested
         ``<think>`` blocks never prematurely close outer reasoning.
       * A forks require ``inline_think`` (last assistant message holds ``<think>\\n{thought}\\n{note}\\n</think>\\n\\n{spoken}``
-        with ``continue_final_message: true, add_generation_prompt: false``), so Jinja2 templates never strip
-        history ``<think>`` blocks. Actual prefix-cache and per-process multimodal preprocessing cache hit rates
-        depend on prompt length vs model block geometry and should be measured directly.
+        with ``continue_final_message: true, add_generation_prompt: false`` and
+        ``chat_template_kwargs: {enable_thinking: false}``), so Jinja2 templates never strip
+        history ``<think>`` blocks and vLLM/vLLM-Omni reasoning parsers (0.32 and 0.35+) always start
+        directly in content mode for already-closed continuations. Actual prefix-cache and per-process
+        multimodal preprocessing cache hit rates depend on prompt length vs model block geometry and
+        should be measured directly.
     """
 
     def __init__(
@@ -1328,7 +1333,9 @@ class VllmOmniAudioBackend:
             strip_open=not self.tws.prompt_prefills_think_open,
         )
         post_close_pf = PublicTextFilter(open_tag=self.tws.think_open, close_tag=self.tws.think_close)
-        server_parsed_reasoning = False
+        server_parsed_reasoning = bool(self.tws.server_reasoning_parser)
+        if server_parsed_reasoning:
+            splitter.closed = True
         think_closed_emitted = False
         acc = ToolCallAccumulator()
         tainted_tc_indices: set[int] = set()
@@ -1416,7 +1423,8 @@ class VllmOmniAudioBackend:
                         if fr == "length":
                             emitted_calls.clear()
                     r_toks = estimate_tokens(r_raw)
-                    if c_raw or emitted_calls or (tcs and not def_b and not unres):
+                    has_valid_tcs = bool(tcs and fr != "length" and not def_b and not unres)
+                    if c_raw or emitted_calls or has_valid_tcs:
                         just_closed = not think_closed_emitted
                         if just_closed:
                             think_closed_emitted = True
@@ -1456,7 +1464,8 @@ class VllmOmniAudioBackend:
                         emitted_calls.extend(_resolve_terminal_tcs(fr))
                         if fr == "length":
                             emitted_calls.clear()
-                    has_answer_signal = bool(c_raw or emitted_calls or (tcs and not def_b and not unres))
+                    has_valid_tcs = bool(tcs and fr != "length" and not def_b and not unres)
+                    has_answer_signal = bool(c_raw or emitted_calls or has_valid_tcs)
                     just_closed = not think_closed_emitted and has_answer_signal
                     if just_closed:
                         think_closed_emitted = True
@@ -1542,11 +1551,16 @@ class VllmOmniAudioBackend:
         spoken = _sanitize_chatml_text(spoken, btoks)
         prompt_note = _sanitize_chatml_text(prompt_note, btoks)
         lang = norm_lang(ctx.lang)
+        # All speaking/probe continuations prefill an already-closed `<think>...</think>\n\n{spoken}` block
+        # with `continue_final_message=True, add_generation_prompt=False`. Passing `enable_thinking=False`
+        # produces the exact same rendered prompt (templates only inspect `enable_thinking` under
+        # `add_generation_prompt`) while ensuring vLLM/vLLM-Omni's Qwen3 reasoning parser initializes directly
+        # in CONTENT state across both v0.32 and v0.35+ instead of routing speech into `delta.reasoning`.
         if kind == "answer":
             body = normalize_closed_assistant(
                 thought="", style=SPOKEN_STYLE[lang], spoken="", think_open=t_open, think_close=t_close
             )
-            return base + [{"role": "assistant", "content": body}], True, True
+            return base + [{"role": "assistant", "content": body}], False, True
         if kind == "opener":
             # Deliver MPS-style opening instruction in a trailing user turn (preserving 100% audio + KV prefix cache
             # on base) plus a short <think> guard so audio-reasoning models frame the premise without guessing answers.
@@ -1557,23 +1571,23 @@ class VllmOmniAudioBackend:
                 think_open=t_open,
                 think_close=t_close,
             )
-            return base + [{"role": "user", "content": prompt_note}, {"role": "assistant", "content": body}], True, True
+            return base + [{"role": "user", "content": prompt_note}, {"role": "assistant", "content": body}], False, True
         if kind == "final":
             body = normalize_closed_assistant(
                 thought=thought, note=prompt_note, style=SPOKEN_STYLE[lang], spoken=spoken,
                 think_open=t_open, think_close=t_close,
             )
-            return base + [{"role": "assistant", "content": body}], True, True
+            return base + [{"role": "assistant", "content": body}], False, True
         if kind == "correction":
             body = normalize_closed_assistant(
                 thought=thought, note=prompt_note, spoken="", think_open=t_open, think_close=t_close
             )
-            return base + [{"role": "assistant", "content": body}], True, True
+            return base + [{"role": "assistant", "content": body}], False, True
         # kind == "think" (mid-thought fork, inline_think only)
         body = normalize_closed_assistant(
             thought=thought, note=prompt_note, spoken=spoken, think_open=t_open, think_close=t_close
         )
-        return base + [{"role": "assistant", "content": body}], True, True
+        return base + [{"role": "assistant", "content": body}], False, True
 
     async def stream_speak(
         self,

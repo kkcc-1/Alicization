@@ -3,7 +3,7 @@
 # Runs in the foreground (scripts/brain_stack.sh backgrounds it and records the PID).
 #
 #   GPU=0 PORT=18883 scripts/serve_realtime1_thinker.sh [extra vllm args...]
-#   RT1_DEPLOY_CONFIG=fish_omni_thinker.yaml RT1_MTP=3 scripts/serve_realtime1_thinker.sh
+#   RT1_DEPLOY_CONFIG=fish_omni_thinker.yaml RT1_MTP=3 RT1_REASONING_PARSER=qwen3 scripts/serve_realtime1_thinker.sh
 #   STACK_DRY_RUN=1 scripts/serve_realtime1_thinker.sh
 set -euo pipefail
 SERVE_DRY_RUN_SUPPORTED=1
@@ -37,10 +37,20 @@ if [[ -n "$mtp" && "$mtp" != "0" && "$mtp" != "off" ]]; then
   [[ "$mtp" =~ ^[1-9][0-9]*$ ]] || { echo "RT1_MTP must be a positive integer or 0 (got '$mtp')" >&2; exit 2; }
   EXTRA+=(--speculative-config "{\"method\": \"mtp\", \"num_speculative_tokens\": $mtp}")
 fi
-tool_parser=${RT1_TOOL_PARSER:-qwen3_coder}
-if [[ -n "$tool_parser" && "$tool_parser" != "0" && "$tool_parser" != "off" ]]; then
-  EXTRA+=(--enable-auto-tool-choice --tool-call-parser "$tool_parser")
-fi
+reasoning_parser=${RT1_REASONING_PARSER-qwen3}
+case "$reasoning_parser" in
+  ""|0|off|none) reasoning_parser="" ;;
+  *) EXTRA+=(--reasoning-parser "$reasoning_parser") ;;
+esac
+tool_parser=${RT1_TOOL_PARSER-qwen3_coder}
+case "$tool_parser" in
+  ""|0|off|none) tool_parser="" ;;
+  *)
+    if [[ "$tool_parser" == "qwen3_coder" && -z "$reasoning_parser" ]]; then
+      echo "WARNING: vLLM-Omni with --tool-call-parser qwen3_coder and no --reasoning-parser silently strips </think> on streaming tool requests; set RT1_REASONING_PARSER=qwen3." >&2
+    fi
+    EXTRA+=(--enable-auto-tool-choice --tool-call-parser "$tool_parser") ;;
+esac
 
 CMD=("$VLLM" serve "$MODEL" --omni --served-model-name "$NAME"
   --host 127.0.0.1 --port "$PORT"

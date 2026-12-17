@@ -35,6 +35,7 @@ tws:
   enabled: true
   protocol: vllm_omni_chat
   mid_style: inline_think     # keeps <think> in the final assistant turn so chat templates never strip it
+  server_reasoning_parser: true  # matches scripts/serve_realtime1_thinker.sh (--reasoning-parser qwen3)
   tool_format: qwen3_coder
   think_mode: auto            # audio turns without text always think; short text greetings skip <think>
   first_segment: speak_first

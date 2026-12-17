@@ -875,12 +875,13 @@ class TestTwsSpeakFirst(unittest.IsolatedAsyncioTestCase):
 
         tws_omni = TwsConfig(enabled=True, protocol="vllm_omni_chat", mid_style="inline_think", first_segment="speak_first").validate()
         b_omni = VllmOmniAudioBackend(BackendOptions(base_url="http://mock/v1", model="realtime1-mini-thinker"), tws_omni)
-        omni_msgs, cont_final, add_gen = b_omni._build_speak_messages(ctx_en, kind="opener", thought="", spoken="", prompt_note=OPEN_NOTE["en"])
+        omni_msgs, enable_thinking, cont_final = b_omni._build_speak_messages(ctx_en, kind="opener", thought="", spoken="", prompt_note=OPEN_NOTE["en"])
         self.assertEqual(omni_msgs[:1], ctx_en.messages)
         self.assertEqual(omni_msgs[1], {"role": "user", "content": OPEN_NOTE["en"]})
         self.assertEqual(omni_msgs[2]["role"], "assistant")
         self.assertIn(OPEN_THINK_GUARD["en"], omni_msgs[2]["content"])
-        self.assertTrue(cont_final and add_gen)
+        self.assertFalse(enable_thinking)
+        self.assertTrue(cont_final)
 
         # 4) Soft-cap clause trim + empty primary final after opener triggers 1-shot final_rescue (spoken="")
         final_calls: list[tuple[str, str]] = []
@@ -5796,6 +5797,298 @@ class TestTwsSpeakFirst(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rec["step_kind"], "think")
         self.assertEqual(rec["response_id"], "resp-1")
         self.assertEqual(rec["think_tokens"], 120)
+
+    async def test_vllm_omni_qwen3_reasoning_parser_with_tools_and_mtp_and_serve_script(self) -> None:
+        """Regression: vLLM-Omni with --reasoning-parser qwen3 + --tool-call-parser qwen3_coder cleanly closes think on text/tools, ignores length-truncated tcs, and serve_realtime1_thinker.sh enables it by default."""
+        import os
+        import subprocess
+        from pathlib import Path
+        from alicization.brain.tws.backends import BackendOptions, VllmOmniAudioBackend
+
+        # 1) Server-parsed delta.reasoning (vLLM-Omni field name) + MTP same-chunk reasoning+content + tools offered
+        call_idx = 0
+        seen_bodies: list[dict[str, Any]] = []
+
+        def _handler_text(req: httpx.Request) -> httpx.Response:
+            nonlocal call_idx
+            call_idx += 1
+            seen_bodies.append(json.loads(req.content.decode("utf-8")))
+            # Simulate vLLM-Omni --reasoning-parser qwen3 + MTP=3 straddling </think>
+            lines = [
+                _sse_json({"choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": None}]}),
+                _sse_json({"choices": [{"index": 0, "delta": {"reasoning": "用户问我能不能听见。"}, "finish_reason": None}]}),
+                _sse_json({"choices": [{"index": 0, "delta": {"reasoning": "\n", "content": "\n\n能听到，"}, "finish_reason": None}]}),
+                _sse_json({"choices": [{"index": 0, "delta": {"content": "请讲！"}, "finish_reason": None}]}),
+                _sse_json({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}),
+                b"data: [DONE]\n\n",
+            ]
+            return httpx.Response(200, content=b"".join(lines), headers={"content-type": "text/event-stream"})
+
+        tools = [{"type": "function", "function": {"name": "get_weather", "parameters": {"type": "object", "properties": {"location": {"type": "string"}}}}}]
+        opts = BackendOptions(base_url="http://mock-omni/v1", model="realtime1-mini-thinker", supports_audio=True)
+        cfg = TwsConfig(
+            enabled=True,
+            protocol="vllm_omni_chat",
+            mid_style="inline_think",
+            think_mode="always",
+            first_segment="think_first",
+            first_think_tokens=120,
+            think_first_tokens=160,
+        ).validate()
+        async with httpx.AsyncClient(base_url=opts.base_url, transport=httpx.MockTransport(_handler_text)) as cl:
+            be = VllmOmniAudioBackend(opts, cfg, client=cl)
+            res = await TwsTurnEngine(be, cfg).run(
+                TurnContext(messages=[{"role": "user", "content": "能听见吗"}], lang="zh", tools=tools),
+                user_text="能听见吗",
+                monitor=PlaybackMonitor(),
+                cancelled=asyncio.Event(),
+                on_clause=lambda *_a: asyncio.sleep(0),
+                on_tool_call=lambda *_a: asyncio.sleep(0),
+                on_event=lambda *_a: asyncio.sleep(0),
+            )
+        # Zero-RTT Path A succeeded with a single HTTP call and think_closed_by == "model" (NOT "limit")
+        self.assertEqual(call_idx, 1)
+        self.assertEqual(res.metrics["think_closed_by"], "model")
+        self.assertEqual(res.text, "能听到，请讲！")
+        self.assertIn("用户问我能不能听见", res.reasoning)
+        self.assertEqual(seen_bodies[0].get("tools"), tools)
+
+        # 2) Server-parsed delta.reasoning followed directly by tool_calls (arguments=None on first chunk, no content text)
+        def _handler_tool(req: httpx.Request) -> httpx.Response:
+            lines = [
+                _sse_json({"choices": [{"index": 0, "delta": {"reasoning": "需要查上海天气。\n"}, "finish_reason": None}]}),
+                _sse_json({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "chatcmpl-tool-1", "type": "function", "function": {"name": "get_weather", "arguments": None}}]}, "finish_reason": None}]}),
+                _sse_json({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{\"location\": \"上海\"}"}}]}, "finish_reason": None}]}),
+                _sse_json({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}),
+                b"data: [DONE]\n\n",
+            ]
+            return httpx.Response(200, content=b"".join(lines), headers={"content-type": "text/event-stream"})
+
+        dispatched: list[dict[str, Any]] = []
+        async with httpx.AsyncClient(base_url=opts.base_url, transport=httpx.MockTransport(_handler_tool)) as cl:
+            be_t = VllmOmniAudioBackend(opts, cfg, client=cl)
+            res_t = await TwsTurnEngine(be_t, cfg).run(
+                TurnContext(messages=[{"role": "user", "content": "上海天气"}], lang="zh", tools=tools),
+                user_text="上海天气",
+                monitor=PlaybackMonitor(),
+                cancelled=asyncio.Event(),
+                on_clause=lambda *_a: asyncio.sleep(0),
+                on_tool_call=lambda c: asyncio.sleep(0, result=dispatched.append(c)),
+                on_event=lambda *_a: asyncio.sleep(0),
+            )
+        self.assertEqual(res_t.metrics["think_closed_by"], "model")
+        self.assertEqual(len(dispatched), 1)
+        self.assertEqual(dispatched[0]["name"], "get_weather")
+        self.assertEqual(dispatched[0]["arguments"], {"location": "上海"})
+
+        # 3) Truncated tool_calls on finish_reason="length" must NOT falsely emit think_closed=True
+        def _handler_len_tc(req: httpx.Request) -> httpx.Response:
+            lines = [
+                _sse_json({"choices": [{"index": 0, "delta": {"reasoning": "partial thought"}, "finish_reason": None}]}),
+                _sse_json({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "tc_len", "type": "function", "function": {"name": "get_weather", "arguments": "{\"loc"}}]}, "finish_reason": "length"}]}),
+                b"data: [DONE]\n\n",
+            ]
+            return httpx.Response(200, content=b"".join(lines), headers={"content-type": "text/event-stream"})
+
+        async with httpx.AsyncClient(base_url=opts.base_url, transport=httpx.MockTransport(_handler_len_tc)) as cl:
+            be_l = VllmOmniAudioBackend(opts, cfg, client=cl)
+            pieces = [
+                p async for p in be_l.stream_think(
+                    TurnContext(messages=[{"role": "user", "content": "q"}], lang="zh", tools=tools),
+                    max_tokens=32,
+                    temperature=0.6,
+                )
+            ]
+        self.assertFalse(any(p.think_closed for p in pieces))
+        self.assertFalse(any(p.tool_calls for p in pieces))
+
+        # 4) serve_realtime1_thinker.sh enables --reasoning-parser qwen3 by default and warns if disabled with qwen3_coder
+        repo_root = Path(__file__).resolve().parents[1]
+        script = repo_root / "scripts" / "serve_realtime1_thinker.sh"
+        env_base = {**os.environ, "STACK_DRY_RUN": "1"}
+        env_base.pop("RT1_REASONING_PARSER", None)
+        env_base.pop("RT1_TOOL_PARSER", None)
+
+        def _dry_argv(env_map: dict[str, str]) -> tuple[list[str], str]:
+            proc = subprocess.run(["bash", str(script)], env=env_map, capture_output=True, text=True, check=True)
+            argv_line = next(ln for ln in proc.stdout.splitlines() if ln.startswith("argv="))
+            return argv_line[len("argv="):].split("\t"), proc.stderr
+
+        argv_def, err_def = _dry_argv(env_base)
+        self.assertIn("--reasoning-parser", argv_def)
+        self.assertEqual(argv_def[argv_def.index("--reasoning-parser") + 1], "qwen3")
+        self.assertIn("--tool-call-parser", argv_def)
+        self.assertEqual(argv_def[argv_def.index("--tool-call-parser") + 1], "qwen3_coder")
+        self.assertEqual(err_def.strip(), "")
+
+        for off_val in ("0", ""):
+            argv_off, err_off = _dry_argv({**env_base, "RT1_REASONING_PARSER": off_val})
+            self.assertNotIn("--reasoning-parser", argv_off)
+            self.assertIn("WARNING:", err_off)
+
+        argv_cust, err_cust = _dry_argv({**env_base, "RT1_REASONING_PARSER": "deepseek_r1"})
+        self.assertEqual(argv_cust[argv_cust.index("--reasoning-parser") + 1], "deepseek_r1")
+        self.assertEqual(err_cust.strip(), "")
+
+        # 5) Explicit server_reasoning_parser=True handles empty-reasoning completions (content-only & tool-only, zero delta.reasoning)
+        cfg_srp = TwsConfig(
+            enabled=True,
+            protocol="vllm_omni_chat",
+            mid_style="inline_think",
+            server_reasoning_parser=True,
+            think_mode="always",
+            first_segment="think_first",
+            first_think_tokens=120,
+            think_first_tokens=160,
+        ).validate()
+
+        empty_text_calls = 0
+
+        def _handler_empty_think_text(req: httpx.Request) -> httpx.Response:
+            nonlocal empty_text_calls
+            empty_text_calls += 1
+            lines = [
+                _sse_json({"choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": None}]}),
+                _sse_json({"choices": [{"index": 0, "delta": {"content": "\n\n直接回答！"}, "finish_reason": None}]}),
+                _sse_json({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}),
+                b"data: [DONE]\n\n",
+            ]
+            return httpx.Response(200, content=b"".join(lines), headers={"content-type": "text/event-stream"})
+
+        async with httpx.AsyncClient(base_url=opts.base_url, transport=httpx.MockTransport(_handler_empty_think_text)) as cl:
+            be_et = VllmOmniAudioBackend(opts, cfg_srp, client=cl)
+            res_et = await TwsTurnEngine(be_et, cfg_srp).run(
+                TurnContext(messages=[{"role": "user", "content": "hi"}], lang="zh"),
+                user_text="hi",
+                monitor=PlaybackMonitor(),
+                cancelled=asyncio.Event(),
+                on_clause=lambda *_a: asyncio.sleep(0),
+                on_tool_call=lambda *_a: asyncio.sleep(0),
+                on_event=lambda *_a: asyncio.sleep(0),
+            )
+        self.assertEqual(empty_text_calls, 1)
+        self.assertEqual(res_et.metrics["think_closed_by"], "model")
+        self.assertEqual(res_et.text, "直接回答！")
+        self.assertEqual(res_et.reasoning, "")
+
+        empty_tool_calls = 0
+
+        def _handler_empty_think_tool(req: httpx.Request) -> httpx.Response:
+            nonlocal empty_tool_calls
+            empty_tool_calls += 1
+            lines = [
+                _sse_json({"choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": None}]}),
+                _sse_json({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "tc_empty_r", "type": "function", "function": {"name": "get_weather", "arguments": None}}]}, "finish_reason": None}]}),
+                _sse_json({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{\"location\": \"北京\"}"}}]}, "finish_reason": None}]}),
+                _sse_json({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}),
+                b"data: [DONE]\n\n",
+            ]
+            return httpx.Response(200, content=b"".join(lines), headers={"content-type": "text/event-stream"})
+
+        dispatched_et: list[dict[str, Any]] = []
+        async with httpx.AsyncClient(base_url=opts.base_url, transport=httpx.MockTransport(_handler_empty_think_tool)) as cl:
+            be_ett = VllmOmniAudioBackend(opts, cfg_srp, client=cl)
+            res_ett = await TwsTurnEngine(be_ett, cfg_srp).run(
+                TurnContext(messages=[{"role": "user", "content": "北京天气"}], lang="zh", tools=tools),
+                user_text="北京天气",
+                monitor=PlaybackMonitor(),
+                cancelled=asyncio.Event(),
+                on_clause=lambda *_a: asyncio.sleep(0),
+                on_tool_call=lambda c: asyncio.sleep(0, result=dispatched_et.append(c)),
+                on_event=lambda *_a: asyncio.sleep(0),
+            )
+        self.assertEqual(empty_tool_calls, 1)
+        self.assertEqual(res_ett.metrics["think_closed_by"], "model")
+        self.assertEqual(len(dispatched_et), 1)
+        self.assertEqual(dispatched_et[0]["arguments"], {"location": "北京"})
+
+        # 6) Raw-tag mode (server_reasoning_parser=False) still parses raw </think> and blocks pre-close structured tool calls
+        def _handler_raw_tag(req: httpx.Request) -> httpx.Response:
+            lines = [
+                _sse_json({"choices": [{"index": 0, "delta": {"content": "raw thought"}, "finish_reason": None}]}),
+                _sse_json({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "tc_pre", "type": "function", "function": {"name": "get_weather", "arguments": "{\"location\": \"bad\"}"}}]}, "finish_reason": None}]}),
+                _sse_json({"choices": [{"index": 0, "delta": {"content": "</think>\n\n纯文本答复。"}, "finish_reason": "stop"}]}),
+                b"data: [DONE]\n\n",
+            ]
+            return httpx.Response(200, content=b"".join(lines), headers={"content-type": "text/event-stream"})
+
+        dispatched_raw: list[dict[str, Any]] = []
+        async with httpx.AsyncClient(base_url=opts.base_url, transport=httpx.MockTransport(_handler_raw_tag)) as cl:
+            be_raw = VllmOmniAudioBackend(opts, cfg, client=cl)
+            res_raw = await TwsTurnEngine(be_raw, cfg).run(
+                TurnContext(messages=[{"role": "user", "content": "hi"}], lang="zh", tools=tools),
+                user_text="hi",
+                monitor=PlaybackMonitor(),
+                cancelled=asyncio.Event(),
+                on_clause=lambda *_a: asyncio.sleep(0),
+                on_tool_call=lambda c: asyncio.sleep(0, result=dispatched_raw.append(c)),
+                on_event=lambda *_a: asyncio.sleep(0),
+            )
+        self.assertEqual(res_raw.metrics["think_closed_by"], "model")
+        self.assertEqual(res_raw.text, "纯文本答复。")
+        self.assertEqual(dispatched_raw, [])
+
+        # 7) Config validation and production B5 brain YAMLs
+        with self.assertRaises(ValueError):
+            TwsConfig.from_dict({"enabled": True, "protocol": "vllm_completions", "server_reasoning_parser": True})
+        with self.assertRaises(ValueError):
+            TwsConfig.from_dict({"enabled": True, "protocol": "vllm_omni_chat", "server_reasoning_parser": "yes"})
+        import yaml
+        for yname in ("b5_realtime1_thinker_tws.yaml", "b5_realtime1_thinker_tws_spkfirst.yaml"):
+            raw_y = yaml.safe_load((repo_root / "configs" / "pipeline" / "brains" / yname).read_text())
+            parsed = TwsConfig.from_dict(raw_y["tws"])
+            self.assertTrue(parsed.server_reasoning_parser, yname)
+
+        # 8) Regression (vLLM-Omni 0.32 & 0.35 Qwen3 parser): already-closed speaking/probe continuations must
+        # pass chat_template_kwargs.enable_thinking=False so Qwen3Parser starts in CONTENT state even when the
+        # server does not inspect prompt_token_ids for prefilled </think> on no-tools streaming branches.
+        speak_reqs: list[dict[str, Any]] = []
+
+        def _handler_qwen3_032_parser(req: httpx.Request) -> httpx.Response:
+            body = json.loads(req.content.decode("utf-8"))
+            speak_reqs.append(body)
+            et = bool((body.get("chat_template_kwargs") or {}).get("enable_thinking", True))
+            # Simulate vLLM-Omni 0.32 Qwen3Parser without prompt_token_ids check:
+            # enable_thinking=True routes tokens with no new </think> to delta.reasoning;
+            # enable_thinking=False routes them to delta.content.
+            delta_field = "reasoning" if et else "content"
+            token_text = "NO" if body.get("max_tokens") == 4 else "你好！"
+            lines = [
+                _sse_json({"choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": None}]}),
+                _sse_json({"choices": [{"index": 0, "delta": {delta_field: token_text}, "finish_reason": None}]}),
+                _sse_json({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}),
+                b"data: [DONE]\n\n",
+            ]
+            return httpx.Response(200, content=b"".join(lines), headers={"content-type": "text/event-stream"})
+
+        async with httpx.AsyncClient(base_url=opts.base_url, transport=httpx.MockTransport(_handler_qwen3_032_parser)) as cl:
+            be_sp = VllmOmniAudioBackend(opts, cfg_srp, client=cl)
+            ctx_sp = TurnContext(messages=[{"role": "user", "content": "你好"}], lang="zh")
+            for kind in ("answer", "opener", "think", "final", "correction"):
+                got = "".join([
+                    p.text
+                    async for p in be_sp.stream_speak(
+                        ctx_sp,
+                        kind=kind,
+                        thought="简短思考。",
+                        spoken="",
+                        prompt_note="继续回答。",
+                        max_tokens=16,
+                        temperature=0.3,
+                    )
+                ])
+                self.assertEqual(got, "你好！", f"stream_speak kind={kind} lost content under Qwen3 parser")
+            probe_ans = await be_sp.probe_once(ctx_sp, thought="简短思考。", question="YES or NO?")
+            self.assertEqual(probe_ans, "NO")
+
+        self.assertEqual(len(speak_reqs), 6)
+        for req_body in speak_reqs:
+            self.assertFalse(req_body["chat_template_kwargs"]["enable_thinking"])
+            self.assertTrue(req_body["continue_final_message"])
+            self.assertFalse(req_body["add_generation_prompt"])
+            self.assertIn("</think>", req_body["messages"][-1]["content"])
+        # Confirm stream_think itself still sends enable_thinking=True
+        self.assertTrue(seen_bodies[0]["chat_template_kwargs"]["enable_thinking"])
 
 
 if __name__ == "__main__":
