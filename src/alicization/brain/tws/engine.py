@@ -39,9 +39,11 @@ from alicization.brain.tws.pace import (
     CONFLICT_CHECK,
     CORRECTION_ASK,
     FINAL_NOTE,
+    FINAL_NOTE_TOOLS,
     GATE_CHECKS,
     GATE_SAID,
     LIMIT_NOTE,
+    LIMIT_NOTE_TOOLS,
     MID,
     MID_INLINE,
     OPEN_NOTE,
@@ -770,8 +772,24 @@ class TwsTurnEngine:
                 search_start = max(sent_pos, min_cut_pos)
                 if search_start >= len(pipe.committed):
                     return None
-                rel_cut = last_segment_mark(pipe.committed[search_start:], pipe.committed[:search_start], marks)
-                cut = ((search_start - sent_pos) + rel_cut) if rel_cut > 0 else 0
+                comma_min = self.cfg.comma_min_chars
+                if comma_min > 0 and _has_substantive() and ("," in marks or "，" in marks):
+                    strong_marks = "".join(c for c in marks if c not in ",，")
+                    rel_strong = (
+                        last_segment_mark(pipe.committed[search_start:], pipe.committed[:search_start], strong_marks)
+                        if strong_marks
+                        else 0
+                    )
+                    strong_cut = ((search_start - sent_pos) + rel_strong) if rel_strong > 0 else 0
+                    if strong_cut >= self.cfg.emit_min_chars:
+                        cut = strong_cut
+                    else:
+                        rel_any = last_segment_mark(pipe.committed[search_start:], pipe.committed[:search_start], marks)
+                        any_cut = ((search_start - sent_pos) + rel_any) if rel_any > 0 else 0
+                        cut = any_cut if any_cut >= max(self.cfg.emit_min_chars, comma_min) else 0
+                else:
+                    rel_cut = last_segment_mark(pipe.committed[search_start:], pipe.committed[:search_start], marks)
+                    cut = ((search_start - sent_pos) + rel_cut) if rel_cut > 0 else 0
             if not cut:
                 return None
             if not drain and cut < self.cfg.emit_min_chars:
@@ -2024,9 +2042,10 @@ class TwsTurnEngine:
                 cancelled_model_calls += 1
 
         try:
-            # Optional speak_first opener before waiting on F (suppressed after barge-in cut or when tool_choice is mandatory)
-            if self.cfg.first_segment == "speak_first" and (ctx.after_cut or requires_tool):
-                opener_status = "suppressed_required_tool" if requires_tool else "suppressed_after_cut"
+            # Optional speak_first opener before waiting on F (suppressed only when tool_choice is mandatory;
+            # way-A in-place continuation no longer needs legacy after_cut suppression after barge-in).
+            if self.cfg.first_segment == "speak_first" and requires_tool:
+                opener_status = "suppressed_required_tool"
                 pace.open(0)
             elif self.cfg.first_segment == "speak_first" and not pace.opened and not cancelled.is_set():
                 opener_attempted = True
@@ -2377,7 +2396,7 @@ class TwsTurnEngine:
 
             # Main cooperative scheduling loop while F is thinking
             while not cancelled.is_set() and f_still_thinking():
-                reason = None if (ctx.after_cut or requires_tool) else pace.reason(f_tokens)
+                reason = None if requires_tool else pace.reason(f_tokens)
                 buffered_s, pending_segs = monitor.schedule_state()
                 tau = _current_tau()
                 watermark_ok = (buffered_s <= tau or not _has_substantive()) and pending_segs < self.cfg.max_pending_segments
@@ -2681,7 +2700,10 @@ class TwsTurnEngine:
             if not cancelled.is_set():
                 finish_reason = None  # Fresh completion reason for independent Path B generation (RT-P1-12)
                 fb = self.clock()
-                note = FINAL_NOTE[lang] if f_closed_by == "model" else LIMIT_NOTE[lang]
+                if eff_tools:
+                    note = FINAL_NOTE_TOOLS[lang] if f_closed_by == "model" else LIMIT_NOTE_TOOLS[lang]
+                else:
+                    note = FINAL_NOTE[lang] if f_closed_by == "model" else LIMIT_NOTE[lang]
                 spoken_prefix = _continuation_spoken_prefix(pipeline, sent_pos)
                 audible_said_final = _emitted_text()
                 toks_acc = 0

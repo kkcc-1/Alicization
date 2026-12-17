@@ -660,12 +660,12 @@ class TestTwsUdsLoopbackBargeInAndWatermark(unittest.IsolatedAsyncioTestCase):
                     await asyncio.wait_for(f_stream_closed.wait(), timeout=1.0)
                     self.assertEqual(backend.active_generations, 0)
 
-                    # Turn 2: after_cut=True -> A must NOT speak while F is still thinking
+                    # Turn 2: after_cut=True under way-A still allows mid-thought TWS (no legacy fallback to TBS)
                     mid_before = mid_call_count
                     res2: RespondResult | None = None
                     async for item in client.respond(
                         None,
-                        [{"role": "user", "text": "旧问题"}, {"role": "assistant", "text": "先说第一段"}],
+                        [{"role": "user", "text": "旧问题"}, {"role": "assistant", "text": "先说第一段 [interrupted by user]"}],
                         user_text="等等，换个新问题",
                         language="zh",
                         after_cut=True,
@@ -676,8 +676,8 @@ class TestTwsUdsLoopbackBargeInAndWatermark(unittest.IsolatedAsyncioTestCase):
 
                     assert res2 is not None
                     self.assertFalse(res2.cancelled)
-                    self.assertEqual(mid_call_count, mid_before)  # zero mid-thought A calls when after_cut=True
-                    self.assertEqual(res2.text, "完整思考后的回答。")
+                    self.assertGreater(mid_call_count, mid_before)  # way-A continues mid-thought TWS after barge-in
+                    self.assertIn("完整思考后的回答。", res2.text)
                 finally:
                     client.close()
                     if server._server is not None:
@@ -769,7 +769,7 @@ class TestTwsSpeakFirst(unittest.IsolatedAsyncioTestCase):
             self.assertIn("made_s", c0)
             self.assertIn("f_prefix_text", c0)
 
-            # Turn with after_cut=True MUST suppress speak_first opener completely
+            # Turn with after_cut=True under way-A still fires speak_first opener seamlessly
             clauses2: list[str] = []
             res2 = await engine.run(
                 TurnContext(messages=[{"role": "user", "content": "Wait, new question."}], lang="en", after_cut=True),
@@ -780,8 +780,8 @@ class TestTwsSpeakFirst(unittest.IsolatedAsyncioTestCase):
                 on_tool_call=lambda _c: asyncio.sleep(0),
                 on_event=lambda _n, _d: asyncio.sleep(0),
             )
-            self.assertEqual(opener_calls, 1)  # no opener fired when after_cut=True
-            self.assertEqual(res2.metrics["opening_chars"], 0)
+            self.assertEqual(opener_calls, 2)  # way-A preserves speak_first after barge-in
+            self.assertGreater(res2.metrics["opening_chars"], 0)
             await backend.aclose()
 
     async def test_dynamic_opener_aborts_cleanly_when_f_finishes_before_first_opener_token(self) -> None:
@@ -5584,6 +5584,85 @@ class TestTwsSpeakFirst(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(pf_k2.push('{x:0,"name":"outer","arguments":{"name":"f","arguments":{}}') + pf_k2.flush(), "")
         self.assertTrue(pf_k2.tool_rejected)
         self.assertFalse(pf_k2.in_call)
+
+    async def test_twinfin_vllm_lessons_regressions(self) -> None:
+        """Verify TwinFin vLLM-Omni実机避坑 fixes: closed-assistant normalization, comma_min_chars, tool FINAL_NOTE, brevity relaxation."""
+        from alicization.brain.openai_worker import _relax_brevity_for_tws
+        from alicization.brain.tws.backends import StreamPiece, normalize_closed_assistant
+        from alicization.brain.tws.pace import FINAL_NOTE_TOOLS
+
+        # 1) normalize_closed_assistant aligns whitespace with Jinja |trim & avoids blank lines inside <think>
+        self.assertEqual(
+            normalize_closed_assistant(thought="  step1\n", note=" note ", style=" style ", spoken=" Hello  "),
+            "<think>\nstep1\nnote\nstyle\n</think>\n\nHello",
+        )
+        self.assertEqual(
+            normalize_closed_assistant(thought="", note="", style="style", spoken="   "),
+            "<think>\nstyle\n</think>\n\n",
+        )
+
+        # 2) relax_brevity_prompt strips length-compression cues while keeping voice persona intact
+        zh_p = "你是爱丽丝。用一两句轻松简短的口语回答。不要写表情。"
+        zh_r = _relax_brevity_for_tws(zh_p)
+        self.assertIn("爱丽丝", zh_r)
+        self.assertNotIn("一两句", zh_r)
+        self.assertNotIn("简短", zh_r)
+        en_p = "You are Alice. Answer in one or two short casual spoken sentences without emoji."
+        en_r = _relax_brevity_for_tws(en_p)
+        self.assertIn("Alice", en_r)
+        self.assertNotIn("short", en_r.lower())
+
+        # 3) FINAL_NOTE_TOOLS used when tools are offered + comma_min_chars=16 prevents chopping short commas after first segment
+        seen_final_notes: list[str] = []
+
+        class _NoteAndCommaBackend:
+            async def stream_think(self, ctx, *, max_tokens, temperature):
+                yield StreamPiece(reasoning="第一步先看条件。", tokens=10)
+                await asyncio.sleep(0.06)
+                yield StreamPiece(reasoning="第二步确认。", tokens=10, think_closed=True, finish_reason="stop")
+
+            async def stream_speak(self, ctx, *, kind, thought, spoken, prompt_note, max_tokens, temperature):
+                if kind == "think":
+                    yield StreamPiece(text="第一段先说完。", tokens=8, finish_reason="stop")
+                    return
+                seen_final_notes.append(prompt_note)
+                # Stream short comma chunks followed by a full sentence end
+                yield StreamPiece(text="哈哈，", tokens=2)
+                yield StreamPiece(text="行，", tokens=2)
+                yield StreamPiece(text="我马上帮你查。", tokens=6, finish_reason="stop")
+
+            async def probe_once(self, ctx, *, thought, question):
+                return "NO"
+
+            async def aclose(self):
+                pass
+
+        tools_search = [{"type": "function", "function": {"name": "web_search", "parameters": {"type": "object"}}}]
+        cfg_c = TwsConfig(
+            enabled=True,
+            protocol="vllm_omni_chat",
+            mid_style="inline_think",
+            first_think_tokens=4,
+            think_first_tokens=6,
+            pace_tokens=50,
+            pace_max_tokens=100,
+            emit_min_chars=4,
+            comma_min_chars=16,
+            poll_interval_s=0.005,
+        ).validate()
+        clauses_c: list[str] = []
+        await TwsTurnEngine(_NoteAndCommaBackend(), cfg_c).run(
+            TurnContext(messages=[{"role": "user", "content": "查一下天气"}], lang="zh", tools=tools_search),
+            user_text="查一下天气",
+            monitor=PlaybackMonitor(),
+            cancelled=asyncio.Event(),
+            on_clause=lambda tx, *_a: asyncio.sleep(0, result=clauses_c.append(tx)),
+            on_tool_call=lambda *_a: asyncio.sleep(0),
+            on_event=lambda *_a: asyncio.sleep(0),
+        )
+        self.assertEqual(seen_final_notes, [FINAL_NOTE_TOOLS["zh"]])
+        # Short commas ("哈哈，" / "行，") after first segment were merged instead of chopped into 3-char TTS calls
+        self.assertEqual(clauses_c, ["第一段先说完。", "哈哈，行，我马上帮你查。"])
 
 
 if __name__ == "__main__":

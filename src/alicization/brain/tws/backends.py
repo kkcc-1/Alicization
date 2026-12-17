@@ -940,6 +940,29 @@ class VllmCompletionBackend:
         return "".join(out).strip()
 
 
+def normalize_closed_assistant(
+    *,
+    thought: str,
+    note: str = "",
+    style: str = "",
+    spoken: str = "",
+    think_open: str = "<think>",
+    think_close: str = "</think>",
+) -> str:
+    """Format a closed in-place assistant message aligned with Jinja ``|trim`` & ``continue_final_message=True``.
+
+    Jinja chat templates (including ``fishaudio/realtime1-mini-thinker`` and Qwen3.x) strip outer whitespace
+    on ``content`` and ``reasoning_content``. Normalizing here avoids blank lines inside ``<think>`` and
+    trailing-space mismatches when continuing the final assistant message in place.
+    """
+    inner_parts = [p.strip() for p in (thought, note, style) if p and p.strip()]
+    inner = "\n".join(inner_parts)
+    spoken_clean = spoken.strip() if spoken else ""
+    if inner:
+        return f"{think_open}\n{inner}\n{think_close}\n\n{spoken_clean}"
+    return f"{think_open}\n\n{think_close}\n\n{spoken_clean}"
+
+
 # ------------------------------------------------------------------ 2) Local vLLM-Omni /v1/chat/completions (Realtime1-Mini-Thinker)
 class VllmOmniAudioBackend:
     """Native Audio LLM dual-stream backend over local open-source vLLM-Omni ``/v1/chat/completions``.
@@ -1513,15 +1536,31 @@ class VllmOmniAudioBackend:
         prompt_note = _sanitize_chatml_text(prompt_note, btoks)
         lang = norm_lang(ctx.lang)
         if kind == "answer":
-            return base + [{"role": "assistant", "content": f"{t_open}\n{SPOKEN_STYLE[lang]}\n{t_close}\n\n"}], True, True
+            body = normalize_closed_assistant(
+                thought="", style=SPOKEN_STYLE[lang], spoken="", think_open=t_open, think_close=t_close
+            )
+            return base + [{"role": "assistant", "content": body}], True, True
         if kind == "opener":
-            return base + [{"role": "assistant", "content": f"{t_open}\n{prompt_note}\n{SPOKEN_STYLE[lang]}\n{t_close}\n\n"}], True, True
+            body = normalize_closed_assistant(
+                thought="", note=prompt_note, style=SPOKEN_STYLE[lang], spoken="", think_open=t_open, think_close=t_close
+            )
+            return base + [{"role": "assistant", "content": body}], True, True
         if kind == "final":
-            return base + [{"role": "assistant", "content": f"{t_open}\n{thought}\n{prompt_note}\n{SPOKEN_STYLE[lang]}\n{t_close}\n\n{spoken}"}], True, True
+            body = normalize_closed_assistant(
+                thought=thought, note=prompt_note, style=SPOKEN_STYLE[lang], spoken=spoken,
+                think_open=t_open, think_close=t_close,
+            )
+            return base + [{"role": "assistant", "content": body}], True, True
         if kind == "correction":
-            return base + [{"role": "assistant", "content": f"{t_open}\n{thought}\n{prompt_note}\n{t_close}\n\n"}], True, True
+            body = normalize_closed_assistant(
+                thought=thought, note=prompt_note, spoken="", think_open=t_open, think_close=t_close
+            )
+            return base + [{"role": "assistant", "content": body}], True, True
         # kind == "think" (mid-thought fork, inline_think only)
-        return base + [{"role": "assistant", "content": f"{t_open}\n{thought}\n{prompt_note}\n{t_close}\n\n{spoken}"}], True, True
+        body = normalize_closed_assistant(
+            thought=thought, note=prompt_note, spoken=spoken, think_open=t_open, think_close=t_close
+        )
+        return base + [{"role": "assistant", "content": body}], True, True
 
     async def stream_speak(
         self,

@@ -57,10 +57,22 @@ FINAL_NOTE = {
     "en": "Thinking is complete. Answer briefly in spoken words: give the key reason in one or two sentences, state the conclusion, and stop. Do not repeat what you already said; if anything said earlier was wrong, clearly correct it.",
 }
 
+FINAL_NOTE_TOOLS = {
+    "zh": "思考已完成。如需调用可用工具查询或执行操作，请直接发起工具调用；否则用口语简短讲清关键理由并给出结论，前面已说的内容不要重复，说错了就明确纠正。",
+    "ja": "思考が完了しました。利用可能なツールの呼び出しが必要であれば直接ツールを呼び出してください。不要であれば自然な話し言葉で要点を簡潔に答えて結論を出し、既出の内容は繰り返さず誤りがあれば訂正してください。",
+    "en": "Thinking is complete. If an available tool is needed to look up or perform the request, invoke the tool directly; otherwise answer briefly in spoken words with the key reason and conclusion, without repeating what you already said (correcting any earlier mistake clearly).",
+}
+
 LIMIT_NOTE = {
     "zh": "思考达到上限并已截断。根据已有思考尽量补完，用口语简短回答并给出结论，说完就结束；前面已经说过的不要重复，说错了就明确纠正。",
     "ja": "思考が上限に達したため区切られました。これまでの思考からできる範囲で補い、自然な話し言葉で簡潔に結論まで答えて終えてください。すでに話した内容は繰り返さず、誤りがあればはっきり訂正してください。",
     "en": "Thinking hit its limit and stopped. Complete the answer concisely from what you have in spoken words, give the conclusion, and stop. Do not repeat what was already said; correct any earlier mistake clearly.",
+}
+
+LIMIT_NOTE_TOOLS = {
+    "zh": "思考达到上限并已截断。如果当前仍需调用可用工具来查证或执行，请直接发起工具调用；否则根据已有思考用口语简短给出结论，前面已说过的不要重复，说错了就明确纠正。",
+    "ja": "思考が上限に達したため区切られました。確認や実行に利用可能なツールが必要であれば直接ツールを呼び出し、不要であればこれまでの思考から自然な話し言葉で簡潔に結論を答えてください。既出の内容は繰り返さず誤りがあれば訂正してください。",
+    "en": "Thinking hit its limit and stopped. If an available tool is needed to verify or act, invoke the tool directly; otherwise complete the answer concisely in spoken words from what you have without repeating what was already said (correcting any earlier mistake clearly).",
 }
 
 # ------------------------------------------------------------------ Mid-thought prompts (user-turn style)

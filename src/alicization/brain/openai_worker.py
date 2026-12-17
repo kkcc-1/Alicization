@@ -50,6 +50,7 @@ import heapq
 import itertools
 import logging
 import os
+import re
 import time
 import unicodedata
 from dataclasses import dataclass, field
@@ -429,6 +430,31 @@ def _swap_reminder_head(cur_reminder: str, old_head: str, new_head: str) -> str:
     if not oh:
         return "\n".join(x for x in (nh, cur) if x)
     return "\n".join(x for x in (nh, cur) if x)
+
+
+_BREVITY_RELAX_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"用一两句轻松简短的口语回答[。.]?"), "用轻松自然的口语进行实时语音回答。"),
+    (re.compile(r"[，,、\s]*一两句话[。.]?"), "。"),
+    (re.compile(r"一文か二文で答え、長い説明はしないでください[。.]?"), "自然な話し言葉でリアルタイムに音声で返事をしてください。"),
+    (re.compile(r"タメ口で一文か二文[。.]?"), "タメ口で自然な話し言葉。"),
+    (re.compile(r"日本語で短く自然に、話し言葉で返事をしてください[。.]?"), "日本語で自然な話し言葉で返事をしてください。"),
+    (re.compile(r"Answer in one or two short casual spoken sentences", re.IGNORECASE), "Answer in natural, casual spoken conversation"),
+    (re.compile(r",\s*one or two sentences\.", re.IGNORECASE), "."),
+    (re.compile(r"\b(?:keep replies?|be)\s+(?:very\s+)?(?:short|brief|concise)\b", re.IGNORECASE), "speak naturally as in a live voice call"),
+)
+
+
+def _relax_brevity_for_tws(text: str) -> str:
+    """Relax length-compression cues in persona/reminder prompts for thinking TWS brains.
+
+    Preserves voice-call identity (preventing text-chat hallucinations) while avoiding
+    system-prompt ``short``/``concise`` instructions that collapse ``<think>`` depth by ~40%.
+    Spoken conciseness remains enforced on the Articulation (A) side via ``SPOKEN_STYLE``.
+    """
+    out = text
+    for pat, repl in _BREVITY_RELAX_PATTERNS:
+        out = pat.sub(repl, out)
+    return out
 
 
 class OpenAIBrainWorker:
@@ -854,8 +880,20 @@ class OpenAIBrainWorker:
             max_output_tokens = max(1, int(self.cfg.max_tokens_floor))
         tool_note = (DEFAULT_TOOL_NOTES.get(lang, DEFAULT_TOOL_NOTE)
                      if self.cfg.tool_note == DEFAULT_TOOL_NOTE else self.cfg.tool_note)
+        msg_req: dict[str, Any] = req
+        if self.cfg.tws.relax_brevity_prompt:
+            msg_req = dict(req)
+            persona_raw = msg_req.get("persona")
+            if isinstance(persona_raw, str) and persona_raw:
+                msg_req["persona"] = _relax_brevity_for_tws(persona_raw)
+            else:
+                from alicization.brain.chat_messages import DEFAULT_PERSONA
+                msg_req["persona"] = _relax_brevity_for_tws(DEFAULT_PERSONA)
+            rem_raw = msg_req.get("reminder")
+            if isinstance(rem_raw, str) and rem_raw:
+                msg_req["reminder"] = _relax_brevity_for_tws(rem_raw)
         msgs = build_messages(
-            req,
+            msg_req,
             user_text=user_text,
             audio16k=send_audio,
             reminder_role=self.cfg.reminder_role,

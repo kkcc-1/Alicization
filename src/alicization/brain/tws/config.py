@@ -149,9 +149,11 @@ class TwsConfig:
     max_segment_tokens: int = 28                # hard token cap per mid-thought A call
     max_continuation_tokens: int = 256          # token cap for final continuation after F closes
     emit_min_chars: int = 4                     # minimum committed chars before emitting a mid-call clause
+    comma_min_chars: int = 0                    # post-first-segment min chars before splitting on commas (0 => emit_min_chars)
     hold_chars: int = 48                        # SpokenText emphasis hold cap
     spoken_v2: bool = True                      # table-safe & unmatched-emphasis-safe SpokenText
     math_speech: bool = True                    # spoken LaTeX / arithmetic conversion
+    relax_brevity_prompt: bool = False          # strip short/concise directives from system/reminder so <think> depth does not collapse
 
     # Sampling overrides (None -> inherit request sampling / safe defaults)
     f_temperature: float | None = None          # Formulation sampling temperature (default 0.6)
@@ -198,7 +200,7 @@ class TwsConfig:
             raise ValueError(f"tws.first_segment must be one of {sorted(FIRST_SEGMENTS)}, got {self.first_segment!r}")
         for name in (
             "enabled", "tau_auto", "spoken_v2", "math_speech", "content_gate",
-            "correct_said", "prompt_prefills_think_open",
+            "correct_said", "prompt_prefills_think_open", "relax_brevity_prompt",
         ):
             val = getattr(self, name)
             if not isinstance(val, bool):
@@ -220,6 +222,8 @@ class TwsConfig:
             val = getattr(self, name)
             if isinstance(val, bool) or not isinstance(val, int) or val <= 0:
                 raise ValueError(f"tws.{name} must be a positive integer, got {val!r}")
+        if isinstance(self.comma_min_chars, bool) or not isinstance(self.comma_min_chars, int) or self.comma_min_chars < 0:
+            raise ValueError(f"tws.comma_min_chars must be a non-negative integer, got {self.comma_min_chars!r}")
         for name in ("tau_seconds", "tau_margin", "seconds_per_char", "stream_read_timeout_s", "abort_timeout_s", "poll_interval_s"):
             val = getattr(self, name)
             if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):

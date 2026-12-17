@@ -20,7 +20,7 @@ backend:
   read_timeout_s: 120
   extra_body: {}
 sampling_keys: [temperature, top_p, top_k, repetition_penalty, seed]
-reminder_role: system
+reminder_role: user           # realtime1-mini-thinker chat_template raises on a non-first system message
 language_enforcement:
   regex: false
 asr:
@@ -49,13 +49,15 @@ tws:
   tau_auto: true
   tau_margin: 0.3
   max_pending_segments: 2
-  first_min_segment_tokens: 4
-  min_segment_tokens: 12
+  first_min_segment_tokens: 8
+  min_segment_tokens: 16
   max_segment_tokens: 28
   max_continuation_tokens: 256
-  emit_min_chars: 4
+  emit_min_chars: 8
+  comma_min_chars: 16
   spoken_v2: true
   math_speech: true
+  relax_brevity_prompt: true
   f_temperature: 0.6
   a_temperature: 0.3
   content_gate: false

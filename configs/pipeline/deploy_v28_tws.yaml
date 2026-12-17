@@ -12,6 +12,11 @@
 extends: deploy_v28_proactive_companion.yaml
 name: deploy_v28_tws
 
+controller:
+  # Explicit model-side interruption tag (replaces ellipsis "……" without polluting UI subtitles;
+  # avoids mid-turn amnesia and cross-language bleed on barge-in follow-ups).
+  history_interrupted_suffix: " [interrupted by user]"
+
 brains:
   default: ${DEPLOY_DEFAULT_BRAIN:-qwen38}
   ping_ttl_s: 3
