@@ -42,7 +42,7 @@ BRAIN_ID = re.compile(r"^[a-z0-9_-]{1,32}$")
 ARCHS = frozenset({"cascade", "audio"})
 ITEM_KEYS = frozenset({"id", "arch", "label", "note", "socket", "brain_transcribes", "tools", "office", "spoken_time",
                        "controller", "copilot", "persona_profile", "identity_guard", "echo_guard", "transcript_hint",
-                       "gate_host"})
+                       "gate_host", "reason_tool"})
 # per-brain controller overrides (PLAN.md 3.1: only brain_transcribes for now)
 CONTROLLER_KEYS = frozenset({"brain_transcribes"})
 SECTION_KEYS = frozenset({"default", "items", "ping_ttl_s", "ping_timeout_s"})
@@ -58,6 +58,7 @@ class BrainSpec:
     brain_transcribes: bool = False
     tools: bool = True            # offer the harness tools to this brain
     office: bool = True           # offer the office tools (session / mail excerpts) and send their earlier results
+    reason_tool: bool = True      # offer the external harness think/triage tool (set False for native TWS brains)
     spoken_time: bool = False     # Japanese clock line also gives the spoken date/time (measured per brain)
     audio: AudioBrainSettings | None = None   # audio brains: co-pilot / persona profile / guards (None = none)
     # API host the worker sends this brain's replies to (e.g. api.deepseek.com for the flash brain): from the request
@@ -95,7 +96,8 @@ def _spec(raw: Any) -> BrainSpec:
     bt = ctl.get("brain_transcribes", raw.get("brain_transcribes", arch == "cascade"))
     return BrainSpec(id=bid, arch=arch, label=str(raw.get("label") or bid), socket=str(raw["socket"]),
                      note=str(raw.get("note") or ""), brain_transcribes=bool(bt), tools=bool(raw.get("tools", True)),
-                     office=bool(raw.get("office", True)), spoken_time=bool(raw.get("spoken_time", False)),
+                     office=bool(raw.get("office", True)), reason_tool=bool(raw.get("reason_tool", True)),
+                     spoken_time=bool(raw.get("spoken_time", False)),
                      audio=parse_settings(raw, bid), gate_host=_gate_host(raw, bid))
 
 

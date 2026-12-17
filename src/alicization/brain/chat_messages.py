@@ -61,10 +61,20 @@ TOOL_CALL_RE = re.compile(r"<tool_call>\s*(.*?)\s*(?:</tool_call>|$)", re.S)
 
 def wav_b64(audio16k: np.ndarray, sr: int = 16000) -> str:
     """16-bit PCM WAV, base64 (the ``input_audio`` part of an OpenAI chat message)."""
-    import soundfile as sf
-
     buf = io.BytesIO()
-    sf.write(buf, np.clip(audio16k, -1.0, 1.0), sr, format="WAV", subtype="PCM_16")
+    try:
+        import soundfile as sf
+
+        sf.write(buf, np.clip(audio16k, -1.0, 1.0), sr, format="WAV", subtype="PCM_16")
+    except ImportError:
+        import wave
+
+        pcm16 = (np.clip(audio16k, -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
+        with wave.open(buf, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(sr)
+            wf.writeframes(pcm16)
     return base64.b64encode(buf.getvalue()).decode("ascii")
 
 

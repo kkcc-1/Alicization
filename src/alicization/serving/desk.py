@@ -48,7 +48,8 @@ class DeskSession:
         if self.registry is not None and self.brain_id is not None:
             spec = self.registry[self.brain_id]
             ctl.set_brain(spec.id, ctl.understand, brain_transcribes=spec.brain_transcribes, tools=spec.tools,
-                         office=spec.office, spoken_time=spec.spoken_time, **self._audio_args(spec))
+                         office=spec.office, spoken_time=spec.spoken_time, reason_tool=spec.reason_tool,
+                         **self._audio_args(spec))
         if self.catalog is not None:
             self._apply_persona()
         if self.voices is not None and hasattr(ctl, "set_voice_overrides"):
@@ -132,7 +133,8 @@ class DeskSession:
         spec = self.registry[bid]
         self.brain_id = bid
         self.ctl.set_brain(spec.id, client, brain_transcribes=spec.brain_transcribes, tools=spec.tools,
-                         office=spec.office, spoken_time=spec.spoken_time, **self._audio_args(spec))
+                         office=spec.office, spoken_time=spec.spoken_time, reason_tool=spec.reason_tool,
+                         **self._audio_args(spec))
         return "ok"
 
     def _audio_args(self, spec: Any) -> dict[str, Any]:

@@ -1,0 +1,62 @@
+# B5-TWS (Speak-First, vLLM-Omni): Native Audio LLM -> fishaudio/realtime1-mini-thinker on local vLLM-Omni.
+# Reads raw 16 kHz user audio directly (no ASR in between), emits a brief non-conclusive opener in parallel
+# with <think> formulation for ultra-low TTFA, then streams paced mid-thought clauses and final conclusion
+# over OpenAI /v1/chat/completions (input_audio + continue_final_message + Automatic Prefix Caching).
+# Server launcher: scripts/serve_realtime1_thinker.sh (open-source vLLM-Omni with configs/vllm_omni_realtime1_tws.yaml).
+name: b5_realtime1_thinker_tws_spkfirst
+mode: audio
+server:
+  script: scripts/serve_realtime1_thinker.sh
+  gpu: 0
+  port: 18883
+  gmu: 0.85
+  env: {MODEL: fishaudio/realtime1-mini-thinker, SERVED_NAME: realtime1-mini-thinker}
+backend:
+  base_url: http://127.0.0.1:18883/v1
+  model: realtime1-mini-thinker
+  api_key_env: null
+  supports_audio: true
+  connect_timeout_s: 5
+  read_timeout_s: 120
+  extra_body: {}
+sampling_keys: [temperature, top_p, top_k, repetition_penalty, seed]
+reminder_role: system
+language_enforcement:
+  regex: false
+asr:
+  socket: null                # optional W1a ASR worker for overlap / page transcript
+  via_backend: false
+normalize: true
+max_concurrency: 8
+stop: []
+warmup: false
+
+tws:
+  enabled: true
+  protocol: vllm_omni_chat
+  mid_style: inline_think     # keeps <think> in the final assistant turn so chat templates never strip it
+  tool_format: qwen3_coder
+  think_mode: auto            # audio turns without text always think; short text greetings skip <think>
+  first_segment: speak_first
+  opening: ""                 # empty => context-aware model opener; set opening_by_lang for 0ms fixed opening
+  opener_max_tokens: 32
+  first_think_tokens: 120
+  think_first_tokens: 160
+  pace_tokens: 80
+  pace_max_tokens: 128
+  max_think_tokens: 2048
+  tau_seconds: 1.2
+  tau_auto: true
+  tau_margin: 0.3
+  max_pending_segments: 2
+  first_min_segment_tokens: 4
+  min_segment_tokens: 12
+  max_segment_tokens: 28
+  max_continuation_tokens: 256
+  emit_min_chars: 4
+  spoken_v2: true
+  math_speech: true
+  f_temperature: 0.6
+  a_temperature: 0.3
+  content_gate: false
+  correct_said: false

@@ -56,7 +56,6 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
-import soundfile as sf
 import yaml
 
 from alicization.asr.prior import apply_short_prior
@@ -66,6 +65,14 @@ from alicization.brain.chat_messages import build_messages, force_regex, parse_r
 from alicization.brain.clauses import ClauseSegmenter
 from alicization.brain.echo_guard import is_bare_reply, may_be_bare, retry_note
 from alicization.brain.openai_stream import BackendOptions, ChatStream, KeepWarm, ToolCallAccumulator, UpstreamError
+from alicization.brain.tws import (
+    PlaybackMonitor,
+    TurnContext,
+    TwsBackend,
+    TwsConfig,
+    TwsTurnEngine,
+    build_tws_backend,
+)
 from alicization.ipc.uds import RequestContext, UdsServer, WorkerClient
 
 log = logging.getLogger("openai_worker")
@@ -126,6 +133,7 @@ class BrainConfig:
     reasoning_effort: str | None = None         # optional OpenAI/DeepSeek reasoning_effort ("minimal"|"low"|"medium"|"high"|"max")
     strip_think_tags: bool = False              # strip inline <think>...</think> blocks from streamed content
     pass_reasoning_content: bool = False        # echo reasoning_content back on same-turn assistant tool_calls (DeepSeek thinking mode)
+    tws: TwsConfig = field(default_factory=TwsConfig)  # Training-Free Think-While-Speaking dual-stream config
 
     @classmethod
     def load(cls, path: str) -> "BrainConfig":
@@ -159,6 +167,7 @@ class BrainConfig:
             reasoning_effort=d.get("reasoning_effort"),
             strip_think_tags=bool(d.get("strip_think_tags", False)),
             pass_reasoning_content=bool(d.get("pass_reasoning_content", False)),
+            tws=TwsConfig.from_dict(d.get("tws")),
 )
 
 
@@ -169,6 +178,8 @@ def load_audio(req: dict[str, Any]) -> np.ndarray | None:
         sr = int(req.get("sample_rate", 16000))
         a = np.frombuffer(base64.b64decode(req["audio_b64"]), dtype="<i2").astype(np.float32) / 32767.0
     elif req.get("audio_path"):
+        import soundfile as sf
+
         a, sr = sf.read(req["audio_path"], dtype="float32")
         if a.ndim > 1:
             a = a[:, 0]
@@ -268,32 +279,55 @@ THINK_CLOSE = "</think>"
 
 
 class ThinkTagFilter:
-    """Strips inline ``<think>...</think>`` blocks across streamed deltas so thinking tokens never reach TTS."""
+    """Strips inline ``<think>...</think>`` blocks (including nested spans) across streamed deltas so thinking never reaches TTS (RT-P1-13)."""
 
     def __init__(self, enabled: bool = True) -> None:
         self.enabled = enabled
-        self.in_think = False
+        self._depth = 0
         self.pending = ""
         self.stripped_chars = 0
+        self.last_push_entered_think = False
+
+    @property
+    def in_think(self) -> bool:
+        return self._depth > 0
+
+    @in_think.setter
+    def in_think(self, val: bool) -> None:
+        self._depth = 1 if val else 0
 
     def push(self, piece: str) -> str:
+        self.last_push_entered_think = self._depth > 0
         if not self.enabled or not piece:
             return piece
         s = self.pending + piece
         self.pending = ""
         out: list[str] = []
         while s:
-            if self.in_think:
+            if self._depth > 0:
+                self.last_push_entered_think = True
                 end = s.find(THINK_CLOSE)
+                nested_open = s.find(THINK_OPEN)
+                if nested_open >= 0 and (end < 0 or nested_open < end):
+                    self.stripped_chars += nested_open + len(THINK_OPEN)
+                    self._depth += 1
+                    s = s[nested_open + len(THINK_OPEN) :]
+                    continue
                 if end >= 0:
                     self.stripped_chars += end
-                    self.in_think = False
-                    s = s[end + len(THINK_CLOSE):].lstrip("\r\n")
+                    self._depth -= 1
+                    s = s[end + len(THINK_CLOSE) :]
+                    if self._depth == 0:
+                        s = s.lstrip("\r\n")
                     continue
-                j = s.rfind("<")
-                if j >= 0 and THINK_CLOSE.startswith(s[j:]):
-                    self.stripped_chars += j
-                    self.pending = s[j:]
+                hold = 0
+                for tag in (THINK_CLOSE, THINK_OPEN):
+                    for k in range(1, len(tag)):
+                        if s.endswith(tag[:k]):
+                            hold = max(hold, k)
+                if hold:
+                    self.stripped_chars += len(s) - hold
+                    self.pending = s[-hold:]
                 else:
                     self.stripped_chars += len(s)
                 break
@@ -301,14 +335,18 @@ class ThinkTagFilter:
             if start >= 0:
                 if start:
                     out.append(s[:start])
-                self.in_think = True
-                s = s[start + len(THINK_OPEN):]
+                self._depth = 1
+                self.last_push_entered_think = True
+                s = s[start + len(THINK_OPEN) :]
                 continue
-            j = s.rfind("<")
-            if j >= 0 and THINK_OPEN.startswith(s[j:]):
-                if j:
-                    out.append(s[:j])
-                self.pending = s[j:]
+            hold = 0
+            for k in range(1, len(THINK_OPEN)):
+                if s.endswith(THINK_OPEN[:k]):
+                    hold = max(hold, k)
+            if hold:
+                if len(s) > hold:
+                    out.append(s[:-hold])
+                self.pending = s[-hold:]
                 break
             out.append(s)
             break
@@ -318,7 +356,7 @@ class ThinkTagFilter:
         if not self.enabled:
             return ""
         s, self.pending = self.pending, ""
-        if self.in_think:
+        if self._depth > 0:
             self.stripped_chars += len(s)
             return ""
         return s
@@ -394,7 +432,8 @@ def _swap_reminder_head(cur_reminder: str, old_head: str, new_head: str) -> str:
 
 
 class OpenAIBrainWorker:
-    def __init__(self, cfg: BrainConfig, stream: ChatStream | None = None):
+    def __init__(self, cfg: BrainConfig, stream: ChatStream | None = None,
+                 tws_backend: TwsBackend | None = None):
         if cfg.mode not in ("audio", "cascade"):
             raise ValueError(f"mode must be audio or cascade, not {cfg.mode!r}")
         if cfg.mode == "audio" and not cfg.backend.supports_audio:
@@ -406,6 +445,29 @@ class OpenAIBrainWorker:
         self.gate = PriorityGate(cfg.max_concurrency)
         self._asr: WorkerClient | None = None
         self._asr_lock = asyncio.Lock()
+        self.tws_backend: TwsBackend | None = None
+        self.tws_engine: TwsTurnEngine | None = None
+        if cfg.tws.enabled:
+            cfg.tws.validate()
+            if cfg.mode == "audio" and cfg.tws.protocol != "vllm_omni_chat":
+                raise ValueError(
+                    f"audio-mode worker with tws.enabled requires tws.protocol='vllm_omni_chat', got {cfg.tws.protocol!r}"
+                )
+            self.tws_backend = tws_backend or build_tws_backend(
+                cfg.backend,
+                cfg.tws,
+                sampling_keys=cfg.sampling_keys,
+            )
+            self.tws_engine = TwsTurnEngine(self.tws_backend, cfg.tws)
+
+    async def aclose(self) -> None:
+        self.keepwarm.close()
+        if self.tws_backend is not None:
+            await self.tws_backend.aclose()
+        await self.chat.aclose()
+        if self._asr is not None:
+            self._asr.close()
+            self._asr = None
 
     # -- ASR proxy --------------------------------------------------------------------------------
     async def _asr_client(self) -> WorkerClient:
@@ -758,7 +820,8 @@ class OpenAIBrainWorker:
 
         # bare_retry (brain/echo_guard.py): a whole reply that is only a bare 「Xですね。」 or stops at a comma is generated
         # once more with a note; nothing of the first try has been sent (its short first clause was held back).
-        retry = bool(req.get("bare_retry"))
+        # Disabled in TWS mode where early clauses stream while thinking is still in progress.
+        retry = bool(req.get("bare_retry")) and self.tws_engine is None
         if not await self._generate(ctx, st, req, user_text, send_audio, lang, hold=retry):
             return
         first_text = self.normalize(st["text_raw"], lang)
@@ -770,14 +833,136 @@ class OpenAIBrainWorker:
                   seg=ClauseSegmenter(first_fragment_tokens=st["seg"].first_fragment_tokens))
         await self._generate(ctx, st, req, user_text, send_audio, lang, hold=False)
 
+    async def _generate_tws(self, ctx: RequestContext, st: dict[str, Any], req: dict[str, Any],
+                            user_text: str | None, send_audio: np.ndarray | None, lang: str) -> None:
+        """Training-Free Think-While-Speaking dual-stream generation path."""
+        assert self.tws_engine is not None
+        t0 = st["t0"]
+        tools = req.get("tools") or None
+        tool_choice = req.get("tool_choice")
+        sampling = dict(req.get("sampling") or DEFAULT_SAMPLING)
+        max_output_tokens: int | None = None
+        if "max_new_tokens" in req and req.get("max_new_tokens") is not None:
+            req_max_new = int(req["max_new_tokens"])
+            eff_tools = None if tool_choice == "none" else tools
+            if eff_tools:
+                req_max_new = max(req_max_new, self.cfg.tool_max_tokens)
+            if self.cfg.max_tokens_floor > 0:
+                req_max_new = max(req_max_new, self.cfg.max_tokens_floor)
+            max_output_tokens = max(1, req_max_new)
+        elif self.cfg.max_tokens_floor > 0:
+            max_output_tokens = max(1, int(self.cfg.max_tokens_floor))
+        tool_note = (DEFAULT_TOOL_NOTES.get(lang, DEFAULT_TOOL_NOTE)
+                     if self.cfg.tool_note == DEFAULT_TOOL_NOTE else self.cfg.tool_note)
+        msgs = build_messages(
+            req,
+            user_text=user_text,
+            audio16k=send_audio,
+            reminder_role=self.cfg.reminder_role,
+            tool_note=tool_note,
+            include_reasoning=self.cfg.pass_reasoning_content,
+        )
+        turn_ctx = TurnContext(
+            messages=msgs,
+            lang=lang,
+            tools=tools,
+            tool_choice=tool_choice,
+            max_output_tokens=max_output_tokens,
+            stream_usage=bool(self.cfg.stream_usage),
+            audio16k=send_audio,
+            sampling=sampling,
+            stop=self.cfg.stop,
+            after_cut=bool(req.get("after_cut")),
+        )
+        monitor = PlaybackMonitor(seconds_per_char=self.cfg.tws.seconds_per_char)
+        ctx.set_playback_callback(monitor.update_from_controller)
+        st["prep_ms"] = (time.monotonic() - t0) * 1000.0
+        st["enforcement"] = [f"tws:{self.cfg.tws.protocol}"]
+        t_llm = time.monotonic()
+        delivered_clauses: list[str] = []
+
+        from alicization.brain.tws.engine import _join_emitted_clauses
+
+        async def _on_clause(text: str, index: int, tokens: int, final: bool) -> None:
+            now = time.monotonic()
+            ms = (now - t0) * 1000.0
+            if st.get("llm_first_token_ms") is None:
+                st["llm_first_token_ms"] = (now - t_llm) * 1000.0
+            delivered_clauses.append(text)
+            # Incrementally preserve delivered clauses so cancellation never loses emitted speech (R10-P1-07).
+            st["text_raw"] = _join_emitted_clauses(delivered_clauses)
+            st["pieces"] += 1
+            st["clause_ms"].append(ms)
+            payload: dict[str, Any] = dict(event="clause", text=text, index=index, tokens=tokens, ms=ms)
+            if final:
+                payload["final"] = True
+            await ctx.emit(**payload)
+
+        async def _on_tool_call(call: dict[str, Any]) -> None:
+            now = time.monotonic()
+            if st.get("llm_first_token_ms") is None:
+                st["llm_first_token_ms"] = (now - t_llm) * 1000.0
+            st["tool_calls"].append(call)
+            await ctx.emit(event="tool_call", call_id=call["id"], **{k: v for k, v in call.items() if k != "id"})
+
+        async def _on_event(name: str, data: dict[str, Any]) -> None:
+            if name == "first_token":
+                if st.get("first_token_ms") is None:
+                    st["first_token_ms"] = float(data.get("ms") or (time.monotonic() - t0) * 1000.0)
+                    await ctx.emit(event="first_token", ms=st["first_token_ms"])
+            elif name == "clause_end":
+                await ctx.emit(event="clause_end", index=int(data.get("index", 0)))
+            else:
+                await ctx.emit(event=name, **data)
+
+        try:
+            await ctx.emit(event="tws_ready", protocol=self.cfg.tws.protocol)
+            res = await self.tws_engine.run(
+                turn_ctx,
+                user_text=user_text,
+                monitor=monitor,
+                cancelled=ctx.cancelled,
+                on_clause=_on_clause,
+                on_tool_call=_on_tool_call,
+                on_event=_on_event,
+                normalizer=self.normalize,
+            )
+            st["text_raw"] = res.text_raw
+            st["finish_reason"] = res.finish_reason
+            st["flushed"] = True
+            if res.usage:
+                st["usage"] = res.usage
+            if res.reasoning:
+                st["reasoning_chars"] = len(res.reasoning)
+                st["reasoning_parts"] = [res.reasoning]
+            st["tws"] = res.metrics
+        finally:
+            if not st.get("flushed") and delivered_clauses and not st.get("text_raw"):
+                st["text_raw"] = _join_emitted_clauses(delivered_clauses)
+            ctx.set_playback_callback(None)
+
     async def _generate(self, ctx: RequestContext, st: dict[str, Any], req: dict[str, Any], user_text: str | None,
                         send_audio: np.ndarray | None, lang: str, hold: bool = False) -> bool:
         """One LLM request, streamed as clauses. With ``hold`` (bare_retry), clauses wait while the reply so far is
         short enough to be a whole bare reply (brain/echo_guard.MAX_BARE_CHARS), and a reply that ends bare
         (is_bare_reply) with no tool call is not sent at all: returns True (the caller asks again). Otherwise False,
         everything sent."""
+        if self.tws_engine is not None:
+            await self._generate_tws(ctx, st, req, user_text, send_audio, lang)
+            return False
         t0 = st["t0"]
-        tools = req.get("tools") or None
+        from alicization.brain.tws.backends import resolve_effective_tools
+        from alicization.brain.tws.spoken import all_json_values_finite
+
+        raw_tools = req.get("tools") or None
+        eff_tools, eff_tool_choice, offered_tool_names = resolve_effective_tools(raw_tools, req.get("tool_choice"))
+        tools = eff_tools
+        requires_tool = eff_tool_choice == "required" or isinstance(eff_tool_choice, dict)
+        required_tool_name = (
+            str((eff_tool_choice.get("function") or {}).get("name") or "").strip()
+            if isinstance(eff_tool_choice, dict)
+            else None
+        )
         sampling = req.get("sampling") or {}
         prefix = self.cfg.prefixes.get(sampling.get("first_script") or "") if sampling.get("first_script") else None
         tool_note = (DEFAULT_TOOL_NOTES.get(lang, DEFAULT_TOOL_NOTE)
@@ -786,6 +971,8 @@ class OpenAIBrainWorker:
                               tool_note=tool_note, assistant_prefix=prefix,
                               include_reasoning=self.cfg.pass_reasoning_content)
         params = self._params(req, tools)
+        if eff_tool_choice is not None and (tools or eff_tool_choice == "none"):
+            params["tool_choice"] = eff_tool_choice
         enforcement = []
         if sampling.get("first_script") or sampling.get("ban_script"):
             enforcement.append("instruction")
@@ -801,7 +988,13 @@ class OpenAIBrainWorker:
         body = self.chat.body(msgs, **params)
 
         seg: ClauseSegmenter = st["seg"]
-        think_filt = ThinkTagFilter(enabled=self.cfg.strip_think_tags)
+        from alicization.brain.tws.spoken import PublicTextFilter, parse_tool_calls_from_text
+
+        pub_filt: PublicTextFilter | None = (
+            PublicTextFilter(open_tag=THINK_OPEN, close_tag=THINK_CLOSE, controls=())
+            if self.cfg.strip_think_tags
+            else None
+        )
         filt = ToolTextFilter()
         acc = ToolCallAccumulator()
         st["prep_ms"] = (time.monotonic() - t0) * 1000
@@ -846,9 +1039,30 @@ class OpenAIBrainWorker:
 
         async def emit_calls(calls: list[dict[str, Any]]) -> None:
             for c in calls:
-                st["tool_calls"].append(c)
+                name = c.get("name")
+                args_val = c.get("arguments")
+                if not isinstance(name, str) or name.strip() not in offered_tool_names:
+                    continue
+                if isinstance(args_val, dict) and not all_json_values_finite(args_val):
+                    continue
+                norm_c = {**c, "name": name.strip()}
+                st["tool_calls"].append(norm_c)
                 # ``id`` of an IPC frame is the request id, so the streamed frame carries the call id as ``call_id``
-                await ctx.emit(event="tool_call", call_id=c["id"], **{k: v for k, v in c.items() if k != "id"})
+                await ctx.emit(event="tool_call", call_id=norm_c["id"], **{k: v for k, v in norm_c.items() if k != "id"})
+
+        tainted_tc_indices: set[int] = set()
+        deferred_tcs: list[Any] = []
+
+        def _taint_legacy_tcs(tcs_in: list[Any]) -> None:
+            for tc in tcs_in:
+                idx_tc = getattr(tc, "index", 0)
+                tainted_tc_indices.add(idx_tc)
+                if hasattr(acc, "_emitted") and isinstance(acc._emitted, set):
+                    acc._emitted.add(idx_tc)
+                if hasattr(acc, "_calls") and isinstance(acc._calls, dict):
+                    acc._calls.pop(idx_tc, None)
+                if hasattr(acc, "_order") and isinstance(acc._order, list) and idx_tc in acc._order:
+                    acc._order.remove(idx_tc)
 
         if prefix:
             await speak(prefix)   # the model continues it; it is part of the reply
@@ -859,34 +1073,98 @@ class OpenAIBrainWorker:
                 st["reasoning_chars"] += len(d.reasoning)
                 st["reasoning_parts"].append(d.reasoning)
             if d.content:
-                visible = think_filt.push(d.content)
-                if visible:
-                    await speak(filt.push(visible))
-            if d.tool_calls:
+                if pub_filt is not None:
+                    # Envelope-aware reasoning + tool filter preserves literal `<think>` inside tool arguments verbatim (R14-RT-P1-02).
+                    visible = pub_filt.push(d.content)
+                    if visible:
+                        await speak(visible)
+                else:
+                    await speak(filt.push(d.content))
+            if pub_filt is not None:
+                def_b = pub_filt.definitely_blocks_structured_tools
+                unres = pub_filt.has_unresolved_prefix
+                ent_b = bool(d.content and pub_filt.last_push_entered_blocked)
+                if d.finish_reason == "length" or def_b or ent_b:
+                    if deferred_tcs:
+                        _taint_legacy_tcs(deferred_tcs)
+                        deferred_tcs.clear()
+                    if (d.finish_reason == "length" or def_b) and d.tool_calls:
+                        _taint_legacy_tcs(list(d.tool_calls))
+                if d.finish_reason != "length" and not def_b:
+                    if unres:
+                        if d.tool_calls:
+                            deferred_tcs.extend(d.tool_calls)
+                    elif d.tool_calls or deferred_tcs:
+                        batch_tcs = [tc for tc in (*deferred_tcs, *(d.tool_calls or ())) if getattr(tc, "index", 0) not in tainted_tc_indices]
+                        deferred_tcs.clear()
+                        if batch_tcs:
+                            await first("tool")
+                            await release()
+                            if not acc.started:
+                                await self._flush_text(ctx, st, filt, lang)   # what was said before the call is spoken now
+                            for tc in batch_tcs:
+                                await emit_calls(acc.add(tc))
+            elif d.tool_calls and d.finish_reason != "length":
                 await first("tool")
                 await release()
                 if not acc.started:
-                    tail_think = think_filt.flush()
-                    if tail_think:
-                        await speak(filt.push(tail_think))
-                    await self._flush_text(ctx, st, filt, lang)   # what was said before the call is spoken now
+                    await self._flush_text(ctx, st, filt, lang)
                 for tc in d.tool_calls:
                     await emit_calls(acc.add(tc))
             if d.finish_reason:
                 st["finish_reason"] = d.finish_reason
-        tail_think = think_filt.flush()
-        if tail_think:
-            await speak(filt.push(tail_think))
-        st["reasoning_chars"] += think_filt.stripped_chars
-        await speak(filt.flush())
-        if st.get("finish_reason") != "length":
-            await emit_calls(acc.finish_all())
-        if filt.in_call:   # backend left a raw <tool_call> in the text: parse it here
-            raw = parse_raw_tool_call(filt.captured)
-            if raw:
-                await emit_calls([{"id": f"call_text_{len(st['tool_calls'])}", "name": raw["name"],
-                                   "arguments": raw["arguments"] if isinstance(raw["arguments"], dict) else None,
-                                   "source": "text"}])
+        if pub_filt is not None:
+            tail_pub = pub_filt.flush(drop_partial_tool=(st.get("finish_reason") == "length"))
+            if tail_pub:
+                await speak(tail_pub)
+            blocked_at_eof = pub_filt.definitely_blocks_structured_tools
+            if not blocked_at_eof and deferred_tcs and st.get("finish_reason") != "length":
+                batch_tcs = [tc for tc in deferred_tcs if getattr(tc, "index", 0) not in tainted_tc_indices]
+                deferred_tcs.clear()
+                if batch_tcs:
+                    await first("tool")
+                    await release()
+                    if not acc.started:
+                        await self._flush_text(ctx, st, filt, lang)
+                    for tc in batch_tcs:
+                        await emit_calls(acc.add(tc))
+            deferred_tcs.clear()
+            if st.get("finish_reason") != "length":
+                await emit_calls(acc.finish_all())
+            if (
+                not pub_filt.tool_filter.rejected
+                and pub_filt.tool_filter.in_call
+                and pub_filt.tool_filter.captured
+                and offered_tool_names
+                and st.get("finish_reason") != "length"
+            ):
+                await release()
+                await self._flush_text(ctx, st, filt, lang)
+                parsed_txt_calls = parse_tool_calls_from_text(
+                    pub_filt.tool_filter.captured,
+                    eff_tools,
+                    require_complete=True,
+                )
+                await emit_calls(parsed_txt_calls)
+        else:
+            await speak(filt.flush())
+            if st.get("finish_reason") != "length":
+                await emit_calls(acc.finish_all())
+            if filt.in_call and offered_tool_names and st.get("finish_reason") != "length":
+                await release()
+                await self._flush_text(ctx, st, filt, lang)
+                raw = parse_raw_tool_call(filt.captured)
+                if raw and isinstance(raw.get("name"), str) and raw["name"].strip() in offered_tool_names:
+                    raw_args = raw["arguments"] if isinstance(raw["arguments"], dict) else None
+                    if raw_args is None or all_json_values_finite(raw_args):
+                        await emit_calls([{"id": f"call_text_{len(st['tool_calls'])}", "name": raw["name"].strip(),
+                                           "arguments": raw_args,
+                                           "source": "text"}])
+        if requires_tool and not ctx.cancelled.is_set():
+            if not st["tool_calls"] or (
+                required_tool_name and not any(c.get("name") == required_tool_name for c in st["tool_calls"])
+            ):
+                raise UpstreamError(f"required tool_choice={eff_tool_choice!r} was not satisfied by model output")
         if (hold and not st["tool_calls"] and not st["clause_ms"] and st.get("finish_reason") == "stop"
                 and not ctx.cancelled.is_set() and is_bare_reply(self.normalize(st["text_raw"], lang))):
             return True               # nothing was sent: the caller asks once more
@@ -986,12 +1264,12 @@ class OpenAIBrainWorker:
         work = asyncio.create_task(_consume())
         stop = asyncio.create_task(ctx.cancelled.wait())
         error: str | None = None
+        abort_s = self.cfg.tws.abort_timeout_s if self.cfg.tws.enabled else 3.0
+        from alicization.brain.tws.engine import _bounded_await_task
         try:
             await asyncio.wait({work, stop}, return_when=asyncio.FIRST_COMPLETED)
             if not work.done():
-                work.cancel()
-                with contextlib.suppress(asyncio.CancelledError, Exception):
-                    await work
+                await _bounded_await_task(work, timeout_s=abort_s, cancel_first=True)
             elif work.exception() is not None:
                 e = work.exception()
                 error = str(e) if isinstance(e, UpstreamError) else f"{type(e).__name__}: {e}"
@@ -1021,12 +1299,12 @@ class OpenAIBrainWorker:
         work = asyncio.create_task(self.respond(ctx, st))
         stop = asyncio.create_task(ctx.cancelled.wait())
         error: str | None = None
+        abort_s = self.cfg.tws.abort_timeout_s if self.cfg.tws.enabled else 3.0
+        from alicization.brain.tws.engine import _bounded_await_task
         try:
             await asyncio.wait({work, stop}, return_when=asyncio.FIRST_COMPLETED)
             if not work.done():
-                work.cancel()       # closes the upstream HTTP stream (httpx context exits)
-                with contextlib.suppress(asyncio.CancelledError, Exception):
-                    await work
+                await _bounded_await_task(work, timeout_s=abort_s, cancel_first=True)
             elif work.exception() is not None:
                 e = work.exception()
                 error = str(e) if isinstance(e, UpstreamError) else f"{type(e).__name__}: {e}"
@@ -1070,6 +1348,8 @@ class OpenAIBrainWorker:
             timing["bare_retry"] = st["bare_retry"]     # request field bare_retry: the first try was bare, asked again
         if st.get("cut_switch") is not None:
             timing["cut_switch"] = st["cut_switch"]     # request field cut_switch only
+        if st.get("tws") is not None:
+            timing["tws"] = st["tws"]                   # Training-Free TWS dual-stream metrics
         fields = dict(text=self.normalize(st["text_raw"], lang), text_raw=st["text_raw"], cancelled=cancelled,
                       tool_calls=st["tool_calls"], finish_reason=finish, timing=timing, usage=st["usage"])
         if st.get("reasoning_parts"):
@@ -1112,10 +1392,14 @@ async def serve(args: argparse.Namespace) -> None:
     server = UdsServer(args.socket, worker.handle, on_activity=worker.keepwarm.touch)
     worker.keepwarm.attached = lambda: server.connections
     await server.start()
-    log.info("brain %s (mode=%s, model=%s, asr=%s, keepwarm=%s) listening on %s", cfg.name, cfg.mode,
+    log.info("brain %s (mode=%s, model=%s, asr=%s, tws=%s, keepwarm=%s) listening on %s", cfg.name, cfg.mode,
              cfg.backend.model, cfg.asr_socket or "-",
+             cfg.tws.protocol if cfg.tws.enabled else "off",
              f"{cfg.backend.keepwarm_s:g}s" if worker.keepwarm.enabled else "off", args.socket)
-    await server.serve_forever()
+    try:
+        await server.serve_forever()
+    finally:
+        await worker.aclose()
 
 
 def main() -> None:

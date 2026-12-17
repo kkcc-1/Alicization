@@ -1,0 +1,57 @@
+# Local V28 Proactive Companion with switchable Training-Free Think-While-Speaking (TWS) brains.
+#
+# Extends the standard V28 companion profile without mutating any default or benchmark configs:
+#   - qwen38                 : existing fast non-thinking local Qwen3.8-27B (default unchanged unless overridden)
+#   - qwen38_tws             : local Qwen3.8-27B with Training-Free TWS (open-source vLLM /v1/completions)
+#   - qwen38_tws_spkfirst    : local Qwen3.8-27B with speak-first TWS (open-source vLLM /v1/completions)
+#   - realtime1_tws          : local fishaudio/realtime1-mini-thinker Audio LLM with TWS (open-source vLLM-Omni)
+#   - realtime1_tws_spkfirst : local fishaudio/realtime1-mini-thinker Audio LLM speak-first TWS (open-source vLLM-Omni)
+#
+# Switch brains live from the web UI brain selector, or set DEPLOY_DEFAULT_BRAIN=qwen38_tws / realtime1_tws.
+# Launch workers via scripts/brain_stack.sh start b2_local_qwen38_tws / b5_realtime1_thinker_tws.
+extends: deploy_v28_proactive_companion.yaml
+name: deploy_v28_tws
+
+brains:
+  default: ${DEPLOY_DEFAULT_BRAIN:-qwen38}
+  ping_ttl_s: 3
+  items:
+    - id: qwen38
+      arch: cascade
+      label: Qwen3.8-27B
+      note: 本地快答 · 默认
+      socket: ${DESK_DEPLOY:-./deploy}/s/brains/qwen38/brain.sock
+      brain_transcribes: true
+      spoken_time: true
+    - id: qwen38_tws
+      arch: cascade
+      label: Qwen3.8-27B · 边想边说
+      note: 本地 vLLM · 文本双流 TWS
+      socket: ${DESK_DEPLOY:-./deploy}/s/brains/b2_local_qwen38_tws/brain.sock
+      brain_transcribes: true
+      spoken_time: true
+      reason_tool: false        # native <think> replaces external reason.triage / think tool
+    - id: qwen38_tws_spkfirst
+      arch: cascade
+      label: Qwen3.8-27B · 先开口 TWS
+      note: 本地 vLLM · 文本先开口低延迟
+      socket: ${DESK_DEPLOY:-./deploy}/s/brains/b2_local_qwen38_tws_spkfirst/brain.sock
+      brain_transcribes: true
+      spoken_time: true
+      reason_tool: false
+    - id: realtime1_tws
+      arch: audio
+      label: Realtime1-Mini · 边想边说
+      note: 本地 Audio LLM · vLLM-Omni TWS
+      socket: ${DESK_DEPLOY:-./deploy}/s/brains/b5_realtime1_thinker_tws/brain.sock
+      brain_transcribes: false
+      tools: true
+      reason_tool: false
+    - id: realtime1_tws_spkfirst
+      arch: audio
+      label: Realtime1-Mini · 先开口 TWS
+      note: 本地 Audio LLM · vLLM-Omni 先开口低延迟
+      socket: ${DESK_DEPLOY:-./deploy}/s/brains/b5_realtime1_thinker_tws_spkfirst/brain.sock
+      brain_transcribes: false
+      tools: true
+      reason_tool: false

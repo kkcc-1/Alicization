@@ -629,7 +629,9 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
     persona_id: str | None = None
     brain_id: str | None = None
     brain_tools: bool = True
+    brain_reason_tool: bool = True
     brain_spoken_time: bool = False
+    _tws_active: dict[str, Any] | None = None
     persona_provider: Any = None
     _turn_model: Any = None          # controller.turn_model (turn/voxturn.TurnModelConfig); None = off
     turn_model_router: Any = None
@@ -1028,6 +1030,7 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
     # ------------------------------------------------------------------ brain / persona selection (desk)
     def set_brain(self, brain_id: str, client: UnderstandClient, *, brain_transcribes: bool,
                   tools: bool = True, office: bool = True, spoken_time: bool = False,
+                  reason_tool: bool = True,
                   audio: AudioBrainSettings | None = None, copilot: Any = None) -> None:
         """Send the next reply to ``client`` (another resident brain worker). The reply in progress keeps its
         worker; history, memory and persona are untouched. ``brain_transcribes`` replaces the config's value for
@@ -1041,12 +1044,13 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
         self.brain_id = brain_id
         self.brain_tools = bool(tools)
         self.brain_office = bool(office)
+        self.brain_reason_tool = bool(reason_tool)
         self.brain_spoken_time = bool(spoken_time)
         self._reply_transcripts = bool(brain_transcribes and self.cfg.use_reply_transcript)
         self._ab_apply(audio, copilot)
         if self.harness is not None:
-            # think (controller.harness.reason) only for a cascade brain with tools
-            self.harness.reason_offered = bool(tools) and self.brain_ab is None
+            # think (controller.harness.reason) only for a cascade brain with tools and reason_tool enabled
+            self.harness.reason_offered = bool(tools) and bool(reason_tool) and self.brain_ab is None
         ab_log = {} if self.brain_ab is None else {"audio_brain": {
             "copilot": (self.brain_ab.copilot or {}).get("mode") if self._ab_copilot_connect else None,
             "persona_profile": self.brain_ab.persona_profile, "identity_guard": self.brain_ab.identity_guard,
@@ -3301,6 +3305,37 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
                          issues=_number_issues(issues), said=resp.text_full)
         return "number_retry"
 
+    def _push_tws_playback_state(self, resp: ResponseRecord | None, *, force: bool = False,
+                                 tts_lead_s: float | None = None) -> None:
+        """Push real downlink playback watermark to an active TWS brain worker (inert for non-TWS brains)."""
+        active = getattr(self, "_tws_active", None)
+        if active is None or resp is None or active.get("response_id") != resp.response_id:
+            return
+        if tts_lead_s is not None and tts_lead_s >= 0:
+            prev = active.get("tts_lead_s")
+            active["tts_lead_s"] = tts_lead_s if prev is None else 0.5 * (prev + tts_lead_s)
+        now = self.clock()
+        if not force and now - float(active.get("last_push_t", 0.0)) < 0.04:
+            return
+        active["last_push_t"] = now
+        client = active.get("client")
+        rid = active.get("rid")
+        if client is None or not rid or not callable(getattr(client, "playback_state", None)):
+            return
+        unplayed_s = max(0, resp.sent_samples - resp.rendered_samples) / DOWNLINK_RATE
+        pending_clauses = sum(1 for c in resp.clauses if c.end_sample is None and not c.skipped)
+        payload = {
+            "unplayed_s": round(unplayed_s, 3),
+            "pending_clauses": pending_clauses,
+            "seen_clauses": len(resp.clauses),
+            "tts_lead_s": round(float(active.get("tts_lead_s") or 0.0), 3),
+        }
+        try:
+            task = asyncio.get_running_loop().create_task(client.playback_state(rid, **payload))
+            task.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
+        except RuntimeError:
+            pass
+
     async def _respond_once(self, resp: ResponseRecord, epoch: int, audio: np.ndarray | None,
                             text_history: list[dict[str, str]], lang: str, resp_t0: float, forced: bool,
                             cont: Continuation | None = None, rewrite: str | None = None,
@@ -3480,6 +3515,7 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
                              text=item.text, clause_index=c.index, tokens=item.tokens)
             assert self._clause_queue is not None
             await self._clause_queue.put((c, item.final))
+            self._push_tws_playback_state(resp)
             if c.index == 0 and self._addr is not None and resp.kind == "user":
                 self._addr_reply_progress(resp.turn_id, "first_clause")   # addressee.judge_start: the TTS has it now
 
@@ -3656,6 +3692,8 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
             rgate.arm(lambda: und.cancel(rid))
         if self.cfg.perf_trace:
             extra["perf_trace"] = True
+        if cont is None and resp.kind == "user" and self._cut_switch_pending(resp.turn_id) is not None:
+            extra["after_cut"] = True
         try:
             persona_sent = self.system_prompt()
             if cont is None and resp.kind == "user":
@@ -3761,6 +3799,21 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
                     # the earfix correction of the early transcript (request field addressee_frames)
                     if self._addr is not None and cont is None and resp.kind == "user":
                         self._addr_on_frame(resp.turn_id, item)
+                elif isinstance(item, dict) and item.get("event") == "tws_ready":
+                    self._tws_active = {
+                        "client": und,
+                        "rid": rid,
+                        "response_id": resp.response_id,
+                        "last_push_t": 0.0,
+                        "tts_lead_s": None,
+                    }
+                    self._push_tws_playback_state(resp, force=True)
+                elif isinstance(item, dict) and item.get("event") in ("tws_think_start", "tws_step"):
+                    self.session.log(
+                        str(item["event"]),
+                        response_id=resp.response_id,
+                        **{k: v for k, v in item.items() if k not in ("id", "event")},
+                    )
                 elif isinstance(item, dict) and item.get("event") == "asr_conf":
                     # the transcription's confidence (request field asr_conf: controller.addressee.asr_conf only)
                     if self._addr is not None and cont is None and resp.kind == "user":
@@ -4013,6 +4066,8 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
             await und.cancel(rid)
             return await self._ab_on_redo(resp, e)
         finally:
+            if getattr(self, "_tws_active", None) is not None and self._tws_active.get("rid") == rid:
+                self._tws_active = None
             if gate is not None:
                 self._harness_triage_close(resp, gate)
             if rgate is not None:
@@ -4401,6 +4456,8 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
                                 self._split_first_audio(resp)
                         if clause.t_first_audio is None:
                             clause.t_first_audio = self.clock()
+                            if clause.t_text is not None:
+                                self._push_tws_playback_state(resp, tts_lead_s=max(0.0, clause.t_first_audio - clause.t_text))
                         resp.inflight_sent_samples = max(resp.inflight_sent_samples, sent + n_s)
                         await self.sink.send_audio(epoch, resp.audio_handle, seq, sent, chunk)
                         seq += 1
@@ -4686,6 +4743,8 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
                                 self._split_first_audio(resp)   # addressee.split.hold_draft_until_audio
                         if clause.t_first_audio is None:
                             clause.t_first_audio = self.clock()
+                            if clause.t_text is not None:
+                                self._push_tws_playback_state(resp, tts_lead_s=max(0.0, clause.t_first_audio - clause.t_text))
                         if resp.stop_v is not None and resp.stop_v != getattr(self, "_stop_version", 0):
                             if pro_cached is None:
                                 await tts.cancel(rid)            # (addressee.split) the stop button since it began
@@ -4708,9 +4767,11 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
                         sent += ev.n_samples
                         resp.sent_samples = sent
                         self._refresh_local_gpu_qos()
+                        self._push_tws_playback_state(resp)
                         _maybe_prefetch()
                     elif isinstance(ev, TtsResult):
                         clause.end_sample = sent
+                        self._push_tws_playback_state(resp, force=True)
                         if ev.error:
                             clause.tts_error = True
                             tts_clause_err = str(ev.error)
@@ -5030,6 +5091,7 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
                 if not ack.get("provisional"):
                     r_existing.prune_pcm_cache()
                 self._refresh_local_gpu_qos()
+                self._push_tws_playback_state(r_existing)
 
     # ------------------------------------------------------------------ prefix cache pre-warming (OPT-3)
     def _cancel_prefix_prime(self) -> None:

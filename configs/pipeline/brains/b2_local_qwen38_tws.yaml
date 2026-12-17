@@ -1,0 +1,57 @@
+# B2-TWS: ASR text -> Qwen3.8-27B on local vLLM with Training-Free Think-While-Speaking.
+# Reuses the existing local vLLM server on :18882 (--enable-prefix-caching) with zero extra VRAM.
+# Uses /v1/completions with deterministic ChatML so F (<think>) and A forks share 95%+ KV prefix cache.
+name: b2_local_qwen38_tws
+mode: cascade
+server:
+  script: scripts/serve_local_llm.sh
+  gpu: 0
+  port: 18882
+  gmu: 0.40
+  env: {MODEL: Qwen/Qwen3.8-27B, SERVED_NAME: qwen3.8-27b}
+backend:
+  base_url: http://127.0.0.1:18882/v1
+  model: qwen3.8-27b
+  api_key_env: null
+  supports_audio: false
+  connect_timeout_s: 3
+  read_timeout_s: 60
+  extra_body: {}
+sampling_keys: [temperature, top_p, top_k, repetition_penalty, seed]
+reminder_role: user
+language_enforcement:
+  regex: false
+asr:
+  socket: null                # W1a ASR worker (BRAIN_ASR_SOCKET); requests may carry user_text instead
+normalize: true
+max_concurrency: 8
+stop: ["\n\n\n"]
+warmup: false
+
+tws:
+  enabled: true
+  protocol: vllm_completions
+  mid_style: user_turn
+  tool_format: qwen3_coder
+  think_mode: auto            # skip <think> for short greetings; think-while-speaking on real queries
+  first_segment: think_first
+  first_think_tokens: 120
+  think_first_tokens: 180
+  pace_tokens: 64
+  pace_max_tokens: 112
+  max_think_tokens: 1536
+  tau_seconds: 1.2
+  tau_auto: true
+  tau_margin: 0.3
+  max_pending_segments: 2
+  first_min_segment_tokens: 4
+  min_segment_tokens: 12
+  max_segment_tokens: 28
+  max_continuation_tokens: 256
+  emit_min_chars: 4
+  spoken_v2: true
+  math_speech: true
+  f_temperature: 0.6
+  a_temperature: 0.3
+  content_gate: false         # opt-in mid-thought verification (adds 1-2 single-token probes)
+  correct_said: false         # opt-in post-think conflict check + 1-sentence correction

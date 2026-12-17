@@ -119,7 +119,8 @@ class UnderstandClient:
                       asr_conf: bool = False, asr_conf_all: bool = False,
                       persona_guard: dict[str, Any] | None = None,
                       ctx_patch: dict[str, Any] | None = None,
-                      perf_trace: bool = False
+                      perf_trace: bool = False,
+                      after_cut: bool = False
 ) -> AsyncIterator[Clause | RespondResult | dict[str, Any]]:
         """Yields ``dict(event="first_token")``, ``Clause`` items, other event dicts (e.g.
         ``{event: "tool_call", id, name, arguments}``) and finally ``RespondResult``.
@@ -217,6 +218,8 @@ class UnderstandClient:
             fields["ctx_patch"] = ctx_patch
         if perf_trace:
             fields["perf_trace"] = True
+        if after_cut:
+            fields["after_cut"] = True
         streamed_calls: list[dict[str, Any]] = []
         async for item in self._c.request("respond", rid=rid, **fields):
             if not isinstance(item, dict):
@@ -279,6 +282,9 @@ class UnderstandClient:
 
     async def patch(self, request_id: str, **fields: Any) -> None:
         await self._c.patch(request_id, **fields)
+
+    async def playback_state(self, request_id: str, **fields: Any) -> None:
+        await self._c.playback_state(request_id, **fields)
 
     async def prime(self, history: list[dict[str, str]], *, persona: str | None = None,
                     items: list[dict[str, Any]] | None = None, tools: list[dict[str, Any]] | None = None,

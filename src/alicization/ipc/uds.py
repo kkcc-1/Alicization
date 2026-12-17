@@ -36,6 +36,23 @@ class RequestContext:
         self.cancelled = cancel_event
         self._patch_ev: asyncio.Event | None = None
         self._patch_fields: dict[str, Any] | None = None
+        self._playback_cb: Callable[[dict[str, Any]], None] | None = None
+        self._last_playback: dict[str, Any] | None = None
+
+    def set_playback_callback(self, cb: Callable[[dict[str, Any]], None] | None) -> None:
+        """Register an out-of-band callback for ``op=playback_state`` watermark updates (TWS)."""
+        self._playback_cb = cb
+        if cb is not None and self._last_playback is not None:
+            cb(dict(self._last_playback))
+
+    def offer_playback_state(self, fields: dict[str, Any]) -> bool:
+        """Deliver an out-of-band playback watermark update without blocking UDS reads."""
+        state = dict(fields or {})
+        self._last_playback = state
+        if self._playback_cb is not None:
+            self._playback_cb(state)
+            return True
+        return False
 
     def expect_patch(self) -> None:
         """Arm an out-of-band ``op=patch`` delivery slot for this request (called before emitting early transcript)."""
@@ -180,6 +197,12 @@ class UdsServer:
                     ok = tctx.offer_patch(msg.get("fields") or {}) if tctx is not None else False
                     await fw.send_json({"id": rid, "done": True, "patched": ok})
                     continue
+                if op == "playback_state":
+                    target = msg.get("target")
+                    tctx = contexts.get(target)
+                    if tctx is not None:
+                        tctx.offer_playback_state(msg.get("fields") or {})
+                    continue
                 if op == "ping":
                     await fw.send_json({"id": rid, "done": True, "pong": True})
                     continue
@@ -303,6 +326,13 @@ class WorkerClient:
     async def patch(self, target_id: str, **fields: Any) -> None:
         assert self._writer is not None
         await self._writer.send_json({"id": uuid.uuid4().hex, "op": "patch", "target": target_id, "fields": fields})
+
+    async def playback_state(self, target_id: str, **fields: Any) -> None:
+        """Fire-and-forget out-of-band playback watermark update for an active TWS request."""
+        assert self._writer is not None
+        await self._writer.send_json(
+            {"id": uuid.uuid4().hex, "op": "playback_state", "target": target_id, "fields": fields}
+        )
 
     async def call(self, op: str, **fields: Any) -> dict[str, Any]:
         """Convenience for single-response ops."""
