@@ -289,8 +289,6 @@ async def _bounded_await_task(
             if not task.done():
                 task.cancel()
                 _detach_timed_out_task(task)
-                if cleanup_state is not None:
-                    cleanup_state["timed_out"] = True
             raise
         if pending:
             if cleanup_state is not None:
@@ -2030,7 +2028,10 @@ class TwsTurnEngine:
             if not f_task.done():
                 f_cancel_expected = True
             await _bounded_await_task(
-                f_task, timeout_s=abort_s, cancel_first=not f_task.done(), cleanup_state=cleanup_state
+                f_task,
+                timeout_s=abort_s,
+                cancel_first=(not f_task.done() and not f_stream_completed),
+                cleanup_state=cleanup_state,
             )
             if (
                 cancelled.is_set()
