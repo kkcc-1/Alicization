@@ -2813,11 +2813,18 @@ class TwsTurnEngine:
                         rescue_cap = _cap_public_tokens(self.cfg.max_continuation_tokens)
                         if rescue_cap > 0:
                             rb = self.clock()
-                            rescue_note = (
-                                FINAL_NOTE_AFTER_OPENER[lang]
-                                if f_closed_by == "model"
-                                else LIMIT_NOTE_AFTER_OPENER[lang]
-                            )
+                            if eff_tools:
+                                rescue_note = (
+                                    FINAL_NOTE_TOOLS[lang]
+                                    if f_closed_by == "model"
+                                    else LIMIT_NOTE_TOOLS[lang]
+                                )
+                            else:
+                                rescue_note = (
+                                    FINAL_NOTE_AFTER_OPENER[lang]
+                                    if f_closed_by == "model"
+                                    else LIMIT_NOTE_AFTER_OPENER[lang]
+                                )
                             rescue_pipe = _new_pipeline()
                             prev_committed = pipeline.committed
                             pipeline = rescue_pipe
@@ -2827,6 +2834,7 @@ class TwsTurnEngine:
                             r_raw_buf = ""
                             r_raw_deltas: list[str] = []
                             r_emitted_parts: list[str] = []
+                            r_deferred_tcs: list[dict[str, Any]] = []
                             r_finish_reason: str | None = None
                             a_model_calls += 1
                             async with _cancel_preserving_aclosing(
@@ -2872,19 +2880,58 @@ class TwsTurnEngine:
                                         if em is not None:
                                             r_emitted_parts.append(em)
                                             r_toks_acc = 0
+                                    pf_r = rescue_pipe.public_filter
+                                    if piece.finish_reason == "length" or pf_r.definitely_blocks_structured_tools or (piece.text and pf_r.last_push_entered_blocked):
+                                        r_deferred_tcs.clear()
+                                    if piece.finish_reason != "length" and not pf_r.definitely_blocks_structured_tools:
+                                        if pf_r.has_unresolved_prefix:
+                                            if piece.tool_calls:
+                                                r_deferred_tcs.extend(piece.tool_calls)
+                                        else:
+                                            ready_r_tcs = _filter_authorized_tool_calls([*r_deferred_tcs, *piece.tool_calls])
+                                            r_deferred_tcs.clear()
+                                            if ready_r_tcs:
+                                                rescue_pipe.flush_downstream_speech()
+                                                em = await _release_pipeline(
+                                                    rescue_pipe, drain=True, tokens=max(1, r_toks_acc), final_chunk=True
+                                                )
+                                                if em is not None:
+                                                    r_emitted_parts.append(em)
+                                                else:
+                                                    await _signal_clause_end_if_needed(has_tools=True)
+                                                r_toks_acc = 0
+                                                await _emit_tool_calls(ready_r_tcs)
                                     if piece.finish_reason:
                                         r_finish_reason = piece.finish_reason
                                         if not ctx.stream_usage or piece.usage is not None:
                                             break
                             if not cancelled.is_set():
                                 rescue_pipe.seal(drop_partial_tool=(r_finish_reason == "length"))
+                                pending_r_struct = (
+                                    list(r_deferred_tcs)
+                                    if (
+                                        r_deferred_tcs
+                                        and not rescue_pipe.public_filter.definitely_blocks_structured_tools
+                                        and r_finish_reason in ("stop", "tool_calls", "function_call", None)
+                                    )
+                                    else []
+                                )
+                                r_deferred_tcs.clear()
+                                r_text_tools = _flush_parsed_text_tools(
+                                    rescue_pipe, truncated=(r_finish_reason == "length"), fr=r_finish_reason
+                                )
+                                terminal_r_tcs = _filter_authorized_tool_calls(
+                                    [*pending_r_struct, *r_text_tools], enforce_offered=True
+                                )
                                 em_r = await _release_pipeline(
                                     rescue_pipe, drain=True, tokens=max(1, r_toks_acc), final_chunk=True
                                 )
                                 if em_r is not None:
                                     r_emitted_parts.append(em_r)
                                 else:
-                                    await _signal_clause_end_if_needed(has_tools=False)
+                                    await _signal_clause_end_if_needed(has_tools=bool(emitted_calls or terminal_r_tcs))
+                                if terminal_r_tcs:
+                                    await _emit_tool_calls(terminal_r_tcs, enforce_offered=True)
                                 finish_reason = r_finish_reason or finish_reason
                                 # Preserve combined committed text for text_raw traceability
                                 if prev_committed and rescue_pipe.committed:
