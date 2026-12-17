@@ -28,38 +28,34 @@ SPOKEN_STYLE = {
     "en": "Your reply will be read aloud: speak naturally. " + SPOKEN_FORM["en"],
 }
 
-# MPS-style dynamic speak_first opener prompt (delivered as a trailing user turn so models obey strictly)
+# Clean TwinFin-aligned dynamic speak_first opener prompt (natural response to what the user actually said;
+# avoids exam-question framing that could induce hallucinated problems on casual or emotional voice turns).
 OPEN_NOTE = {
     "zh": (
-        "[实时语音模式 · 思考尚未开始] "
-        "只输出一句极短的口语开场铺垫（8到18个字，用用户提问时的语言，除非用户指定了语言），"
-        "自然地用自己的视角切入问题的第一个已知条件或核心话题（切勿逐字照抄原题题干），不要说空泛套话，"
-        "且必须以标点收尾成完整短句（不要停在半截虚词上）。"
-        "硬规则：严禁给出任何结论、判断、对错、是或否、选项、数字、建议或猜测，说完这一个短句立刻结束。"
+        "思考刚开始。只围绕用户刚刚实际说的内容，用用户说的语言（除非用户指定了语言）自然回应一句极短的口语（8到18个字，以标点收尾）；"
+        "如果是闲聊、打招呼或表达情绪，顺着对方的话自然接一句；如果是需要分析或计算的问题，先顺着对方提到的话题自然切入（勿照抄原话），"
+        "不提前给结论或数字，绝不编造用户没提过的话题或题目，说完这句立刻结束。"
     ),
     "ja": (
-        "[リアルタイム音声モード・思考開始前] "
-        "ユーザーの言語（指定があればその言語）で、質問の最初の前提や話題に自分の視点から自然に触れる極短な一文（10〜24文字程度）だけを話してください。"
-        "定型の相槌や質問文の丸写しは避け、必ず句読点で自然な短文として終えてください。"
-        "厳守：結論・正誤・はい/いいえ・選択肢・数値・提案や推測は一切述べず、一文で即座に終えてください。"
+        "思考が始まったところです。ユーザーが実際に話した内容だけを踏まえ、相手の言語（指定があればその言語）で自然な極短の一文（10〜24文字程度、句読点で終える）だけ返してください。"
+        "雑談や感情には自然に受け答えし、考える必要がある質問では触れられた話題から自然に入り（丸写しせず）、"
+        "結論や数値は先に出さず、相手が言っていない話題や問題は絶対に作らないで一文で終えてください。"
     ),
     "en": (
-        "[Real-time voice mode — Step 0 before reasoning finishes] "
-        "Output ONLY one very short spoken opening sentence or clause (6-14 words) in the user's spoken language "
-        "(unless another language was requested) that naturally frames the first given fact or topic in your own words "
-        "(do NOT recite the prompt verbatim) rather than using generic canned filler, and end cleanly with punctuation "
-        "as a complete short phrase (never trail off mid-phrase on words like 'is', 'the', 'to', or 'so'). "
-        "STRICT RULE: Do NOT state any verdict, valid/invalid, yes/no, conclusion, option, number, recommendation, or guess; "
-        "stop immediately after this short sentence or clause."
+        "Thinking has just begun. Respond ONLY to what the user actually said in one very short spoken sentence or clause "
+        "(6-14 words, ending with punctuation, in the user's language unless another was requested). "
+        "If it is casual chat or emotion, reply naturally to what they said; if it is a question requiring analysis, "
+        "briefly frame the topic they brought up in your own words without giving any conclusion, verdict, or number yet. "
+        "Never invent a problem, topic, or numbers the user did not mention; stop right after this short sentence."
     ),
 }
 
-# Short internal guard prefilled inside <think>...</think> on the opener assistant turn so audio/reasoning models
-# do not fall back to post-</think> direct-answer reflexes.
+# Short neutral internal guard prefilled inside <think>...</think> on the opener assistant turn so audio/reasoning
+# models stay grounded in the user's actual turn without jumping to premature reasoning conclusions.
 OPEN_THINK_GUARD = {
-    "zh": "现在还没开始正式推理。我绝不能提前给结论、对错、是或否、数字或建议，只用用户语言说一句极短的铺垫切入第一个已知条件就立刻停。",
-    "ja": "まだ本格的な推論前。結論・正誤・はい/いいえ・数値・提案は絶対に言わず、質問の最初の前提に軽く触れる極短な一言だけで即座に終える。",
-    "en": "Reasoning has not finished yet. I must NOT give any answer, yes/no, validity verdict, number, or recommendation yet; I will only briefly frame the first given fact or topic in 6-12 words in the user's language and stop.",
+    "zh": "思考刚开始。只顺着用户刚才实际说的话自然回应一句极短口语并带标点结束，绝不编造用户没提过的题目或内容；若是分析计算问题先不给结论或数字。",
+    "ja": "思考が始まったばかり。ユーザーが実際に言ったことだけに短く自然に句読点まで返してすぐ終える。言われていない話題や問題は作らず、推論や計算の結論・数値は先に出さない。",
+    "en": "Thinking has just started. Respond briefly and naturally ONLY to what the user actually said, ending cleanly with punctuation; never invent unmentioned topics or problems, and do not give any reasoning conclusion or number yet.",
 }
 
 # ------------------------------------------------------------------ Final continuation notes (F closed)
@@ -70,9 +66,9 @@ FINAL_NOTE = {
 }
 
 FINAL_NOTE_AFTER_OPENER = {
-    "zh": "思考已完成。你刚才只说了一句开场铺垫，还没有给出推理和结论；请直接顺着前面那句话继续往下说，用口语简短讲清关键理由并给出最终结论，切勿留空，也不要重复刚才的开场白；如果刚才说错了就明确纠正。",
-    "ja": "思考が完了しました。先ほどは最初の導入の一言だけで、まだ理由も結論も述べていません。前の発言に自然に続けて、要点を簡潔に話し最終結論まで必ず答えてください（無言で終えず、前の導入は繰り返さず、誤りがあれば訂正してください）。",
-    "en": "Thinking is complete. You have only spoken a brief opening setup and have NOT given the reasoning or final answer yet. Continue directly from what you already said with the key reasoning and clear conclusion in natural spoken words; do not stop empty and do not repeat the opening (correct any earlier mistake clearly).",
+    "zh": "思考已完成。你刚才只说了开头一句话，请直接顺着把真正想回复的内容用口语简短讲完，切勿留空，也不要重复刚才的开头；如果刚才说偏或说错了就明确纠正。",
+    "ja": "思考が完了しました。先ほどは最初のひと言だけなので、続けて本当に伝えたい返事を自然な話し言葉で簡潔に言い切ってください（無言で終えず、最初のひと言は繰り返さず、誤りやずれがあれば訂正してください）。",
+    "en": "Thinking is complete. You have only spoken a brief opening line; continue directly in natural spoken words to finish your actual reply concisely without stopping empty or repeating the opening (clearly correct anything earlier that drifted or was wrong).",
 }
 
 FINAL_NOTE_TOOLS = {
@@ -88,9 +84,9 @@ LIMIT_NOTE = {
 }
 
 LIMIT_NOTE_AFTER_OPENER = {
-    "zh": "思考达到上限并已截断。你刚才只说了一句开场铺垫，还没有给出答案；请直接接着往下说，根据已有思考用口语简短补完关键理由并给出结论，切勿留空，不重复开场白，说错了就明确纠正。",
-    "ja": "思考が上限に達して区切られました。先ほどは導入の一言だけでまだ答えを出していません。前の発言に続けて、これまでの思考から要点を簡潔に補い結論まで必ず答えてください。",
-    "en": "Thinking hit its limit and stopped. You have only spoken a brief opening setup and have not answered yet; continue directly from what you said with the key reasoning and conclusion from what you have, without stopping empty or repeating the opening.",
+    "zh": "思考达到上限并已截断。你刚才只说了开头一句话，请根据已有思考直接把回复用口语简短讲完，切勿留空，不重复开头，说偏或说错了就明确纠正。",
+    "ja": "思考が上限に達して区切られました。先ほどは最初のひと言だけなので、これまでの思考から続けて自然な話し言葉で簡潔に返事を言い切ってください。",
+    "en": "Thinking hit its limit and stopped. You have only spoken a brief opening line; continue directly from what you have to finish your reply concisely without stopping empty or repeating the opening (correcting any earlier drift).",
 }
 
 LIMIT_NOTE_TOOLS = {
@@ -100,6 +96,14 @@ LIMIT_NOTE_TOOLS = {
 }
 
 # ------------------------------------------------------------------ Mid-thought prompts (user-turn style)
+_ONLY_DECIDED_ZH = "思考里决定回答哪个问题，就只讲那个问题。"
+_ONLY_DECIDED_JA = "思考で答えると決めたことだけを話してください。"
+_ONLY_DECIDED_EN = "Speak only to what the thinking decided to address. "
+
+_PIVOT_DRIFT_ZH = "如果前面已说的话偏离了思考里的正题，立刻简短转回思考真正要回应的内容，绝不顺着偏题前文继续编；"
+_PIVOT_DRIFT_JA = "前の発言が思考の本題からずれていれば、誤りを続けず思考で決めた本題にすぐ戻ってください。"
+_PIVOT_DRIFT_EN = "If what you said earlier drifted off-topic from your thinking, pivot right back to what your thinking intends instead of continuing the mistake; "
+
 _MID_RULES_ZH = (
     "只说思考里已经确定的内容，不自行补算；假设就说成假设；不说打算怎么做；"
     "推理或计算题的最终结论（是或否、选哪一项、最后的数值）思考完成前不说，即使已经想到也不提前说，"
@@ -120,22 +124,22 @@ _MID_RULES_EN = (
 
 MID = {
     "zh": (
-        "你上面的思考还没有完成。先用一句口语开始回答我；" + _MID_RULES_ZH
+        "你上面的思考还没有完成。先用一句口语开始回答我；" + _ONLY_DECIDED_ZH + _MID_RULES_ZH
         + "不要开场白；如果思考里还没确定任何可说的内容，就直接结束不要输出。" + SPOKEN_FORM["zh"],
         "你上面的思考还没有完成，你已经对我讲到了下面回答里的地方。如果思考里又确定了新的内容，就用一句口语接着往下说；"
-        + _MID_RULES_ZH + "不重复已讲的内容，不要开场白；没有新的就直接结束不要输出。" + SPOKEN_FORM["zh"],
+        + _ONLY_DECIDED_ZH + _PIVOT_DRIFT_ZH + _MID_RULES_ZH + "不重复已讲的内容，不要开场白；没有新的就直接结束不要输出。" + SPOKEN_FORM["zh"],
     ),
     "ja": (
-        "上の思考はまだ途中です。まず話し言葉の一文だけで答え始めてください。" + _MID_RULES_JA
+        "上の思考はまだ途中です。まず話し言葉の一文だけで答え始めてください。" + _ONLY_DECIDED_JA + _MID_RULES_JA
         + "思考で確定した内容がまだ無ければ、何も言わずすぐ終えてください。" + SPOKEN_FORM["ja"],
         "上の思考はまだ途中です。下の返事の途中まで既に話しています。思考で新しく確定した内容があれば、話し言葉の一文だけで続けてください。"
-        + _MID_RULES_JA + "既に話したことは繰り返さず、新しい内容が無ければ何も言わずすぐ終えてください。" + SPOKEN_FORM["ja"],
+        + _ONLY_DECIDED_JA + _PIVOT_DRIFT_JA + _MID_RULES_JA + "既に話したことは繰り返さず、新しい内容が無ければ何も言わずすぐ終えてください。" + SPOKEN_FORM["ja"],
     ),
     "en": (
-        "Your thinking above is not finished yet. Start replying to me in one spoken sentence. " + _MID_RULES_EN
+        "Your thinking above is not finished yet. Start replying to me in one spoken sentence. " + _ONLY_DECIDED_EN + _MID_RULES_EN
         + " No preamble; if the thinking has settled nothing yet, stop right away with empty output. " + SPOKEN_FORM["en"],
         "Your thinking above is not finished yet. You have already told me the reply below up to where it ends. "
-        "If the thinking has settled something new, continue with one spoken sentence. " + _MID_RULES_EN
+        "If the thinking has settled something new, continue with one spoken sentence. " + _ONLY_DECIDED_EN + _PIVOT_DRIFT_EN + _MID_RULES_EN
         + " Do not repeat what you said, no preamble; if there is nothing new, stop right away. " + SPOKEN_FORM["en"],
     ),
 }
@@ -144,22 +148,22 @@ MID = {
 # Used by vllm_omni_chat (or when mid_style == "inline_think") so chat templates never strip history <think>.
 MID_INLINE = {
     "zh": (
-        "（思考尚未完成，先临时停一下向用户说一句已确定的口语进展。" + _MID_RULES_ZH
+        "（思考尚未完成，先临时停一下向用户说一句已确定的口语进展。" + _ONLY_DECIDED_ZH + _MID_RULES_ZH
         + "若暂无确定内容则直接空结束。" + SPOKEN_FORM["zh"] + "）",
         "（思考尚未完成，前面已向用户说了下面这段内容；如已有新的确定进展就接着说一句口语，不重复前文，"
-        + _MID_RULES_ZH + "若无新内容则直接空结束。" + SPOKEN_FORM["zh"] + "）",
+        + _ONLY_DECIDED_ZH + _PIVOT_DRIFT_ZH + _MID_RULES_ZH + "若无新内容则直接空结束。" + SPOKEN_FORM["zh"] + "）",
     ),
     "ja": (
-        "（思考はまだ途中です。確定している途中経過だけを一文の話し言葉で伝えてください。" + _MID_RULES_JA
+        "（思考はまだ途中です。確定している途中経過だけを一文の話し言葉で伝えてください。" + _ONLY_DECIDED_JA + _MID_RULES_JA
         + "確定内容が無ければ何も言わず終えてください。" + SPOKEN_FORM["ja"] + "）",
         "（思考はまだ途中です。下の返事の続きとして、新しく確定した内容だけを一文の話し言葉で続けてください。"
-        + _MID_RULES_JA + "既出の内容は繰り返さず、新情報が無ければ何も言わず終えてください。" + SPOKEN_FORM["ja"] + "）",
+        + _ONLY_DECIDED_JA + _PIVOT_DRIFT_JA + _MID_RULES_JA + "既出の内容は繰り返さず、新情報が無ければ何も言わず終えてください。" + SPOKEN_FORM["ja"] + "）",
     ),
     "en": (
-        "(Thinking is still in progress; briefly pause to tell the user one settled spoken sentence. " + _MID_RULES_EN
+        "(Thinking is still in progress; briefly pause to tell the user one settled spoken sentence. " + _ONLY_DECIDED_EN + _MID_RULES_EN
         + " If nothing is settled yet, stop immediately without output. " + SPOKEN_FORM["en"] + ")",
         "(Thinking is still in progress; continue from the partial reply below with one newly settled spoken sentence "
-        "without repeating anything. " + _MID_RULES_EN + " If nothing new is settled, stop immediately. " + SPOKEN_FORM["en"] + ")",
+        "without repeating anything. " + _ONLY_DECIDED_EN + _PIVOT_DRIFT_EN + _MID_RULES_EN + " If nothing new is settled, stop immediately. " + SPOKEN_FORM["en"] + ")",
     ),
 }
 

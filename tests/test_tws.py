@@ -690,6 +690,7 @@ class TestTwsSpeakFirst(unittest.IsolatedAsyncioTestCase):
     """Tests for MPS-style dynamic speak_first opener, fast-F race abort, final_rescue, and way-A after_cut."""
 
     async def test_dynamic_opener_trims_batched_tail_joins_ascii_space_and_respects_after_cut(self) -> None:
+        from alicization.brain.tws.pace import OPEN_NOTE
         opener_calls = 0
 
         def handler(request: httpx.Request) -> httpx.Response:
@@ -703,7 +704,7 @@ class TestTwsSpeakFirst(unittest.IsolatedAsyncioTestCase):
                     (0.0, b"data: [DONE]\n\n"),
                 ]
                 return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=_AsyncSseStream(chunks))
-            if "Step 0 before reasoning finishes" in prompt:
+            if OPEN_NOTE["en"] in prompt:
                 opener_calls += 1
                 # Batched chunk containing two sentences: second sentence MUST be trimmed!
                 chunks = [
@@ -1004,6 +1005,19 @@ class TestTwsSpeakFirst(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(res_nb.metrics["calls"][0]["emitted"])
         self.assertEqual(clauses_nb, ["Peking Opera."])
         self.assertEqual(res_nb.text, "Peking Opera.")
+
+        # 7) Prompt hygiene: OPEN_NOTE/OPEN_THINK_GUARD stay conversational (no exam-problem triggers) and simple_turns skip thinking
+        from alicization.brain.tws.pace import MID, wants_thinking
+        for bad_tok in ("原题题干", "第一个已知条件", "正式推理"):
+            self.assertNotIn(bad_tok, OPEN_NOTE["zh"])
+            self.assertNotIn(bad_tok, OPEN_THINK_GUARD["zh"])
+        self.assertIn("思考里决定回答哪个问题，就只讲那个问题。", MID["zh"][0])
+        self.assertIn("思考里决定回答哪个问题，就只讲那个问题。", MID["zh"][1])
+        cfg_auto = TwsConfig(enabled=True, think_mode="auto", first_segment="speak_first").validate()
+        self.assertFalse(wants_thinking(cfg_auto, "可以。"))
+        self.assertFalse(wants_thinking(cfg_auto, "怎么回事啊？"))
+        self.assertFalse(wants_thinking(cfg_auto, "Sure!"))
+        self.assertTrue(wants_thinking(cfg_auto, "上海明天天气怎么样？"))
 
     def test_speak_first_yaml_presets_load_cleanly(self) -> None:
         from pathlib import Path
