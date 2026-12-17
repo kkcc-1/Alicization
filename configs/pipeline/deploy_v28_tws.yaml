@@ -4,6 +4,7 @@
 #   - qwen38                 : existing fast non-thinking local Qwen3.8-27B (default unchanged unless overridden)
 #   - qwen38_tws             : local Qwen3.8-27B with Training-Free TWS (open-source vLLM /v1/completions)
 #   - qwen38_tws_spkfirst    : local Qwen3.8-27B with speak-first TWS (open-source vLLM /v1/completions)
+#   - realtime1              : local fishaudio/realtime1-mini-thinker native single-stream Audio LLM (vLLM-Omni)
 #   - realtime1_tws          : local fishaudio/realtime1-mini-thinker Audio LLM with TWS (open-source vLLM-Omni)
 #   - realtime1_tws_spkfirst : local fishaudio/realtime1-mini-thinker Audio LLM speak-first TWS (open-source vLLM-Omni)
 #
@@ -43,6 +44,14 @@ brains:
       socket: ${DESK_DEPLOY:-./deploy}/s/brains/b2_local_qwen38_tws_spkfirst/brain.sock
       brain_transcribes: true
       spoken_time: true
+      reason_tool: false
+    - id: realtime1
+      arch: audio
+      label: Realtime1-Mini · 原生单流
+      note: 本地 Audio LLM · 先想后说基线
+      socket: ${DESK_DEPLOY:-./deploy}/s/brains/b5_realtime1_thinker/brain.sock
+      brain_transcribes: false
+      tools: true
       reason_tool: false
     - id: realtime1_tws
       arch: audio

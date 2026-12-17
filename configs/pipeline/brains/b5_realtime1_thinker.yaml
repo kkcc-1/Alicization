@@ -1,0 +1,34 @@
+# B5 (Native Single-Stream, vLLM-Omni): Audio LLM -> fishaudio/realtime1-mini-thinker on local vLLM-Omni.
+# Reads raw 16 kHz user audio directly (no ASR in between) and runs standard think-then-speak single-stream
+# generation over OpenAI /v1/chat/completions (shares the same vLLM-Omni server as b5_realtime1_thinker_tws*).
+# Server launcher: scripts/serve_realtime1_thinker.sh (--reasoning-parser qwen3 --tool-call-parser qwen3_coder).
+name: b5_realtime1_thinker
+mode: audio
+server:
+  script: scripts/serve_realtime1_thinker.sh
+  gpu: 0
+  port: 18883
+  gmu: 0.85
+  env: {MODEL: fishaudio/realtime1-mini-thinker, SERVED_NAME: realtime1-mini-thinker}
+backend:
+  base_url: http://127.0.0.1:18883/v1
+  model: realtime1-mini-thinker
+  api_key_env: null
+  supports_audio: true
+  connect_timeout_s: 5
+  read_timeout_s: 120
+  extra_body:
+    chat_template_kwargs: {enable_thinking: true}
+sampling_keys: [temperature, top_p, top_k, repetition_penalty, seed]
+reminder_role: user           # realtime1-mini-thinker chat_template raises on a non-first system message
+language_enforcement:
+  regex: false
+asr:
+  socket: null                # optional W1a ASR worker for overlap / page transcript
+  via_backend: false
+normalize: true
+max_concurrency: 8
+max_tokens_floor: 2048        # thinking budget + spoken reply in single-stream mode
+strip_think_tags: true        # defensive guard if served without --reasoning-parser qwen3
+stop: []
+warmup: false

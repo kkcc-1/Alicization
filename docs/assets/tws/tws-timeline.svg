@@ -1,0 +1,160 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1140 584" width="1140" height="584" role="img" aria-label="Training-Free Think-While-Speaking timeline comparing Native, Think-First, and Speak-First modes">
+  <defs>
+    <style>
+      .bg { fill: #FCFBF8; }
+      .panel { fill: #FFFFFF; stroke: #E2E8F0; stroke-width: 1.5; rx: 14; }
+      .title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, "Helvetica Neue", Arial, sans-serif; font-size: 20px; font-weight: 700; fill: #0F172A; }
+      .subtitle { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, "Helvetica Neue", Arial, sans-serif; font-size: 13px; font-weight: 500; fill: #475569; }
+      .row-title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, "Helvetica Neue", Arial, sans-serif; font-size: 14.5px; font-weight: 700; fill: #0F172A; }
+      .row-sub { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, "Helvetica Neue", Arial, sans-serif; font-size: 11.5px; font-weight: 500; fill: #64748B; }
+      .lane-lbl { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, "Helvetica Neue", Arial, sans-serif; font-size: 11px; font-weight: 700; fill: #475569; letter-spacing: 0.02em; }
+      .bar-txt { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, "Helvetica Neue", Arial, sans-serif; font-size: 12px; font-weight: 600; fill: #FFFFFF; }
+      .annot { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, "Helvetica Neue", Arial, sans-serif; font-size: 11.5px; font-weight: 600; fill: #334155; }
+      .annot-muted { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, "Helvetica Neue", Arial, sans-serif; font-size: 11px; font-weight: 500; fill: #64748B; }
+      .badge-txt { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, "Helvetica Neue", Arial, sans-serif; font-size: 10.5px; font-weight: 700; }
+      .axis-txt { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, "Helvetica Neue", Arial, sans-serif; font-size: 11px; font-weight: 600; fill: #64748B; }
+      .arch-title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, "Helvetica Neue", Arial, sans-serif; font-size: 13px; font-weight: 700; fill: #0F172A; }
+      .arch-desc { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, "Helvetica Neue", Arial, sans-serif; font-size: 11.5px; font-weight: 500; fill: #475569; }
+    </style>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0F766E"/>
+    </marker>
+  </defs>
+
+  <!-- Canvas background -->
+  <rect class="bg" x="0" y="0" width="1140" height="584" rx="16"/>
+  <rect x="0.75" y="0.75" width="1138.5" height="582.5" rx="16" fill="none" stroke="#E2E8F0" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text class="title" x="32" y="38">Training-Free Think-While-Speaking (TWS) · Dual-Stream Timeline</text>
+  <text class="subtitle" x="32" y="60">Single model, zero extra VRAM, shared KV prefix cache — Formulation (F) reasons continuously while Articulation (A) forks paced spoken clauses.</text>
+
+  <!-- Legend on its own clean row -->
+  <g transform="translate(32, 74)">
+    <rect x="0" y="0" width="14" height="14" rx="4" fill="#3B5FB8"/>
+    <text class="annot" x="20" y="11">F: Continuous think stream (&lt;think&gt;)</text>
+    <rect x="242" y="0" width="14" height="14" rx="4" fill="#0F766E"/>
+    <text class="annot" x="262" y="11">A: Paced spoken clause + Alice-TTS</text>
+    <rect x="492" y="0" width="14" height="14" rx="4" fill="#7C3AED"/>
+    <text class="annot" x="512" y="11">Dynamic MPS opener (no fixed script)</text>
+    <rect x="754" y="0" width="14" height="14" rx="4" fill="#FEF2F2" stroke="#FCA5A5"/>
+    <text class="annot" x="774" y="11">Silent wait (blocked audio)</text>
+  </g>
+
+  <!-- ==================== ROW 1: NATIVE ==================== -->
+  <rect class="panel" x="24" y="106" width="1092" height="100"/>
+  <text class="row-title" x="42" y="136">1. Native</text>
+  <text class="row-sub" x="42" y="155">Think-Then-Speak</text>
+  <rect x="42" y="166" width="122" height="22" rx="11" fill="#F1F5F9" stroke="#CBD5E1"/>
+  <text class="badge-txt" x="103" y="181" text-anchor="middle" fill="#475569">Baseline · Serial</text>
+
+  <text class="lane-lbl" x="258" y="138" text-anchor="end">F (Think)</text>
+  <text class="lane-lbl" x="258" y="180" text-anchor="end">A (Speak)</text>
+
+  <!-- Native F bar -->
+  <rect x="272" y="121" width="490" height="28" rx="7" fill="#3B5FB8"/>
+  <text class="bar-txt" x="517" y="139" text-anchor="middle">Full reasoning inside &lt;think&gt; … &lt;/think&gt; (blocks audio output)</text>
+
+  <!-- Native silent wait -->
+  <rect x="272" y="163" width="490" height="28" rx="7" fill="#FEF2F2" stroke="#FCA5A5" stroke-dasharray="5 3"/>
+  <text class="annot" x="517" y="181" text-anchor="middle" fill="#B91C1C">Silent wait until &lt;/think&gt; finishes (3–10s on multi-step queries)</text>
+
+  <!-- Native A bar -->
+  <rect x="770" y="163" width="320" height="28" rx="7" fill="#0F766E"/>
+  <text class="bar-txt" x="930" y="181" text-anchor="middle">Answer streams to Alice-TTS</text>
+  <line x1="762" y1="149" x2="770" y2="163" stroke="#0F766E" stroke-width="1.8" marker-end="url(#arrow-teal)"/>
+
+  <!-- ==================== ROW 2: THINK-FIRST ==================== -->
+  <rect class="panel" x="24" y="220" width="1092" height="114"/>
+  <text class="row-title" x="42" y="250">2. Think-First</text>
+  <text class="row-sub" x="42" y="269">TWS · Recommended</text>
+  <rect x="42" y="280" width="132" height="22" rx="11" fill="#EFF6FF" stroke="#93C5FD"/>
+  <text class="badge-txt" x="108" y="295" text-anchor="middle" fill="#1D4ED8">High Acc · Zero Stub</text>
+
+  <text class="lane-lbl" x="258" y="252" text-anchor="end">F (Think)</text>
+  <text class="lane-lbl" x="258" y="302" text-anchor="end">A (Speak)</text>
+
+  <!-- Overlap highlight band -->
+  <rect x="498" y="228" width="264" height="98" rx="8" fill="#ECFEFF" opacity="0.75"/>
+  <text class="annot-muted" x="630" y="324" text-anchor="middle" fill="#0F766E">Parallel think + speak overlap (shared KV prefix)</text>
+
+  <!-- Think-First F bar -->
+  <rect x="272" y="235" width="490" height="28" rx="7" fill="#3B5FB8"/>
+  <text class="bar-txt" x="385" y="253" text-anchor="middle">120 / 240 tok gate</text>
+  <line x1="498" y1="235" x2="498" y2="263" stroke="#DBEAFE" stroke-width="2" stroke-dasharray="3 2"/>
+  <text class="bar-txt" x="630" y="253" text-anchor="middle">Continues reasoning to &lt;/think&gt;</text>
+
+  <!-- Fork arrows -->
+  <path d="M 498 263 L 498 280" stroke="#0F766E" stroke-width="1.8" fill="none" marker-end="url(#arrow-teal)"/>
+  <path d="M 630 263 L 630 280" stroke="#0F766E" stroke-width="1.8" fill="none" marker-end="url(#arrow-teal)"/>
+  <path d="M 762 263 L 762 280" stroke="#0F766E" stroke-width="1.8" fill="none" marker-end="url(#arrow-teal)"/>
+
+  <!-- Fast-path note -->
+  <rect x="272" y="283" width="218" height="28" rx="7" fill="#F8FAFC" stroke="#CBD5E1"/>
+  <text class="annot-muted" x="381" y="301" text-anchor="middle">Short think → 0-RTT direct stream</text>
+
+  <!-- Think-First A bars -->
+  <rect x="498" y="283" width="124" height="28" rx="7" fill="#0F766E"/>
+  <text class="bar-txt" x="560" y="301" text-anchor="middle">A1 (settled step)</text>
+
+  <rect x="630" y="283" width="124" height="28" rx="7" fill="#0D9488"/>
+  <text class="bar-txt" x="692" y="301" text-anchor="middle">A2 (τ watermark)</text>
+
+  <rect x="762" y="283" width="328" height="28" rx="7" fill="#115E59"/>
+  <text class="bar-txt" x="926" y="301" text-anchor="middle">Final conclusion (+ tool calls if needed)</text>
+
+  <!-- ==================== ROW 3: SPEAK-FIRST ==================== -->
+  <rect class="panel" x="24" y="348" width="1092" height="114"/>
+  <text class="row-title" x="42" y="378">3. Speak-First</text>
+  <text class="row-sub" x="42" y="397">TWS · MPS v2 + A2</text>
+  <rect x="42" y="408" width="132" height="22" rx="11" fill="#F5F3FF" stroke="#C4B5FD"/>
+  <text class="badge-txt" x="108" y="423" text-anchor="middle" fill="#6D28D9">Ultra-Low TTFA</text>
+
+  <text class="lane-lbl" x="258" y="380" text-anchor="end">F (Think)</text>
+  <text class="lane-lbl" x="258" y="430" text-anchor="end">A (Speak)</text>
+
+  <!-- Overlap highlight band -->
+  <rect x="298" y="356" width="464" height="98" rx="8" fill="#F5F3FF" opacity="0.65"/>
+  <text class="annot-muted" x="530" y="452" text-anchor="middle" fill="#5B21B6">Immediate model-generated opener + continuous parallel articulation</text>
+
+  <!-- Speak-First F bar -->
+  <rect x="272" y="363" width="490" height="28" rx="7" fill="#3B5FB8"/>
+  <text class="bar-txt" x="517" y="381" text-anchor="middle">Formulation starts immediately at t = 0 in parallel with opener</text>
+
+  <!-- Opener bar -->
+  <rect x="298" y="411" width="192" height="28" rx="7" fill="#7C3AED"/>
+  <text class="bar-txt" x="394" y="429" text-anchor="middle">Dynamic Opener (20+12 tok)</text>
+
+  <!-- Mid + Final bars -->
+  <path d="M 498 391 L 498 408" stroke="#0F766E" stroke-width="1.8" fill="none" marker-end="url(#arrow-teal)"/>
+  <path d="M 630 391 L 630 408" stroke="#0F766E" stroke-width="1.8" fill="none" marker-end="url(#arrow-teal)"/>
+  <path d="M 762 391 L 762 408" stroke="#0F766E" stroke-width="1.8" fill="none" marker-end="url(#arrow-teal)"/>
+
+  <rect x="498" y="411" width="124" height="28" rx="7" fill="#0F766E"/>
+  <text class="bar-txt" x="560" y="429" text-anchor="middle">A1 (paced)</text>
+
+  <rect x="630" y="411" width="124" height="28" rx="7" fill="#0D9488"/>
+  <text class="bar-txt" x="692" y="429" text-anchor="middle">A2 (τ watermark)</text>
+
+  <rect x="762" y="411" width="328" height="28" rx="7" fill="#115E59"/>
+  <text class="bar-txt" x="926" y="429" text-anchor="middle">Final conclusion (+ anti-drift pivot)</text>
+
+  <!-- Time axis labels -->
+  <text class="axis-txt" x="272" y="482" text-anchor="middle">0.0s (User ends)</text>
+  <text class="axis-txt" x="436" y="482" text-anchor="middle">~0.5s</text>
+  <text class="axis-txt" x="600" y="482" text-anchor="middle">~1.0s</text>
+  <text class="axis-txt" x="762" y="482" text-anchor="middle">~2.0s</text>
+  <text class="axis-txt" x="926" y="482" text-anchor="middle">~3.5s</text>
+  <text class="axis-txt" x="1084" y="482" text-anchor="end">Time →</text>
+
+  <!-- ==================== FOOTER: TWO ARCHITECTURES ==================== -->
+  <g transform="translate(24, 500)">
+    <rect x="0" y="0" width="536" height="64" rx="12" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="1.5"/>
+    <text class="arch-title" x="18" y="25">Architecture A · Native Audio LLM (vLLM-Omni)</text>
+    <text class="arch-desc" x="18" y="46">fishaudio/realtime1-mini-thinker · Raw 16 kHz audio → /v1/chat/completions (inline_think + APC)</text>
+
+    <rect x="556" y="0" width="536" height="64" rx="12" fill="#ECFEFF" stroke="#A5F3FC" stroke-width="1.5"/>
+    <text class="arch-title" x="574" y="25">Architecture B · ASR + Text LLM Cascade (vLLM)</text>
+    <text class="arch-desc" x="574" y="46">Qwen3-ASR-1.7B → Qwen3.8-27B · /v1/completions (user_turn / inline_think + APC)</text>
+  </g>
+</svg>

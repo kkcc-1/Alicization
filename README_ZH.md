@@ -11,6 +11,10 @@
   <a href="README.md"><img src="docs/assets/readme/navigation/language-zh.svg" alt="English"></a>
 </p>
 
+> **最新特性 · 纯 Training-Free 边想边说（Think-While-Speaking）**
+> ALICE 现已在本地纯开源推理引擎上支持 **零训练、零额外显存的边想边说（TWS）**——单模型复用 KV Prefix Cache 实现思考流与说话流并行重叠，无需微调权重或定制引擎补丁。该能力同时覆盖两套本地架构：**原生 Audio LLM**（`fishaudio/realtime1-mini-thinker` · `vLLM-Omni`，并已补齐原生单流脑 `realtime1`）与 **ASR + 文本级联**（`Qwen3-ASR-1.7B` → `Qwen3.8-27B` · `vLLM`）；两套架构均在原生单流基线之外提供 **`Think-First`（先想一小段再边想边说）** 与 **`Speak-First`（动态先开口超低首音）** 两种实时可切换模式。
+> 👉 **[查看边想边说完整方案、对比可视化与 779 题正式评测结果 →](docs/THINK_WHILE_SPEAKING_ZH.md)**
+
 ## <picture><img src="docs/assets/readme/navigation/section-voice.svg" width="36" align="top" alt=""></picture>全场景语音系统
 
 从桌面陪伴、直播互动到[电话客服](docs/Project-Alicization-Technical-Report.pdf#page=5)，**ALICE-Live** 都能边说边听。语音识别和轮次判断并行进行。你说「嗯嗯」，她会继续讲。你打断她，未播出的回答会被取消，对话历史只保留你听到的部分。

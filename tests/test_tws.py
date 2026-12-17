@@ -6034,10 +6034,21 @@ class TestTwsSpeakFirst(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             TwsConfig.from_dict({"enabled": True, "protocol": "vllm_omni_chat", "server_reasoning_parser": "yes"})
         import yaml
+        from alicization.brain.openai_worker import BrainConfig
         for yname in ("b5_realtime1_thinker_tws.yaml", "b5_realtime1_thinker_tws_spkfirst.yaml"):
             raw_y = yaml.safe_load((repo_root / "configs" / "pipeline" / "brains" / yname).read_text())
             parsed = TwsConfig.from_dict(raw_y["tws"])
             self.assertTrue(parsed.server_reasoning_parser, yname)
+        b5_nat = BrainConfig.load(str(repo_root / "configs" / "pipeline" / "brains" / "b5_realtime1_thinker.yaml"))
+        self.assertEqual(b5_nat.mode, "audio")
+        self.assertFalse(b5_nat.tws.enabled)
+        self.assertTrue(b5_nat.backend.supports_audio)
+        self.assertGreaterEqual(b5_nat.max_tokens_floor, 2048)
+        self.assertTrue(b5_nat.strip_think_tags)
+        deploy_tws = yaml.safe_load((repo_root / "configs" / "pipeline" / "deploy_v28_tws.yaml").read_text())
+        brain_ids = [b["id"] for b in deploy_tws["brains"]["items"]]
+        for bid in ("qwen38", "qwen38_tws", "qwen38_tws_spkfirst", "realtime1", "realtime1_tws", "realtime1_tws_spkfirst"):
+            self.assertIn(bid, brain_ids)
 
         # 8) Regression (vLLM-Omni 0.32 & 0.35 Qwen3 parser): already-closed speaking/probe continuations must
         # pass chat_template_kwargs.enable_thinking=False so Qwen3Parser starts in CONTENT state even when the

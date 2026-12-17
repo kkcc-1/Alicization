@@ -11,6 +11,10 @@
   <a href="README_ZH.md"><img src="docs/assets/readme/navigation/language.svg" alt="Chinese"></a>
 </p>
 
+> **What's New · Training-Free Think-While-Speaking (TWS)**
+> ALICE now supports **pure training-free Think-While-Speaking** on local open-source inference engines (single model, zero extra VRAM, shared KV prefix cache — no fine-tuning or custom engine patches). Both dialogue architectures are supported — **Native Audio LLM** (`fishaudio/realtime1-mini-thinker` on `vLLM-Omni`, now also available as a native single-stream brain `realtime1`) and **ASR + Text LLM Cascade** (`Qwen3-ASR-1.7B` → `Qwen3.8-27B` on `vLLM`) — and each provides two live-switchable TWS modes alongside its native single-stream baseline: **`Think-First`** (reason to a settled thought gate, then stream in parallel) and **`Speak-First`** (parallel dynamic opener with soft-cap/grace-window punctuation control for ultra-low TTFA).
+> 👉 **[Read the full Think-While-Speaking design & 779-item benchmark results →](docs/THINK_WHILE_SPEAKING.md)**
+
 ## <a name="full-duplex-voice-system"></a><picture><img src="docs/assets/readme/navigation/section-voice.svg" width="36" align="top" alt=""></picture>Full-Duplex Voice
 
 **ALICE-Live** listens while speaking in desktop chats, live streams and [phone calls](docs/Project-Alicization-Technical-Report.pdf#page=5). Speech recognition and turn detection run in parallel. Say “mm-hmm” and she continues. Interrupt her and she stops, keeping only what you heard in the conversation history.
