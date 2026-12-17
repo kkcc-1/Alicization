@@ -210,6 +210,35 @@ def find_opener_sentence_end(text: str, *, final: bool = False) -> int:
     return -1
 
 
+def trim_truncated_opener(text: str) -> str:
+    """Trim a length-capped speak_first opener cleanly so it never ends mid-word or inside an unclosed quote."""
+    s = text.strip()
+    if not s:
+        return ""
+
+    def _quotes_balanced(cand: str) -> bool:
+        return (
+            cand.count('"') % 2 == 0
+            and cand.count("“") == cand.count("”")
+            and cand.count("「") == cand.count("」")
+        )
+
+    # 1) Prefer cutting right after the last balanced natural clause punctuation once enough content exists
+    for i in range(len(s) - 1, 5, -1):
+        if s[i] in ",，、;；—":
+            cand = s[: i + 1]
+            if speakable(cand) and _quotes_balanced(cand):
+                return cand
+    # 2) For space-separated Latin text, drop a potentially clipped trailing word (e.g. 'Mom, t')
+    if s[-1].isascii() and (s[-1].isalnum() or s[-1] in "\"'“”‘’("):
+        sp = s.rfind(" ")
+        if sp >= 6:
+            cand = s[:sp].rstrip(" \t\r\n\"'“‘(:：")
+            if speakable(cand):
+                return cand
+    return s
+
+
 class SpokenText:
     def __init__(self, hold_chars: int = 48, *, spoken_v2: bool = True) -> None:
         self.hold_chars = hold_chars

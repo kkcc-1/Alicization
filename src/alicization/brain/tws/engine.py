@@ -39,10 +39,12 @@ from alicization.brain.tws.pace import (
     CONFLICT_CHECK,
     CORRECTION_ASK,
     FINAL_NOTE,
+    FINAL_NOTE_AFTER_OPENER,
     FINAL_NOTE_TOOLS,
     GATE_CHECKS,
     GATE_SAID,
     LIMIT_NOTE,
+    LIMIT_NOTE_AFTER_OPENER,
     LIMIT_NOTE_TOOLS,
     MID,
     MID_INLINE,
@@ -65,6 +67,7 @@ from alicization.brain.tws.spoken import (
     last_segment_mark,
     parse_tool_calls_from_text,
     speakable,
+    trim_truncated_opener,
 )
 
 log = logging.getLogger("tws.engine")
@@ -2051,53 +2054,8 @@ class TwsTurnEngine:
             elif self.cfg.first_segment == "speak_first" and not pace.opened and not cancelled.is_set():
                 opener_attempted = True
                 ob = self.clock()
-                fixed_opening = self.cfg.resolve_opening(ctx.lang)
                 opener_pipe = _new_pipeline()
-                if fixed_opening:
-                    opener_pipe.push(fixed_opening)
-                    opener_pipe.seal(drop_partial_tool=True)
-                    opener_text = opener_pipe.committed.strip()
-                    pace.open(0)
-                    emitted_opener: str | None = None
-                    if speakable(opener_text):
-                        _st, emitted_opener = await _emit_clause(
-                            opener_text, 1, final=False, is_opening=True, speculative=True, require_thinking=True
-                        )
-                    if emitted_opener is not None:
-                        opener_emitted = True
-                        opener_status = "emitted_fixed"
-                        pipeline.adopt_prefix(emitted_opener)
-                        sent_pos = len(pipeline.committed)
-                        opening_chars = len(emitted_opener)
-                    elif cancelled.is_set():
-                        opener_status = "cancelled"
-                    elif not f_still_thinking():
-                        opener_status = "aborted_f_done"
-                    else:
-                        opener_status = "filtered" if speakable(opener_text) else "empty"
-                    if opener_status != "aborted_f_done":
-                        rec = {
-                            "call": len(calls_log) + 1,
-                            "kind": "opening",
-                            "reason": "speak_first",
-                            "think_tokens": 0,
-                            "new_tokens": 0,
-                            "tokens": 0,
-                            "f_prefix_text": "",
-                            "said_prefix": "",
-                            "raw_text": fixed_opening,
-                            "raw_deltas": [fixed_opening],
-                            "ended_by": "fixed" if emitted_opener is not None else opener_status,
-                            "started_s": round(ob - t0, 4),
-                            "made_s": round(self.clock() - t0, 4),
-                            "seconds": round(self.clock() - ob, 3),
-                            "text": emitted_opener or "",
-                            "emitted": emitted_opener is not None,
-                        }
-                        calls_log.append(rec)
-                        if not cancelled.is_set():
-                            await on_event("tws_step", rec)
-                else:
+                if True:
                     otoks = 0
                     oraw = ""
                     o_ended_by = "stop"
@@ -2267,6 +2225,8 @@ class TwsTurnEngine:
                             fin_cut = find_opener_sentence_end(oraw, final=True)
                             if fin_cut > 0:
                                 oraw = oraw[:fin_cut]
+                            elif o_ended_by == "truncated":
+                                oraw = trim_truncated_opener(oraw)
                             opener_pipe.push_downstream(oraw)
                             opener_pipe.seal(drop_partial_tool=True)
                             opener_text = opener_pipe.committed.strip()
@@ -2703,6 +2663,8 @@ class TwsTurnEngine:
                 fb = self.clock()
                 if eff_tools:
                     note = FINAL_NOTE_TOOLS[lang] if f_closed_by == "model" else LIMIT_NOTE_TOOLS[lang]
+                elif opener_emitted and first_substantive_at is None:
+                    note = FINAL_NOTE_AFTER_OPENER[lang] if f_closed_by == "model" else LIMIT_NOTE_AFTER_OPENER[lang]
                 else:
                     note = FINAL_NOTE[lang] if f_closed_by == "model" else LIMIT_NOTE[lang]
                 spoken_prefix = _continuation_spoken_prefix(pipeline, sent_pos)
@@ -2810,10 +2772,19 @@ class TwsTurnEngine:
                     )
                     if em_fin is not None:
                         final_emitted_parts.append(em_fin)
-                    else:
-                        await _signal_clause_end_if_needed(has_tools=bool(emitted_calls or terminal_final_tcs))
                     if terminal_final_tcs:
                         await _emit_tool_calls(terminal_final_tcs, enforce_offered=True)
+                    will_rescue = (
+                        opener_emitted
+                        and first_substantive_at is None
+                        and not final_emitted_parts
+                        and not emitted_calls
+                        and not cancelled.is_set()
+                        and not requires_tool
+                        and _cap_public_tokens(self.cfg.max_continuation_tokens) > 0
+                    )
+                    if em_fin is None and not will_rescue:
+                        await _signal_clause_end_if_needed(has_tools=bool(emitted_calls or terminal_final_tcs))
                     _validate_required_tool_choice()
                     calls_log.append({
                         "call": len(calls_log) + 1,
@@ -2834,6 +2805,111 @@ class TwsTurnEngine:
                         "text": _join_emitted_clauses(final_emitted_parts),
                         "emitted": bool(final_emitted_parts),
                     })
+
+                    # One-shot MPS continuation rescue: if speak_first emitted only an opening premise and the
+                    # primary continue_final_message final call stopped empty (immediate EOS after opener period),
+                    # retry once without repeating the opener prefix so the user always gets the reasoned answer.
+                    if will_rescue:
+                        rescue_cap = _cap_public_tokens(self.cfg.max_continuation_tokens)
+                        if rescue_cap > 0:
+                            rb = self.clock()
+                            rescue_note = (
+                                FINAL_NOTE_AFTER_OPENER[lang]
+                                if f_closed_by == "model"
+                                else LIMIT_NOTE_AFTER_OPENER[lang]
+                            )
+                            rescue_pipe = _new_pipeline()
+                            prev_committed = pipeline.committed
+                            pipeline = rescue_pipe
+                            sent_pos = 0
+                            r_toks_acc = 0
+                            r_total_toks = 0
+                            r_raw_buf = ""
+                            r_raw_deltas: list[str] = []
+                            r_emitted_parts: list[str] = []
+                            r_finish_reason: str | None = None
+                            a_model_calls += 1
+                            async with _cancel_preserving_aclosing(
+                                self.backend.stream_speak(
+                                    ctx,
+                                    kind="final",
+                                    thought=thought_full,
+                                    spoken="",
+                                    prompt_note=rescue_note,
+                                    max_tokens=rescue_cap,
+                                    temperature=a_temp,
+                                ),
+                                timeout_s=abort_s,
+                                cleanup_state=cleanup_state,
+                            ) as r_stream:
+                                r_ait = r_stream.__aiter__()
+                                while True:
+                                    st, val = await _read_next(
+                                        r_ait, cancelled=cancelled, timeout_s=abort_s, cleanup_state=cleanup_state
+                                    )
+                                    if st == "cancelled":
+                                        cancelled_model_calls += 1
+                                        break
+                                    if st == "eof":
+                                        break
+                                    if st == "child_cancelled":
+                                        raise RuntimeError("final rescue stream was cancelled unexpectedly")
+                                    if st == "error":
+                                        raise val
+                                    piece = val
+                                    if piece.usage:
+                                        usage_last = piece.usage
+                                    add_t = _piece_text_tokens(piece)
+                                    if add_t > 0:
+                                        r_toks_acc += add_t
+                                        r_total_toks += add_t
+                                        public_tokens_used += add_t
+                                    if piece.text:
+                                        r_raw_buf += piece.text
+                                        r_raw_deltas.append(piece.text)
+                                        rescue_pipe.push(piece.text)
+                                        em = await _release_pipeline(rescue_pipe, drain=False, tokens=max(1, r_toks_acc))
+                                        if em is not None:
+                                            r_emitted_parts.append(em)
+                                            r_toks_acc = 0
+                                    if piece.finish_reason:
+                                        r_finish_reason = piece.finish_reason
+                                        if not ctx.stream_usage or piece.usage is not None:
+                                            break
+                            if not cancelled.is_set():
+                                rescue_pipe.seal(drop_partial_tool=(r_finish_reason == "length"))
+                                em_r = await _release_pipeline(
+                                    rescue_pipe, drain=True, tokens=max(1, r_toks_acc), final_chunk=True
+                                )
+                                if em_r is not None:
+                                    r_emitted_parts.append(em_r)
+                                else:
+                                    await _signal_clause_end_if_needed(has_tools=False)
+                                finish_reason = r_finish_reason or finish_reason
+                                # Preserve combined committed text for text_raw traceability
+                                if prev_committed and rescue_pipe.committed:
+                                    rescue_pipe.committed = _join_emitted_clauses([prev_committed, rescue_pipe.committed])
+                                elif prev_committed:
+                                    rescue_pipe.committed = prev_committed
+                                calls_log.append({
+                                    "call": len(calls_log) + 1,
+                                    "kind": "final",
+                                    "reason": "final_rescue",
+                                    "think_tokens": f_tokens,
+                                    "new_tokens": 0,
+                                    "tokens": r_total_toks,
+                                    "f_prefix_text": thought_full,
+                                    "said_prefix": audible_said_final,
+                                    "raw_text": r_raw_buf,
+                                    "raw_deltas": r_raw_deltas,
+                                    "ended_by": "cancelled" if cancelled.is_set() else (r_finish_reason or "stop"),
+                                    "started_s": round(rb - t0, 4),
+                                    "f_prefix_ready_s": round((think_closed_at or f_last_progress_at) - t0, 4),
+                                    "made_s": round(self.clock() - t0, 4),
+                                    "seconds": round(self.clock() - rb, 3),
+                                    "text": _join_emitted_clauses(r_emitted_parts),
+                                    "emitted": bool(r_emitted_parts),
+                                })
 
             is_cancelled = cancelled.is_set()
             _record_f_map()

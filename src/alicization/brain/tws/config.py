@@ -121,13 +121,11 @@ class TwsConfig:
     mid_style: str = "auto"                     # auto -> user_turn (vllm_completions) | inline_think (vllm_omni_chat)
     tool_format: str = "qwen3_coder"            # qwen3_coder | hermes (vllm_completions ChatML tool rendering)
 
-    # Think routing & opening
+    # Think routing & MPS-style dynamic speak_first
     think_mode: str = "auto"                    # auto | always | never
     simple_turns: tuple[str, ...] = DEFAULT_SIMPLE_TURNS
     first_segment: str = "think_first"          # think_first | speak_first
-    opening: str = ""                           # explicit fixed opening text when first_segment == "speak_first"
-    opening_by_lang: tuple[tuple[str, str], ...] = ()  # optional language-keyed fixed openings (zh/ja/en)
-    opener_max_tokens: int = 32                 # hard token cap for model-generated speak_first opener
+    opener_max_tokens: int = 20                 # hard token cap (~MPS 20 text tokens) for dynamic speak_first opener
 
     # Mind pacing (Formulation progress gate)
     first_think_tokens: int = 120               # first A call waits for sentence end after this many F tokens
@@ -245,48 +243,7 @@ class TwsConfig:
             raise ValueError("tws.gate_checks must be 1 or 2")
         if not isinstance(self.simple_turns, tuple) or any(not isinstance(x, str) for x in self.simple_turns):
             raise ValueError("tws.simple_turns must be a tuple of strings")
-        if not isinstance(self.opening, str):
-            raise ValueError(f"tws.opening must be a string, got {type(self.opening).__name__}")
-        if not isinstance(self.opening_by_lang, tuple):
-            raise ValueError("tws.opening_by_lang must be a tuple of (lang, text) string pairs")
-        seen_langs: set[str] = set()
-        for entry in self.opening_by_lang:
-            if not isinstance(entry, tuple) or len(entry) != 2:
-                raise ValueError(f"tws.opening_by_lang entries must be (lang, text) pairs, got {entry!r}")
-            k, v = entry
-            if not isinstance(k, str) or not isinstance(v, str):
-                raise ValueError(f"tws.opening_by_lang keys and values must be strings, got ({k!r}, {v!r})")
-            norm_k = k.strip().replace("_", "-").lower()
-            if not norm_k:
-                raise ValueError("tws.opening_by_lang keys must be non-empty language codes")
-            if norm_k in seen_langs:
-                raise ValueError(f"duplicate normalized key in tws.opening_by_lang: {norm_k!r}")
-            seen_langs.add(norm_k)
         return self
-
-    def resolve_opening(self, lang: str | None) -> str:
-        """Return explicit fixed opening text for ``lang`` (empty string => model-generated opener).
-
-        Resolution order:
-          1. Explicit ``self.opening`` override (non-empty)
-          2. Exact normalized locale (e.g. ``en-gb``, ``zh-cn``)
-          3. Base language prefix (e.g. ``en``, ``zh``, ``ja``)
-          4. ``default`` fallback entry
-          5. ``""`` (never silently falls back to Japanese for unknown locales)
-        """
-        if self.opening.strip():
-            return self.opening.strip()
-        if not self.opening_by_lang:
-            return ""
-        lookup = {k.strip().replace("_", "-").lower(): v.strip() for k, v in self.opening_by_lang if v.strip()}
-        raw = (lang or "").strip().replace("_", "-").lower()
-        if raw:
-            if raw in lookup:
-                return lookup[raw]
-            base = raw.split("-", 1)[0]
-            if base in lookup:
-                return lookup[base]
-        return lookup.get("default") or ""
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any] | None) -> "TwsConfig":
@@ -311,48 +268,5 @@ class TwsConfig:
                 if any(not isinstance(x, str) for x in raw_st):
                     raise ValueError("tws.simple_turns entries must all be strings")
                 data["simple_turns"] = tuple(raw_st)
-        if "opening" in data and data["opening"] is None:
-            data["opening"] = ""
-        if "opening_by_lang" in data:
-            raw_map = data["opening_by_lang"]
-            if raw_map is None:
-                data["opening_by_lang"] = ()
-            elif isinstance(raw_map, Mapping):
-                norm_pairs: dict[str, str] = {}
-                for k, v in raw_map.items():
-                    if not isinstance(k, str) or not isinstance(v, str):
-                        raise ValueError(
-                            f"tws.opening_by_lang keys and values must be strings, got ({k!r}, {v!r})"
-                        )
-                    nk = k.strip().replace("_", "-").lower()
-                    if not nk:
-                        raise ValueError("tws.opening_by_lang keys must be non-empty language codes")
-                    if nk in norm_pairs:
-                        raise ValueError(f"duplicate normalized key in tws.opening_by_lang: {nk!r}")
-                    norm_pairs[nk] = v
-                data["opening_by_lang"] = tuple(sorted(norm_pairs.items()))
-            elif isinstance(raw_map, (list, tuple)):
-                norm_pairs = {}
-                for item in raw_map:
-                    if not isinstance(item, (list, tuple)) or len(item) != 2:
-                        raise ValueError(
-                            f"tws.opening_by_lang sequence entries must be (lang, text) pairs, got {item!r}"
-                        )
-                    k, v = item
-                    if not isinstance(k, str) or not isinstance(v, str):
-                        raise ValueError(
-                            f"tws.opening_by_lang keys and values must be strings, got ({k!r}, {v!r})"
-                        )
-                    nk = k.strip().replace("_", "-").lower()
-                    if not nk:
-                        raise ValueError("tws.opening_by_lang keys must be non-empty language codes")
-                    if nk in norm_pairs:
-                        raise ValueError(f"duplicate normalized key in tws.opening_by_lang: {nk!r}")
-                    norm_pairs[nk] = v
-                data["opening_by_lang"] = tuple(sorted(norm_pairs.items()))
-            else:
-                raise ValueError(
-                    f"tws.opening_by_lang must be a mapping or sequence of (lang, text) pairs, got {type(raw_map).__name__}"
-                )
         cfg = cls(**data)
         return cfg.validate()

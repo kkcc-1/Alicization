@@ -34,7 +34,7 @@ import numpy as np
 
 from alicization.brain.openai_stream import BackendOptions, ToolCallAccumulator, ToolCallDelta, UpstreamError
 from alicization.brain.tws.config import TwsConfig, validate_think_delimiters
-from alicization.brain.tws.pace import SPOKEN_STYLE, estimate_tokens, norm_lang
+from alicization.brain.tws.pace import OPEN_THINK_GUARD, SPOKEN_STYLE, estimate_tokens, norm_lang
 from alicization.brain.tws.spoken import PublicTextFilter, all_json_values_finite
 
 log = logging.getLogger("tws.backends")
@@ -879,7 +879,14 @@ class VllmCompletionBackend:
         if kind == "answer":
             return f"{base}{t_open}\n{SPOKEN_STYLE[lang]}\n{t_close}\n\n"
         if kind == "opener":
-            return f"{base}{t_open}\n{prompt_note}\n{SPOKEN_STYLE[lang]}\n{t_close}\n\n"
+            # Place MPS-style opening instruction in a trailing user turn (preserving 100% KV prefix on conversation
+            # history) plus a short internal guard inside <think> so reasoning models do not jump to a verdict.
+            asst_tail = f"{im_s}assistant\n"
+            hist_prefix = base[:-len(asst_tail)] if base.endswith(asst_tail) else base
+            return (
+                f"{hist_prefix}{im_s}user\n{prompt_note}{im_e}\n"
+                f"{im_s}assistant\n{t_open}\n{OPEN_THINK_GUARD[lang]}\n{SPOKEN_STYLE[lang]}\n{t_close}\n\n"
+            )
         if kind == "final":
             return f"{base}{t_open}\n{thought}\n{prompt_note}\n{SPOKEN_STYLE[lang]}\n{t_close}\n\n{spoken}"
         if kind == "correction":
@@ -1541,10 +1548,16 @@ class VllmOmniAudioBackend:
             )
             return base + [{"role": "assistant", "content": body}], True, True
         if kind == "opener":
+            # Deliver MPS-style opening instruction in a trailing user turn (preserving 100% audio + KV prefix cache
+            # on base) plus a short <think> guard so audio-reasoning models frame the premise without guessing answers.
             body = normalize_closed_assistant(
-                thought="", note=prompt_note, style=SPOKEN_STYLE[lang], spoken="", think_open=t_open, think_close=t_close
+                thought=OPEN_THINK_GUARD[lang],
+                style=SPOKEN_STYLE[lang],
+                spoken="",
+                think_open=t_open,
+                think_close=t_close,
             )
-            return base + [{"role": "assistant", "content": body}], True, True
+            return base + [{"role": "user", "content": prompt_note}, {"role": "assistant", "content": body}], True, True
         if kind == "final":
             body = normalize_closed_assistant(
                 thought=thought, note=prompt_note, style=SPOKEN_STYLE[lang], spoken=spoken,

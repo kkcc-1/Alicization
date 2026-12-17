@@ -687,7 +687,7 @@ class TestTwsUdsLoopbackBargeInAndWatermark(unittest.IsolatedAsyncioTestCase):
 
 
 class TestTwsSpeakFirst(unittest.IsolatedAsyncioTestCase):
-    """Tests for speak_first dynamic opener, fixed opening_by_lang, fast-F race abort, and after_cut."""
+    """Tests for MPS-style dynamic speak_first opener, fast-F race abort, final_rescue, and way-A after_cut."""
 
     async def test_dynamic_opener_trims_batched_tail_joins_ascii_space_and_respects_after_cut(self) -> None:
         opener_calls = 0
@@ -703,7 +703,7 @@ class TestTwsSpeakFirst(unittest.IsolatedAsyncioTestCase):
                     (0.0, b"data: [DONE]\n\n"),
                 ]
                 return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=_AsyncSseStream(chunks))
-            if "Thinking has just started" in prompt:
+            if "Step 0 before reasoning finishes" in prompt:
                 opener_calls += 1
                 # Batched chunk containing two sentences: second sentence MUST be trimmed!
                 chunks = [
@@ -730,8 +730,7 @@ class TestTwsSpeakFirst(unittest.IsolatedAsyncioTestCase):
             protocol="vllm_completions",
             think_mode="always",
             first_segment="speak_first",
-            opening="",
-            opener_max_tokens=32,
+            opener_max_tokens=20,
             first_think_tokens=100,
             think_first_tokens=150,
             poll_interval_s=0.005,
@@ -807,7 +806,6 @@ class TestTwsSpeakFirst(unittest.IsolatedAsyncioTestCase):
             protocol="vllm_completions",
             think_mode="always",
             first_segment="speak_first",
-            opening="",
             poll_interval_s=0.005,
         ).validate()
         opts = BackendOptions(base_url="http://mock-vllm/v1", model="qwen3.8-27b")
@@ -829,67 +827,86 @@ class TestTwsSpeakFirst(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(res.metrics["calls"][0]["reason"], "zero_rtt_passthrough")
             await backend.aclose()
 
-    async def test_fixed_opening_by_lang_and_zero_probe_when_only_fixed_opening(self) -> None:
-        probe_calls = 0
+    async def test_mps_dynamic_opener_user_turn_format_trim_and_final_rescue(self) -> None:
+        """MPS-style speak_first uses trailing user turn + think guard (zero canned fillers), trims clipped words cleanly, and rescues empty final."""
+        from alicization.brain.tws.backends import StreamPiece
+        from alicization.brain.tws.pace import FINAL_NOTE_AFTER_OPENER, OPEN_NOTE, OPEN_THINK_GUARD
+        from alicization.brain.tws.spoken import trim_truncated_opener
 
-        def handler(request: httpx.Request) -> httpx.Response:
-            nonlocal probe_calls
-            body = json.loads(request.content.decode("utf-8"))
-            prompt = body["prompt"]
-            if prompt.endswith("<think>\n"):
-                chunks = [
-                    (0.03, _sse_json({"choices": [{"text": "计算 6 和 8 的倒数差。\n</think>\nunused", "finish_reason": "stop"}]})),
-                    (0.0, b"data: [DONE]\n\n"),
-                ]
-                return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=_AsyncSseStream(chunks))
-            if "是否有某个事实判断" in prompt:
-                probe_calls += 1
-                return httpx.Response(
-                    200,
-                    headers={"content-type": "text/event-stream"},
-                    stream=_AsyncSseStream([(0.0, _sse_json({"choices": [{"text": "否", "finish_reason": "stop"}]})), (0.0, b"data: [DONE]\n\n")]),
-                )
-            chunks = [
-                (0.005, _sse_json({"choices": [{"text": "需要二十四小时。", "finish_reason": "stop"}]})),
-                (0.0, b"data: [DONE]\n\n"),
-            ]
-            return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=_AsyncSseStream(chunks))
+        # 1) Removed fixed opening config keys are strictly rejected
+        with self.assertRaises(ValueError):
+            TwsConfig.from_dict({"enabled": True, "opening": "Let me check."})
+        with self.assertRaises(ValueError):
+            TwsConfig.from_dict({"enabled": True, "opening_by_lang": {"en": "Let me check."}})
 
-        tws_cfg = TwsConfig.from_dict({
-            "enabled": True,
-            "protocol": "vllm_completions",
-            "think_mode": "always",
-            "first_segment": "speak_first",
-            "opening_by_lang": {"zh": "嗯，我来看看。", "ja": "えっと、確認しますね。", "en": "Let me check that."},
-            "correct_said": True,
-            "first_think_tokens": 120,
-            "think_first_tokens": 160,
-            "poll_interval_s": 0.005,
-        })
-        self.assertEqual(tws_cfg.resolve_opening("zh-CN"), "嗯，我来看看。")
-        self.assertEqual(tws_cfg.resolve_opening("en-US"), "Let me check that.")
-        self.assertEqual(tws_cfg.resolve_opening("ja"), "えっと、確認しますね。")
+        # 2) Clean non-mid-word opener trim on length cap
+        self.assertEqual(trim_truncated_opener('For your mom, you could write: "Mom, t'), "For your mom,")
+        self.assertEqual(trim_truncated_opener("The first premise states 31 Eye"), "The first premise states 31")
 
-        opts = BackendOptions(base_url="http://mock-vllm/v1", model="qwen3.8-27b")
-        async with httpx.AsyncClient(base_url=opts.base_url, transport=httpx.MockTransport(handler)) as client:
-            backend = VllmCompletionBackend(opts, tws_cfg, client=client)
-            engine = TwsTurnEngine(backend, tws_cfg)
-            clauses: list[str] = []
-            res = await engine.run(
-                TurnContext(messages=[{"role": "user", "content": "水池多久注满？"}], lang="zh"),
-                user_text="水池多久注满？",
-                monitor=PlaybackMonitor(),
-                cancelled=asyncio.Event(),
-                on_clause=lambda tx, *_a: asyncio.sleep(0, result=clauses.append(tx)),
-                on_tool_call=lambda _c: asyncio.sleep(0),
-                on_event=lambda _n, _d: asyncio.sleep(0),
-            )
-            self.assertEqual(clauses[0], "嗯，我来看看。")
-            self.assertEqual(res.text, "嗯，我来看看。需要二十四小时。")
-            self.assertEqual(res.metrics["calls"][0]["kind"], "opening")
-            self.assertEqual(res.metrics["calls"][0]["ended_by"], "fixed")
-            self.assertEqual(probe_calls, 0)  # fixed opening skips conflict probe when no substantive mid-call ran
-            await backend.aclose()
+        # 3) Both backends place MPS opener note in a trailing user turn + think guard while preserving base KV prefix
+        tws_vllm = TwsConfig(enabled=True, protocol="vllm_completions", first_segment="speak_first").validate()
+        b_vllm = VllmCompletionBackend(BackendOptions(base_url="http://mock/v1", model="qwen3.8-27b"), tws_vllm)
+        ctx_en = TurnContext(messages=[{"role": "user", "content": "Robin has 16 inches of hair."}], lang="en")
+        base_p = b_vllm._base_prompt(ctx_en)
+        open_p = b_vllm._build_speak_prompt(ctx_en, kind="opener", thought="", spoken="", prompt_note=OPEN_NOTE["en"])
+        self.assertTrue(open_p.startswith(base_p[: -len("<|im_start|>assistant\n")]))
+        self.assertIn(f"<|im_start|>user\n{OPEN_NOTE['en']}<|im_end|>", open_p)
+        self.assertIn(OPEN_THINK_GUARD["en"], open_p)
+
+        tws_omni = TwsConfig(enabled=True, protocol="vllm_omni_chat", mid_style="inline_think", first_segment="speak_first").validate()
+        b_omni = VllmOmniAudioBackend(BackendOptions(base_url="http://mock/v1", model="realtime1-mini-thinker"), tws_omni)
+        omni_msgs, cont_final, add_gen = b_omni._build_speak_messages(ctx_en, kind="opener", thought="", spoken="", prompt_note=OPEN_NOTE["en"])
+        self.assertEqual(omni_msgs[:1], ctx_en.messages)
+        self.assertEqual(omni_msgs[1], {"role": "user", "content": OPEN_NOTE["en"]})
+        self.assertEqual(omni_msgs[2]["role"], "assistant")
+        self.assertIn(OPEN_THINK_GUARD["en"], omni_msgs[2]["content"])
+        self.assertTrue(cont_final and add_gen)
+
+        # 4) Empty primary final after opener triggers 1-shot final_rescue (spoken="") so turn never ends opener_only
+        final_calls: list[tuple[str, str]] = []
+
+        class _RescueBackend:
+            async def stream_think(self, ctx, *, max_tokens, temperature):
+                await asyncio.sleep(0.02)
+                yield StreamPiece(reasoning="16 minus 11 is 5, plus 12 is 17.", tokens=10, think_closed=True, finish_reason="stop")
+
+            async def stream_speak(self, ctx, *, kind, thought, spoken, prompt_note, max_tokens, temperature):
+                if kind == "opener":
+                    yield StreamPiece(text="Robin started with 16 inches and cut off t", tokens=10, finish_reason="length")
+                    return
+                final_calls.append((spoken, prompt_note))
+                if spoken:
+                    # Simulate immediate EOS after opener prefix
+                    yield StreamPiece(text="", tokens=0, finish_reason="stop")
+                else:
+                    yield StreamPiece(text="After cutting 11 and growing 12, it is 17 inches.", tokens=10, finish_reason="stop")
+
+            async def probe_once(self, ctx, *, thought, question):
+                return "NO"
+
+            async def aclose(self):
+                pass
+
+        cfg_r = TwsConfig(enabled=True, protocol="vllm_completions", think_mode="always", first_segment="speak_first", poll_interval_s=0.005).validate()
+        clauses_r: list[tuple[str, bool]] = []
+        events_r: list[str] = []
+        res_r = await TwsTurnEngine(_RescueBackend(), cfg_r).run(
+            ctx_en,
+            user_text="Robin hair",
+            monitor=PlaybackMonitor(),
+            cancelled=asyncio.Event(),
+            on_clause=lambda tx, _i, _t, fin: asyncio.sleep(0, result=clauses_r.append((tx, fin))),
+            on_tool_call=lambda _c: asyncio.sleep(0),
+            on_event=lambda name, _d: asyncio.sleep(0, result=events_r.append(name)),
+        )
+        # Opener trimmed clipped trailing word 't'; rescue recovered full answer and signaled clause_end once
+        self.assertEqual(clauses_r[0], ("Robin started with 16 inches and cut off", False))
+        self.assertEqual(events_r.count("clause_end"), 1)
+        self.assertIn("17 inches", res_r.text)
+        self.assertEqual(len(final_calls), 2)
+        self.assertEqual(final_calls[0][1], FINAL_NOTE_AFTER_OPENER["en"])
+        self.assertEqual(final_calls[1][0], "")
+        self.assertEqual(res_r.metrics["calls"][-1]["reason"], "final_rescue")
 
     def test_speak_first_yaml_presets_load_cleanly(self) -> None:
         from pathlib import Path
@@ -1129,13 +1146,17 @@ class TestTwsSpeakFirst(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res_err.metrics["opener_status"], "error")
         self.assertEqual(res_err.metrics["opening_chars"], 0)
 
-        # 2) Normalizer removes fixed opener -> zero opening_chars, no phantom prefix
+        # 2) Normalizer removes model opener -> zero opening_chars, no phantom prefix
         class _SimpleBackend:
             async def stream_think(self, ctx, *, max_tokens, temperature):
+                await asyncio.sleep(0.02)
                 yield StreamPiece(reasoning="done.", tokens=2, think_closed=True, text="Clean answer.", finish_reason="stop")
 
             async def stream_speak(self, ctx, *, kind, thought, spoken, prompt_note, max_tokens, temperature):
-                yield StreamPiece(text="Final.", tokens=1, finish_reason="stop")
+                if kind == "opener":
+                    yield StreamPiece(text="FILLER.", tokens=1, finish_reason="stop")
+                else:
+                    yield StreamPiece(text="Final.", tokens=1, finish_reason="stop")
 
             async def probe_once(self, ctx, *, thought, question):
                 return "NO"
@@ -1144,7 +1165,7 @@ class TestTwsSpeakFirst(unittest.IsolatedAsyncioTestCase):
                 pass
 
         cfg_fix = TwsConfig(
-            enabled=True, protocol="vllm_completions", think_mode="always", first_segment="speak_first", opening="FILLER"
+            enabled=True, protocol="vllm_completions", think_mode="always", first_segment="speak_first"
         ).validate()
         res_norm = await TwsTurnEngine(_SimpleBackend(), cfg_fix).run(
             TurnContext(messages=[{"role": "user", "content": "q"}], lang="en"),
@@ -1262,7 +1283,9 @@ class TestTwsSpeakFirst(unittest.IsolatedAsyncioTestCase):
                     yield StreamPiece(think_closed=True, finish_reason="stop")
 
                 async def stream_speak(self, ctx, *, kind, thought, spoken, prompt_note, max_tokens, temperature):
-                    if kind == "think":
+                    if kind == "opener":
+                        yield StreamPiece(text="Starting from the premises.", tokens=4, finish_reason="stop")
+                    elif kind == "think":
                         seen_mid_think.append(len(thought.splitlines()) * 10)
                         yield StreamPiece(text="Mid clause,", tokens=5, finish_reason="stop")
                     else:
@@ -1276,7 +1299,7 @@ class TestTwsSpeakFirst(unittest.IsolatedAsyncioTestCase):
 
             cfg = TwsConfig(
                 enabled=True, protocol="vllm_completions", think_mode="always", first_segment="speak_first",
-                opening="Let me check.", first_think_tokens=need, think_first_tokens=cap,
+                first_think_tokens=need, think_first_tokens=cap,
                 pace_tokens=80, pace_max_tokens=128, poll_interval_s=0.002,
             ).validate()
             await TwsTurnEngine(_PacingBackend(), cfg).run(
@@ -1371,33 +1394,13 @@ class TestTwsSpeakFirst(unittest.IsolatedAsyncioTestCase):
         p3.seal()
         self.assertEqual(p3.committed, "嗯，我来看看。答案是二十四。")
 
-        # P2-04 & P2-05: Strict config validation, hashability, and locale-preserving resolve_opening
-        cfg_null = TwsConfig.from_dict({"enabled": True, "opening_by_lang": None})
-        self.assertEqual(cfg_null.opening_by_lang, ())
-        hash(cfg_null)
-        with self.assertRaises(ValueError):
-            TwsConfig.from_dict({"enabled": True, "opening_by_lang": {"en": None}})
-        with self.assertRaises(ValueError):
-            TwsConfig.from_dict({"enabled": True, "opening_by_lang": {"zh": False}})
-        with self.assertRaises(ValueError):
-            TwsConfig.from_dict({"enabled": True, "opening_by_lang": ["en", "ja"]})
-        with self.assertRaises(ValueError):
-            TwsConfig.from_dict({"enabled": True, "opening_by_lang": {"en_GB": "A", "en-gb": "B"}})
+        # P2-04 & P2-05: Strict config validation and hashability
+        cfg_ok = TwsConfig.from_dict({"enabled": True, "opener_max_tokens": 20})
+        hash(cfg_ok)
         with self.assertRaises(ValueError):
             TwsConfig.from_dict({"enabled": True, "opener_max_tokens": True})
         with self.assertRaises(ValueError):
             TwsConfig.from_dict({"enabled": True, "opener_max_tokens": 1.5})
-
-        cfg_loc = TwsConfig.from_dict({
-            "enabled": True,
-            "opening_by_lang": {"en": "US check.", "en-GB": "UK check.", "ja": "確認中。", "default": "Checking."},
-        })
-        hash(cfg_loc)
-        self.assertEqual(cfg_loc.resolve_opening("en-GB"), "UK check.")
-        self.assertEqual(cfg_loc.resolve_opening("en_US"), "US check.")
-        self.assertEqual(cfg_loc.resolve_opening("fr"), "Checking.")  # NOT Japanese!
-        cfg_no_def = TwsConfig.from_dict({"enabled": True, "opening_by_lang": {"ja": "確認中。"}})
-        self.assertEqual(cfg_no_def.resolve_opening("fr"), "")
 
     async def test_r2_p0_01_path_a_multi_clause_delayed_stream_with_trailing_tool_and_usage(self) -> None:
         """R2-P0-01 + R2-P2-11: Path A must stream all delayed clauses, trailing tool calls, and terminal usage."""
@@ -1460,7 +1463,9 @@ class TestTwsSpeakFirst(unittest.IsolatedAsyncioTestCase):
                 yield StreamPiece(think_closed=True, finish_reason="stop")
 
             async def stream_speak(self, ctx, *, kind, thought, spoken, prompt_note, max_tokens, temperature):
-                if kind == "think":
+                if kind == "opener":
+                    yield StreamPiece(text="Checking Paris weather.", tokens=4, finish_reason="stop")
+                elif kind == "think":
                     try:
                         yield StreamPiece(
                             text="<tool_call>\n<function=get_weather>\n<parameter=city>Paris</parameter>\n</function>\n</tool_call>",
@@ -1481,7 +1486,7 @@ class TestTwsSpeakFirst(unittest.IsolatedAsyncioTestCase):
         tools = [{"type": "function", "function": {"name": "get_weather", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}}}]
         cfg = TwsConfig(
             enabled=True, protocol="vllm_completions", think_mode="always", first_segment="speak_first",
-            opening="Let me check.", first_think_tokens=5, think_first_tokens=8,
+            first_think_tokens=5, think_first_tokens=8,
             pace_tokens=100, pace_max_tokens=200, poll_interval_s=0.005,
         ).validate()
         tools_out: list[dict[str, Any]] = []
@@ -1496,8 +1501,8 @@ class TestTwsSpeakFirst(unittest.IsolatedAsyncioTestCase):
             on_event=lambda _n, _d: asyncio.sleep(0),
         )
         self.assertEqual(tools_out, [])
-        self.assertEqual(clauses, ["Let me check.", "The weather is sunny."])
-        self.assertEqual(res.text, "Let me check. The weather is sunny.")
+        self.assertEqual(clauses, ["Checking Paris weather.", "The weather is sunny."])
+        self.assertEqual(res.text, "Checking Paris weather. The weather is sunny.")
         self.assertNotIn("<tool_call>", res.text)
 
     async def test_r2_p1_01_barge_cancels_promptly_while_blocked_in_no_think_mid_and_final(self) -> None:

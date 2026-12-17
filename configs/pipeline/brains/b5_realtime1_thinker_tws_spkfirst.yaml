@@ -38,8 +38,7 @@ tws:
   tool_format: qwen3_coder
   think_mode: auto            # audio turns without text always think; short text greetings skip <think>
   first_segment: speak_first
-  opening: ""                 # empty => context-aware model opener; set opening_by_lang for 0ms fixed opening
-  opener_max_tokens: 32
+  opener_max_tokens: 20
   first_think_tokens: 120
   think_first_tokens: 160
   pace_tokens: 80

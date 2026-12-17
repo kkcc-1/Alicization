@@ -28,26 +28,36 @@ SPOKEN_STYLE = {
     "en": "Your reply will be read aloud: speak naturally. " + SPOKEN_FORM["en"],
 }
 
+# MPS-style dynamic speak_first opener prompt (delivered as a trailing user turn so models obey strictly)
 OPEN_NOTE = {
     "zh": (
-        "思考刚开始。用用户提问时的语言（除非用户指定了语言）先说一句简短自然的口语回应，表明正在看这个问题；"
-        "严禁提前给出最终答案、选项、是或否、任何数字或猜测，说完一句立刻结束。"
+        "[实时语音模式 · 思考尚未开始] "
+        "只输出一句极短的口语开场铺垫（8到18个字，用用户提问时的语言，除非用户指定了语言），"
+        "自然地顺着用户问题切入第一个已知条件或主题（例如指出题目提到的关键事实或场景），不要说空泛套话。"
+        "硬规则：严禁给出任何结论、判断、对错、是或否、选项、数字、建议或猜测，说完这一个短句立刻结束。"
     ),
     "ja": (
-        "考え始めたところです。ユーザーの言語（指定があればその言語）で、確認していることを伝える短く自然な一言だけを返してください。"
-        "結論・選択肢・はい/いいえ・数値や推測は絶対に言わず、一文で即座に終えてください。"
+        "[リアルタイム音声モード・思考開始前] "
+        "ユーザーの言語（指定があればその言語）で、質問の最初の前提や話題に自然に触れる極短な一文（10〜24文字程度）だけを話してください。"
+        "定型の相槌だけで済ませず、質問の具体的な要素に軽く触れてください。"
+        "厳守：結論・正誤・はい/いいえ・選択肢・数値・提案や推測は一切述べず、一文で即座に終えてください。"
     ),
     "en": (
-        "Thinking has just started. Reply in the user's spoken language (unless another language was requested) "
-        "with one brief, natural spoken phrase acknowledging the question. Never give any conclusion, option, "
-        "yes/no, number, or guess; stop immediately after one short sentence."
+        "[Real-time voice mode — Step 0 before reasoning finishes] "
+        "Output ONLY one very short spoken opening clause (6-14 words) in the user's spoken language "
+        "(unless another language was requested) that naturally frames or unpacks the first given fact or topic "
+        "of the user's question rather than using generic canned filler. "
+        "STRICT RULE: Do NOT state any verdict, valid/invalid, yes/no, conclusion, option, number, recommendation, or guess; "
+        "stop immediately after this short clause."
     ),
 }
 
-DEFAULT_OPENING_BY_LANG: dict[str, str] = {
-    "zh": "嗯，我来看看。",
-    "ja": "えっと、確認しますね。",
-    "en": "Let me check that.",
+# Short internal guard prefilled inside <think>...</think> on the opener assistant turn so audio/reasoning models
+# do not fall back to post-</think> direct-answer reflexes.
+OPEN_THINK_GUARD = {
+    "zh": "现在还没开始正式推理。我绝不能提前给结论、对错、是或否、数字或建议，只用用户语言说一句极短的铺垫切入第一个已知条件就立刻停。",
+    "ja": "まだ本格的な推論前。結論・正誤・はい/いいえ・数値・提案は絶対に言わず、質問の最初の前提に軽く触れる極短な一言だけで即座に終える。",
+    "en": "Reasoning has not finished yet. I must NOT give any answer, yes/no, validity verdict, number, or recommendation yet; I will only briefly frame the first given fact or topic in 6-12 words in the user's language and stop.",
 }
 
 # ------------------------------------------------------------------ Final continuation notes (F closed)
@@ -55,6 +65,12 @@ FINAL_NOTE = {
     "zh": "思考已完成。用口语简短回答，用一两句话讲关键理由，最后说出结论，说完就结束；前面已经说过的内容不要重复，如果前面说错了就明确纠正。",
     "ja": "思考が完了しました。自然な話し言葉で簡潔に答え、要点を一二文で伝えて結論を出したら終えてください。すでに話した内容は繰り返さず、誤りがあればはっきり訂正してください。",
     "en": "Thinking is complete. Answer briefly in spoken words: give the key reason in one or two sentences, state the conclusion, and stop. Do not repeat what you already said; if anything said earlier was wrong, clearly correct it.",
+}
+
+FINAL_NOTE_AFTER_OPENER = {
+    "zh": "思考已完成。你刚才只说了一句开场铺垫，还没有给出推理和结论；请直接顺着前面那句话继续往下说，用口语简短讲清关键理由并给出最终结论，切勿留空，也不要重复刚才的开场白；如果刚才说错了就明确纠正。",
+    "ja": "思考が完了しました。先ほどは最初の導入の一言だけで、まだ理由も結論も述べていません。前の発言に自然に続けて、要点を簡潔に話し最終結論まで必ず答えてください（無言で終えず、前の導入は繰り返さず、誤りがあれば訂正してください）。",
+    "en": "Thinking is complete. You have only spoken a brief opening setup and have NOT given the reasoning or final answer yet. Continue directly from what you already said with the key reasoning and clear conclusion in natural spoken words; do not stop empty and do not repeat the opening (correct any earlier mistake clearly).",
 }
 
 FINAL_NOTE_TOOLS = {
@@ -67,6 +83,12 @@ LIMIT_NOTE = {
     "zh": "思考达到上限并已截断。根据已有思考尽量补完，用口语简短回答并给出结论，说完就结束；前面已经说过的不要重复，说错了就明确纠正。",
     "ja": "思考が上限に達したため区切られました。これまでの思考からできる範囲で補い、自然な話し言葉で簡潔に結論まで答えて終えてください。すでに話した内容は繰り返さず、誤りがあればはっきり訂正してください。",
     "en": "Thinking hit its limit and stopped. Complete the answer concisely from what you have in spoken words, give the conclusion, and stop. Do not repeat what was already said; correct any earlier mistake clearly.",
+}
+
+LIMIT_NOTE_AFTER_OPENER = {
+    "zh": "思考达到上限并已截断。你刚才只说了一句开场铺垫，还没有给出答案；请直接接着往下说，根据已有思考用口语简短补完关键理由并给出结论，切勿留空，不重复开场白，说错了就明确纠正。",
+    "ja": "思考が上限に達して区切られました。先ほどは導入の一言だけでまだ答えを出していません。前の発言に続けて、これまでの思考から要点を簡潔に補い結論まで必ず答えてください。",
+    "en": "Thinking hit its limit and stopped. You have only spoken a brief opening setup and have not answered yet; continue directly from what you said with the key reasoning and conclusion from what you have, without stopping empty or repeating the opening.",
 }
 
 LIMIT_NOTE_TOOLS = {
