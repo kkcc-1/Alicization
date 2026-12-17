@@ -5664,6 +5664,23 @@ class TestTwsSpeakFirst(unittest.IsolatedAsyncioTestCase):
         # Short commas ("哈哈，" / "行，") after first segment were merged instead of chopped into 3-char TTS calls
         self.assertEqual(clauses_c, ["第一段先说完。", "哈哈，行，我马上帮你查。"])
 
+    def test_controller_tws_step_session_log_kind_key_does_not_collide(self) -> None:
+        """Regression: tws_step carries 'kind' which must not collide with Session.log(kind, **fields)."""
+        from alicization.core.session import Session
+
+        sess = Session(session_id="s-test")
+        item = {"id": "req-1", "event": "tws_step", "kind": "think", "think_tokens": 120, "response_id": "ignored"}
+        tws_fields = {
+            ("step_kind" if k == "kind" else k): v
+            for k, v in item.items()
+            if k not in ("id", "event", "response_id")
+        }
+        rec = sess.log(str(item["event"]), response_id="resp-1", **tws_fields)
+        self.assertEqual(rec["kind"], "tws_step")
+        self.assertEqual(rec["step_kind"], "think")
+        self.assertEqual(rec["response_id"], "resp-1")
+        self.assertEqual(rec["think_tokens"], 120)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3809,10 +3809,15 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
                     }
                     self._push_tws_playback_state(resp, force=True)
                 elif isinstance(item, dict) and item.get("event") in ("tws_think_start", "tws_step"):
+                    tws_fields = {
+                        ("step_kind" if k == "kind" else k): v
+                        for k, v in item.items()
+                        if k not in ("id", "event", "response_id")
+                    }
                     self.session.log(
                         str(item["event"]),
                         response_id=resp.response_id,
-                        **{k: v for k, v in item.items() if k not in ("id", "event")},
+                        **tws_fields,
                     )
                 elif isinstance(item, dict) and item.get("event") == "asr_conf":
                     # the transcription's confidence (request field asr_conf: controller.addressee.asr_conf only)
