@@ -828,20 +828,39 @@ class TestTwsSpeakFirst(unittest.IsolatedAsyncioTestCase):
             await backend.aclose()
 
     async def test_mps_dynamic_opener_user_turn_format_trim_and_final_rescue(self) -> None:
-        """MPS-style speak_first uses trailing user turn + think guard (zero canned fillers), trims clipped words cleanly, and rescues empty final."""
+        """MPS-style speak_first uses trailing user turn + think guard, soft-cap/grace-window safe boundaries, A2 no-boundary suppression, and final_rescue."""
         from alicization.brain.tws.backends import StreamPiece
         from alicization.brain.tws.pace import FINAL_NOTE_AFTER_OPENER, OPEN_NOTE, OPEN_THINK_GUARD
-        from alicization.brain.tws.spoken import trim_truncated_opener
+        from alicization.brain.tws.spoken import find_opener_clause_end, find_opener_sentence_end, last_segment_mark
 
-        # 1) Removed fixed opening config keys are strictly rejected
+        # 1) Removed fixed opening config keys are strictly rejected; negative grace rejected
         with self.assertRaises(ValueError):
             TwsConfig.from_dict({"enabled": True, "opening": "Let me check."})
         with self.assertRaises(ValueError):
             TwsConfig.from_dict({"enabled": True, "opening_by_lang": {"en": "Let me check."}})
+        with self.assertRaises(ValueError):
+            TwsConfig.from_dict({"enabled": True, "opener_grace_tokens": -1})
 
-        # 2) Clean non-mid-word opener trim on length cap
-        self.assertEqual(trim_truncated_opener('For your mom, you could write: "Mom, t'), "For your mom,")
-        self.assertEqual(trim_truncated_opener("The first premise states 31 Eye"), "The first premise states 31")
+        # 2) Stage A+ three-state boundary guards: domains, times, URLs, list numbers, quotes, bold, clause commas
+        self.assertEqual(last_segment_mark("Meet at 12:30"), 0)
+        self.assertEqual(last_segment_mark("See https://example.com"), 0)
+        self.assertEqual(last_segment_mark("See https://example."), 0)
+        self.assertEqual(last_segment_mark("See https://example.com. Next"), 24)
+        self.assertEqual(last_segment_mark("Ask Dr. Smith"), 0)
+        self.assertEqual(last_segment_mark("12:30, ready"), 6)
+        self.assertEqual(find_opener_sentence_end("Visit example.com now", final=True), -1)
+        self.assertEqual(find_opener_sentence_end("1. First item without end", final=True), -1)
+        self.assertEqual(find_opener_sentence_end('She said "Wait! Don\'t', final=True), -1)
+        self.assertEqual(find_opener_sentence_end("**Note. Still bold", final=True), -1)
+        self.assertEqual(find_opener_sentence_end("**Note.** Next", final=False), 9)
+        self.assertEqual(find_opener_sentence_end("See `foo.` next", final=False), 10)
+        self.assertEqual(find_opener_sentence_end("Note. **Next**", final=False), 5)
+        self.assertEqual(
+            'For your mom, you could write: "Mom, t'[: find_opener_clause_end('For your mom, you could write: "Mom, t', final=True, prefer_last=True)],
+            "For your mom,",
+        )
+        self.assertEqual(find_opener_clause_end("The first premise states 3,000 items", final=True, prefer_last=True), -1)
+        self.assertEqual(find_opener_clause_end("Such as e.g., apples", final=True, prefer_last=True), -1)
 
         # 3) Both backends place MPS opener note in a trailing user turn + think guard while preserving base KV prefix
         tws_vllm = TwsConfig(enabled=True, protocol="vllm_completions", first_segment="speak_first").validate()
@@ -862,7 +881,7 @@ class TestTwsSpeakFirst(unittest.IsolatedAsyncioTestCase):
         self.assertIn(OPEN_THINK_GUARD["en"], omni_msgs[2]["content"])
         self.assertTrue(cont_final and add_gen)
 
-        # 4) Empty primary final after opener triggers 1-shot final_rescue (spoken="") so turn never ends opener_only
+        # 4) Soft-cap clause trim + empty primary final after opener triggers 1-shot final_rescue (spoken="")
         final_calls: list[tuple[str, str]] = []
 
         class _RescueBackend:
@@ -872,7 +891,8 @@ class TestTwsSpeakFirst(unittest.IsolatedAsyncioTestCase):
 
             async def stream_speak(self, ctx, *, kind, thought, spoken, prompt_note, max_tokens, temperature):
                 if kind == "opener":
-                    yield StreamPiece(text="Robin started with 16 inches and cut off t", tokens=10, finish_reason="length")
+                    # Hanging tail after safe comma on EOS ("..., so") -> trimmed cleanly to comma, zero dangling word
+                    yield StreamPiece(text="Robin started with 16 inches, so", tokens=10, finish_reason="stop")
                     return
                 final_calls.append((spoken, prompt_note))
                 if spoken:
@@ -899,14 +919,91 @@ class TestTwsSpeakFirst(unittest.IsolatedAsyncioTestCase):
             on_tool_call=lambda _c: asyncio.sleep(0),
             on_event=lambda name, _d: asyncio.sleep(0, result=events_r.append(name)),
         )
-        # Opener trimmed clipped trailing word 't'; rescue recovered full answer and signaled clause_end once
-        self.assertEqual(clauses_r[0], ("Robin started with 16 inches and cut off", False))
+        # Opener trimmed cleanly to balanced comma (not hanging "so"); rescue recovered full answer and signaled clause_end once
+        self.assertEqual(clauses_r[0], ("Robin started with 16 inches,", False))
+        self.assertEqual(res_r.metrics["calls"][0]["ended_by"], "punct")
         self.assertEqual(events_r.count("clause_end"), 1)
         self.assertIn("17 inches", res_r.text)
         self.assertEqual(len(final_calls), 2)
         self.assertEqual(final_calls[0][1], FINAL_NOTE_AFTER_OPENER["en"])
         self.assertEqual(final_calls[1][0], "")
         self.assertEqual(res_r.metrics["calls"][-1]["reason"], "final_rescue")
+
+        # 5) Grace window rescues long sentence past soft_cap (20 -> 24 tok) without hitting dead wall
+        seen_opener_max_tokens: list[int] = []
+
+        class _GraceBackend:
+            async def stream_think(self, ctx, *, max_tokens, temperature):
+                await asyncio.sleep(0.04)
+                yield StreamPiece(reasoning="The song is about immigration.", tokens=8, think_closed=True, finish_reason="stop")
+
+            async def stream_speak(self, ctx, *, kind, thought, spoken, prompt_note, max_tokens, temperature):
+                if kind == "opener":
+                    seen_opener_max_tokens.append(max_tokens)
+                    yield StreamPiece(text="The song is sung from the perspective of a laborer emigrating from China to ", tokens=20)
+                    yield StreamPiece(text="America. Extra ignored.", tokens=4, finish_reason="stop")
+                    return
+                yield StreamPiece(text="So it reflects early overseas Chinese history.", tokens=8, finish_reason="stop")
+
+            async def probe_once(self, ctx, *, thought, question):
+                return "NO"
+
+            async def aclose(self):
+                pass
+
+        cfg_g = TwsConfig(
+            enabled=True, protocol="vllm_completions", think_mode="always",
+            first_segment="speak_first", opener_max_tokens=20, opener_grace_tokens=12, poll_interval_s=0.005,
+        ).validate()
+        clauses_g: list[str] = []
+        res_g = await TwsTurnEngine(_GraceBackend(), cfg_g).run(
+            ctx_en,
+            user_text="song",
+            monitor=PlaybackMonitor(),
+            cancelled=asyncio.Event(),
+            on_clause=lambda tx, *_a: asyncio.sleep(0, result=clauses_g.append(tx)),
+            on_tool_call=lambda _c: asyncio.sleep(0),
+            on_event=lambda _n, _d: asyncio.sleep(0),
+        )
+        self.assertEqual(seen_opener_max_tokens, [32])
+        self.assertEqual(clauses_g[0], "The song is sung from the perspective of a laborer emigrating from China to America.")
+        self.assertEqual(res_g.metrics["calls"][0]["ended_by"], "punct")
+
+        # 6) TwinFin A2 guarantee: unpunctuated hanging opener (even after grace or premature EOS) is suppressed, never sent to TTS
+        class _NoBoundaryBackend:
+            async def stream_think(self, ctx, *, max_tokens, temperature):
+                await asyncio.sleep(0.03)
+                yield StreamPiece(reasoning="It is Peking Opera.", tokens=6, think_closed=True)
+                yield StreamPiece(text="Peking Opera.", tokens=3, finish_reason="stop")
+
+            async def stream_speak(self, ctx, *, kind, thought, spoken, prompt_note, max_tokens, temperature):
+                if kind == "opener":
+                    yield StreamPiece(text="This song is from the", tokens=5, finish_reason="stop")
+                    return
+                yield StreamPiece(text="Peking Opera.", tokens=3, finish_reason="stop")
+
+            async def probe_once(self, ctx, *, thought, question):
+                return "NO"
+
+            async def aclose(self):
+                pass
+
+        clauses_nb: list[str] = []
+        res_nb = await TwsTurnEngine(_NoBoundaryBackend(), cfg_g).run(
+            ctx_en,
+            user_text="song genre",
+            monitor=PlaybackMonitor(),
+            cancelled=asyncio.Event(),
+            on_clause=lambda tx, *_a: asyncio.sleep(0, result=clauses_nb.append(tx)),
+            on_tool_call=lambda _c: asyncio.sleep(0),
+            on_event=lambda _n, _d: asyncio.sleep(0),
+        )
+        self.assertEqual(res_nb.metrics["opener_status"], "no_boundary")
+        self.assertEqual(res_nb.metrics["opening_chars"], 0)
+        self.assertEqual(res_nb.metrics["calls"][0]["ended_by"], "no_boundary")
+        self.assertFalse(res_nb.metrics["calls"][0]["emitted"])
+        self.assertEqual(clauses_nb, ["Peking Opera."])
+        self.assertEqual(res_nb.text, "Peking Opera.")
 
     def test_speak_first_yaml_presets_load_cleanly(self) -> None:
         from pathlib import Path

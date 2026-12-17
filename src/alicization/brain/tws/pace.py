@@ -33,22 +33,24 @@ OPEN_NOTE = {
     "zh": (
         "[实时语音模式 · 思考尚未开始] "
         "只输出一句极短的口语开场铺垫（8到18个字，用用户提问时的语言，除非用户指定了语言），"
-        "自然地顺着用户问题切入第一个已知条件或主题（例如指出题目提到的关键事实或场景），不要说空泛套话。"
+        "自然地用自己的视角切入问题的第一个已知条件或核心话题（切勿逐字照抄原题题干），不要说空泛套话，"
+        "且必须以标点收尾成完整短句（不要停在半截虚词上）。"
         "硬规则：严禁给出任何结论、判断、对错、是或否、选项、数字、建议或猜测，说完这一个短句立刻结束。"
     ),
     "ja": (
         "[リアルタイム音声モード・思考開始前] "
-        "ユーザーの言語（指定があればその言語）で、質問の最初の前提や話題に自然に触れる極短な一文（10〜24文字程度）だけを話してください。"
-        "定型の相槌だけで済ませず、質問の具体的な要素に軽く触れてください。"
+        "ユーザーの言語（指定があればその言語）で、質問の最初の前提や話題に自分の視点から自然に触れる極短な一文（10〜24文字程度）だけを話してください。"
+        "定型の相槌や質問文の丸写しは避け、必ず句読点で自然な短文として終えてください。"
         "厳守：結論・正誤・はい/いいえ・選択肢・数値・提案や推測は一切述べず、一文で即座に終えてください。"
     ),
     "en": (
         "[Real-time voice mode — Step 0 before reasoning finishes] "
-        "Output ONLY one very short spoken opening clause (6-14 words) in the user's spoken language "
-        "(unless another language was requested) that naturally frames or unpacks the first given fact or topic "
-        "of the user's question rather than using generic canned filler. "
+        "Output ONLY one very short spoken opening sentence or clause (6-14 words) in the user's spoken language "
+        "(unless another language was requested) that naturally frames the first given fact or topic in your own words "
+        "(do NOT recite the prompt verbatim) rather than using generic canned filler, and end cleanly with punctuation "
+        "as a complete short phrase (never trail off mid-phrase on words like 'is', 'the', 'to', or 'so'). "
         "STRICT RULE: Do NOT state any verdict, valid/invalid, yes/no, conclusion, option, number, recommendation, or guess; "
-        "stop immediately after this short clause."
+        "stop immediately after this short sentence or clause."
     ),
 }
 

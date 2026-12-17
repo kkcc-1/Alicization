@@ -125,7 +125,8 @@ class TwsConfig:
     think_mode: str = "auto"                    # auto | always | never
     simple_turns: tuple[str, ...] = DEFAULT_SIMPLE_TURNS
     first_segment: str = "think_first"          # think_first | speak_first
-    opener_max_tokens: int = 20                 # hard token cap (~MPS 20 text tokens) for dynamic speak_first opener
+    opener_max_tokens: int = 20                 # soft token target (~MPS 20 text tokens) for dynamic speak_first opener
+    opener_grace_tokens: int = 12               # extra grace window after soft target to finish a safe sentence/clause boundary
 
     # Mind pacing (Formulation progress gate)
     first_think_tokens: int = 120               # first A call waits for sentence end after this many F tokens
@@ -222,6 +223,8 @@ class TwsConfig:
                 raise ValueError(f"tws.{name} must be a positive integer, got {val!r}")
         if isinstance(self.comma_min_chars, bool) or not isinstance(self.comma_min_chars, int) or self.comma_min_chars < 0:
             raise ValueError(f"tws.comma_min_chars must be a non-negative integer, got {self.comma_min_chars!r}")
+        if isinstance(self.opener_grace_tokens, bool) or not isinstance(self.opener_grace_tokens, int) or self.opener_grace_tokens < 0:
+            raise ValueError(f"tws.opener_grace_tokens must be a non-negative integer, got {self.opener_grace_tokens!r}")
         for name in ("tau_seconds", "tau_margin", "seconds_per_char", "stream_read_timeout_s", "abort_timeout_s", "poll_interval_s"):
             val = getattr(self, name)
             if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):

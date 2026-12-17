@@ -36,6 +36,7 @@ tws:
   think_mode: auto
   first_segment: speak_first
   opener_max_tokens: 20
+  opener_grace_tokens: 12
   first_think_tokens: 120
   think_first_tokens: 160
   pace_tokens: 80

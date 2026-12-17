@@ -39,6 +39,7 @@ tws:
   think_mode: auto            # audio turns without text always think; short text greetings skip <think>
   first_segment: speak_first
   opener_max_tokens: 20
+  opener_grace_tokens: 12
   first_think_tokens: 120
   think_first_tokens: 160
   pace_tokens: 80

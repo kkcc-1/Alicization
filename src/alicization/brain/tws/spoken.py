@@ -45,8 +45,18 @@ TABLE_HEADER_MAX = 256
 NO_PAUSE_AFTER = set("，。！？；：、")
 SPACE_AFTER = set(",.!?;:")
 
-SEGMENT_PUNCT = "，。！？；：、,!?;:"     # plus "." when not after a digit, "," when not inside 3,000
+SEGMENT_PUNCT = "，。！？；：、,!?;:"     # plus "." when safe (not 3.14 / Dr. / a.com), "," not 3,000, ":" not 12:30 / http://
 SENTENCE_END = "。！？!?"
+OPENER_CLAUSE_PUNCT = ",，、;；"
+_URL_SCHEME_PREFIXES = ("http", "https", "ftp", "file")
+_LIST_NUMBER_LINE_RE = re.compile(r"(?:^|\n)[ \t]*\d{1,3}$")
+
+
+def _in_url_token(prefix: str) -> bool:
+    """True when the current non-whitespace token in ``prefix`` starts with a URL scheme (e.g. ``https://example``)."""
+    tok = prefix.rsplit(None, 1)[-1].lstrip("(\"'“‘「[") if prefix and not prefix[-1].isspace() else ""
+    low = tok.lower()
+    return low.startswith(("http://", "https://", "ftp://", "www."))
 
 DEFAULT_CONTROL_SPELLING: tuple[str, ...] = (
     "<|im_start|>",
@@ -78,26 +88,50 @@ def speakable(text: str) -> bool:
     return any(ch.isalnum() for ch in text)
 
 
-def last_segment_mark(text: str, before: str = "", marks: str = SEGMENT_PUNCT) -> int:
-    """Index just after the last safe punctuation mark in ``text`` (0 if none).
+def segment_mark_positions(text: str, before: str = "", marks: str = SEGMENT_PUNCT) -> list[int]:
+    """Return all indices just after safe punctuation marks in ``text``, in ascending order.
 
-    Protects decimals (``3.14``, ``1.``) and thousands-grouped numbers (``3,000``, ``12,500``).
+    Protects decimals (``3.14``, ``1.``), domain/version dots (``example.com``), title abbreviations
+    (``Dr.``, ``Mr.``), thousands-grouped commas (``3,000``), time colons (``12:30``), and URL scheme
+    colons (``http://``, ``https://``).
     """
-    cut = 0
+    out: list[int] = []
     full = before + text
     off = len(before)
+    n = len(text)
     for i, ch in enumerate(text):
         if ch not in marks and ch != ".":
             continue
-        prev_digit = off + i > 0 and full[off + i - 1].isdigit()
-        if ch == "." and prev_digit:
-            continue
-        if ch == "," and prev_digit:
-            nxt = text[i + 1] if i + 1 < len(text) else ""
-            if not nxt or nxt.isdigit():
+        pos = off + i
+        prev_digit = pos > 0 and full[pos - 1].isdigit()
+        nxt = text[i + 1] if i + 1 < n else ""
+        if ch == ".":
+            if prev_digit:
                 continue
-        cut = i + 1
-    return cut
+            if nxt and nxt.isalnum():
+                continue
+            if not nxt and _in_url_token(full[:pos]):
+                continue
+            if _OPENER_TITLE_ABBREV_RE.search(full[:pos]):
+                continue
+        elif ch == ",":
+            if prev_digit and (not nxt or nxt.isdigit()):
+                continue
+        elif ch == ":":
+            if prev_digit and (not nxt or nxt.isdigit()):
+                continue
+            if nxt == "/":
+                continue
+            if not nxt and full[:pos].lower().endswith(_URL_SCHEME_PREFIXES):
+                continue
+        out.append(i + 1)
+    return out
+
+
+def last_segment_mark(text: str, before: str = "", marks: str = SEGMENT_PUNCT) -> int:
+    """Index just after the last safe punctuation mark in ``text`` (0 if none)."""
+    positions = segment_mark_positions(text, before, marks)
+    return positions[-1] if positions else 0
 
 
 # Title/label abbreviations always followed by a name/number (do not end a sentence)
@@ -136,13 +170,53 @@ def _is_cjk(ch: str) -> bool:
     return ("\u3040" <= ch <= "\u30ff") or ("\u3400" <= ch <= "\u9fff")
 
 
+def _pair_closed(text: str, opener: str, closer: str) -> bool:
+    depth = 0
+    for ch in text:
+        if ch == opener:
+            depth += 1
+        elif ch == closer and depth > 0:
+            depth -= 1
+    return depth == 0
+
+
+def _quotes_and_md_balanced(cand: str) -> bool:
+    """Hold-aware balance check so openers never cut inside unclosed quotes, parens, bold, or code spans."""
+    return (
+        cand.count('"') % 2 == 0
+        and _pair_closed(cand, "“", "”")
+        and _pair_closed(cand, "「", "」")
+        and _pair_closed(cand, "『", "』")
+        and _pair_closed(cand, "（", "）")
+        and _pair_closed(cand, "(", ")")
+        and cand.count("**") % 2 == 0
+        and cand.count("`") % 2 == 0
+    )
+
+
+def _advance_closing_trail(text: str, pos: int) -> int:
+    """Advance past trailing closing quotes/brackets and balanced closing Markdown (`**`, `` ` ``)."""
+    n = len(text)
+    end = pos
+    while end < n:
+        if text[end] in _CLOSING_TRAIL:
+            end += 1
+        elif text.startswith("**", end) and text[:end].count("**") % 2 == 1:
+            end += 2
+        elif text[end] == "`" and text[:end].count("`") % 2 == 1:
+            end += 1
+        else:
+            break
+    return end
+
+
 def find_opener_sentence_end(text: str, *, final: bool = False) -> int:
     """Return index just after the first completed sentence end in ``text``, or -1 while ambiguous.
 
-    Handles chunk-boundary lookahead for decimals (``3.14`` vs ``3.14. Next``), title vs
-    clause-ending abbreviations (``Mr. Smith`` vs ``etc. The answer is B.``), ASCII and Unicode
-    ellipses (``Let me see... okay!`` vs ``Let me think... 42.`` / ``Let me check… The answer is B.``
-    / ``让我看看...答案是B。``), and trailing closing quotes/brackets (``!"`` / ``！”``).
+    Three-state lookahead (boundary / not-boundary / need-more) handling decimals (``3.14``),
+    domains/versions (``example.com``, ``v2.0``), list prefixes (``1.``), title vs clause-ending
+    abbreviations (``Mr. Smith`` vs ``etc. The answer is B.``), ASCII/Unicode ellipses, trailing
+    closing quotes/brackets, and hold-aware quote/Markdown balance.
     """
     n = len(text)
     i = 0
@@ -153,17 +227,17 @@ def find_opener_sentence_end(text: str, *, final: bool = False) -> int:
             j = i
             while j < n and text[j] in (".", "\u2026"):
                 j += 1
-            end_trail = j
-            while end_trail < n and text[end_trail] in _CLOSING_TRAIL:
-                end_trail += 1
+            end_trail = _advance_closing_trail(text, j)
             k = end_trail
             while k < n and text[k].isspace():
                 k += 1
             if k == n:
-                return end_trail if final else -1
+                if final and _quotes_and_md_balanced(text[:end_trail]):
+                    return end_trail
+                return -1
             nxt = text[k]
             # Stop at ellipsis when followed by uppercase/digit/CJK (with or without whitespace)
-            if nxt.isupper() or nxt.isdigit() or _is_cjk(nxt):
+            if (nxt.isupper() or nxt.isdigit() or _is_cjk(nxt)) and _quotes_and_md_balanced(text[:end_trail]):
                 return end_trail
             i = j
             continue
@@ -171,11 +245,15 @@ def find_opener_sentence_end(text: str, *, final: bool = False) -> int:
             if ch == ".":
                 if i == n - 1 and not final:
                     return -1
-                # Decimal point ONLY when preceded by digit AND followed by digit (e.g. "3.14")
-                if i > 0 and text[i - 1].isdigit() and i + 1 < n and text[i + 1].isdigit():
+                # Decimal point / domain / file extension / version (e.g. "3.14", "example.com", "v2.0")
+                if i + 1 < n and text[i + 1].isalnum():
                     i += 1
                     continue
                 prefix = text[:i]
+                # Numbered list prefix at line start ("1. First")
+                if _LIST_NUMBER_LINE_RE.search(prefix):
+                    i += 1
+                    continue
                 # Title abbreviations ("Mr.", "Dr.", ...) continue into the following noun/number
                 if _OPENER_TITLE_ABBREV_RE.search(prefix):
                     i += 1
@@ -187,56 +265,70 @@ def find_opener_sentence_end(text: str, *, final: bool = False) -> int:
                         continue
                 # Clause-ending abbreviations ("etc.", "e.g.", "i.e.", "a.m.", ...): stop if followed by new sentence!
                 if _OPENER_CLAUSE_ABBREV_RE.search(prefix):
-                    end_trail = i + 1
-                    while end_trail < n and text[end_trail] in _CLOSING_TRAIL:
-                        end_trail += 1
+                    end_trail = _advance_closing_trail(text, i + 1)
                     k = end_trail
                     while k < n and text[k].isspace():
                         k += 1
                     if k == n:
-                        return end_trail if final else -1
+                        if final and _quotes_and_md_balanced(text[:end_trail]):
+                            return end_trail
+                        return -1
                     # If followed by whitespace + uppercase/digit/CJK new sentence, stop at abbreviation end (R10-P3-03)
-                    if k > end_trail and (text[k].isupper() or text[k].isdigit() or _is_cjk(text[k])):
+                    if (
+                        k > end_trail
+                        and (text[k].isupper() or text[k].isdigit() or _is_cjk(text[k]))
+                        and _quotes_and_md_balanced(text[:end_trail])
+                    ):
                         return end_trail
                     i += 1
                     continue
             if i == n - 1 and not final:
                 return -1
-            end = i + 1
-            while end < n and text[end] in _CLOSING_TRAIL:
-                end += 1
-            return end
+            end = _advance_closing_trail(text, i + 1)
+            if end == n and not final and not _quotes_and_md_balanced(text[:end]):
+                return -1
+            if _quotes_and_md_balanced(text[:end]):
+                return end
+            i = end
+            continue
         i += 1
     return -1
 
 
-def trim_truncated_opener(text: str) -> str:
-    """Trim a length-capped speak_first opener cleanly so it never ends mid-word or inside an unclosed quote."""
-    s = text.strip()
-    if not s:
-        return ""
+def find_opener_clause_end(
+    text: str,
+    *,
+    final: bool = False,
+    min_chars: int = 4,
+    prefer_last: bool = False,
+) -> int:
+    """Return index just after a safe balanced clause boundary in ``text``, or -1 if none.
 
-    def _quotes_balanced(cand: str) -> bool:
-        return (
-            cand.count('"') % 2 == 0
-            and cand.count("“") == cand.count("”")
-            and cand.count("「") == cand.count("」")
-        )
-
-    # 1) Prefer cutting right after the last balanced natural clause punctuation once enough content exists
-    for i in range(len(s) - 1, 5, -1):
-        if s[i] in ",，、;；—":
-            cand = s[: i + 1]
-            if speakable(cand) and _quotes_balanced(cand):
-                return cand
-    # 2) For space-separated Latin text, drop a potentially clipped trailing word (e.g. 'Mom, t')
-    if s[-1].isascii() and (s[-1].isalnum() or s[-1] in "\"'“”‘’("):
-        sp = s.rfind(" ")
-        if sp >= 6:
-            cand = s[:sp].rstrip(" \t\r\n\"'“‘(:：")
-            if speakable(cand):
-                return cand
-    return s
+    Protects thousands-grouped numbers (``3,000``), abbreviation commas (``e.g.,``), trailing
+    unconfirmed characters while streaming, and unclosed quotes/brackets/Markdown spans.
+    """
+    n = len(text)
+    best = -1
+    min_len = max(1, int(min_chars))
+    for i, ch in enumerate(text):
+        if ch not in OPENER_CLAUSE_PUNCT:
+            continue
+        if i == n - 1 and not final:
+            break
+        if ch == ",":
+            prev_digit = i > 0 and text[i - 1].isdigit()
+            if prev_digit and (i + 1 == n or text[i + 1].isdigit()):
+                continue
+            if text[:i].rstrip().endswith("."):
+                continue
+        end = _advance_closing_trail(text, i + 1)
+        cand = text[:end]
+        if len(cand.strip()) < min_len or not speakable(cand) or not _quotes_and_md_balanced(cand):
+            continue
+        if not prefer_last:
+            return end
+        best = end
+    return best
 
 
 class SpokenText:

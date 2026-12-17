@@ -60,14 +60,16 @@ from alicization.brain.tws.spoken import (
     SEGMENT_PUNCT,
     PublicTextFilter,
     SpokenPipeline,
+    _in_url_token,
     all_json_values_finite,
     control_spellings_for_config,
+    find_opener_clause_end,
     find_opener_sentence_end,
     first_sentence_end,
     last_segment_mark,
     parse_tool_calls_from_text,
+    segment_mark_positions,
     speakable,
-    trim_truncated_opener,
 )
 
 log = logging.getLogger("tws.engine")
@@ -149,21 +151,7 @@ def _safe_truncated_cut(pending: str) -> int:
 
 def _segment_mark_positions(text: str, before: str = "", marks: str = SEGMENT_PUNCT) -> list[int]:
     """Return all indices just after safe punctuation marks in ``text``, in ascending order."""
-    out: list[int] = []
-    full = before + text
-    off = len(before)
-    for i, ch in enumerate(text):
-        if ch not in marks and ch != ".":
-            continue
-        prev_digit = off + i > 0 and full[off + i - 1].isdigit()
-        if ch == "." and prev_digit:
-            continue
-        if ch == "," and prev_digit:
-            nxt = text[i + 1] if i + 1 < len(text) else ""
-            if not nxt or nxt.isdigit():
-                continue
-        out.append(i + 1)
-    return out
+    return segment_mark_positions(text, before, marks)
 
 
 def _token_offset_at_char(
@@ -1602,7 +1590,7 @@ class TwsTurnEngine:
             mid_emitted_parts: list[str] = []
             aborted_for_f = False
             eligible_from_pos: int | None = None
-            pending_digit_comma_tok: int | None = None
+            pending_lookahead_punct: tuple[str, int] | None = None
             a_model_calls += 1
 
             async with _cancel_preserving_aclosing(
@@ -1655,12 +1643,17 @@ class TwsTurnEngine:
                         )
                         if clean:
                             prev_raw = call_raw_buf
-                            # Resolve a deferred trailing `<digit>,` from the previous frame as soon as a
-                            # non-digit lookahead char arrives (identical to combined-frame punctuation — R9-P2-03).
-                            if pending_digit_comma_tok is not None:
-                                p_tok = pending_digit_comma_tok
-                                pending_digit_comma_tok = None
-                                if not clean[0].isdigit() and p_tok >= least:
+                            # Resolve a deferred trailing `<digit>,`, `<digit>:`, or `<scheme>:` from the
+                            # previous frame as soon as a confirming lookahead char arrives (R9-P2-03).
+                            if pending_lookahead_punct is not None:
+                                p_kind, p_tok = pending_lookahead_punct
+                                pending_lookahead_punct = None
+                                resolved = (
+                                    (not clean[0].isdigit())
+                                    if p_kind == "digit"
+                                    else ((not clean[0].isalnum()) if p_kind == "url_dot" else (clean[0] != "/"))
+                                )
+                                if resolved and p_tok >= least:
                                     if eligible_from_pos is None:
                                         eligible_from_pos = 0
                                     call_ended_by = "punct"
@@ -1800,16 +1793,43 @@ class TwsTurnEngine:
                                 work_pipe.push_downstream(clean)
                                 if crossing_deferred or nl_crossing_deferred:
                                     eligible_from_pos = len(work_pipe.committed)
-                            # Track trailing `<digit>,` lacking lookahead so the next frame revisits it (R9-P2-03)
+                            # Track trailing `<digit>,`, `<digit>:`, or `<scheme>:` lacking lookahead (R9-P2-03)
                             full_ctx = spoken_snap + call_raw_buf
-                            if len(full_ctx) >= 2 and full_ctx[-1] == "," and full_ctx[-2].isdigit():
-                                pending_digit_comma_tok = _token_offset_at_char(
-                                    len(clean),
-                                    clean,
-                                    prev_tokens=prev_call_tokens,
-                                    add_tokens=add_t,
-                                    least=least,
-                                    token_char_ends=exact_ends,
+                            if len(full_ctx) >= 2 and full_ctx[-1] in (",", ":") and full_ctx[-2].isdigit():
+                                pending_lookahead_punct = (
+                                    "digit",
+                                    _token_offset_at_char(
+                                        len(clean),
+                                        clean,
+                                        prev_tokens=prev_call_tokens,
+                                        add_tokens=add_t,
+                                        least=least,
+                                        token_char_ends=exact_ends,
+                                    ),
+                                )
+                            elif full_ctx.endswith(":") and full_ctx[:-1].lower().endswith(("http", "https", "ftp", "file")):
+                                pending_lookahead_punct = (
+                                    "scheme",
+                                    _token_offset_at_char(
+                                        len(clean),
+                                        clean,
+                                        prev_tokens=prev_call_tokens,
+                                        add_tokens=add_t,
+                                        least=least,
+                                        token_char_ends=exact_ends,
+                                    ),
+                                )
+                            elif full_ctx.endswith(".") and _in_url_token(full_ctx[:-1]):
+                                pending_lookahead_punct = (
+                                    "url_dot",
+                                    _token_offset_at_char(
+                                        len(clean),
+                                        clean,
+                                        prev_tokens=prev_call_tokens,
+                                        add_tokens=add_t,
+                                        least=least,
+                                        token_char_ends=exact_ends,
+                                    ),
                                 )
                         if mid_pub_filter.in_call or mid_pub_filter.tool_rejected:
                             call_ended_by = "tool_suppressed"
@@ -2063,12 +2083,17 @@ class TwsTurnEngine:
                     o_failed = False
                     o_stream_completed = False
                     opener_pub_filter = _new_public_filter()
-                    opener_cap = _cap_public_tokens(self.cfg.opener_max_tokens)
-                    if opener_cap <= 0:
+                    opener_soft_cap = _cap_public_tokens(self.cfg.opener_max_tokens)
+                    opener_hard_cap = _cap_public_tokens(
+                        self.cfg.opener_max_tokens + self.cfg.opener_grace_tokens
+                    )
+                    opener_clause_min = min(8, max(1, int(self.cfg.emit_min_chars)))
+                    if opener_soft_cap <= 0:
                         pace.open(0)
                         opener_status = "budget_exhausted"
                     else:
                         a_model_calls += 1
+                        in_grace = False
                         try:
                             opener_stream = self.backend.stream_speak(
                                 ctx,
@@ -2076,7 +2101,7 @@ class TwsTurnEngine:
                                 thought="",
                                 spoken="",
                                 prompt_note=OPEN_NOTE[lang],
-                                max_tokens=opener_cap,
+                                max_tokens=opener_hard_cap,
                                 temperature=a_temp,
                             )
                             async with _cancel_preserving_aclosing(
@@ -2126,10 +2151,11 @@ class TwsTurnEngine:
                                     o_add = _piece_text_tokens(piece)
                                     otoks += o_add
                                     if piece.text:
-                                        # Sanitize pre-controls, private reasoning, bare Hermes JSON & XML tools BEFORE sentence detection (RT-P1-02)!
+                                        # Sanitize pre-controls, private reasoning, bare Hermes JSON & XML tools BEFORE boundary detection (RT-P1-02)!
                                         clean_o = opener_pub_filter.push(piece.text)
                                         if clean_o:
                                             oraw += clean_o
+                                            # Prefer a completed sentence end (best TTS prosody) before soft cap and inside grace window
                                             cut_end = find_opener_sentence_end(oraw, final=bool(piece.finish_reason))
                                             if cut_end > 0:
                                                 oraw = oraw[:cut_end]
@@ -2146,29 +2172,34 @@ class TwsTurnEngine:
                                             else:
                                                 early_stopped_calls += 1
                                             break
-                                        if otoks >= opener_cap:
-                                            fin_cut = find_opener_sentence_end(oraw, final=True)
-                                            if fin_cut > 0:
-                                                oraw = oraw[:fin_cut]
-                                                o_ended_by = "punct"
-                                            else:
-                                                o_ended_by = "stop" if piece.finish_reason == "stop" else "truncated"
+                                    # Soft Cap -> Grace Window: once >= opener_soft_cap without sentence end, accept a safe
+                                    # balanced clause boundary (or keep streaming up to opener_hard_cap for the first safe mark).
+                                    if otoks >= opener_soft_cap:
+                                        clause_end = find_opener_clause_end(
+                                            oraw,
+                                            final=bool(piece.finish_reason),
+                                            min_chars=opener_clause_min,
+                                            prefer_last=not in_grace,
+                                        )
+                                        if clause_end > 0:
+                                            oraw = oraw[:clause_end]
+                                            o_ended_by = "punct"
                                             if piece.finish_reason:
                                                 o_stream_completed = True
                                             else:
                                                 early_stopped_calls += 1
                                             break
+                                        in_grace = True
+                                    if otoks >= opener_hard_cap:
+                                        o_ended_by = "stop" if piece.finish_reason == "stop" else "truncated"
+                                        if piece.finish_reason:
+                                            o_stream_completed = True
+                                        else:
+                                            early_stopped_calls += 1
+                                        break
                                     if piece.finish_reason:
                                         o_stream_completed = True
-                                        tail_op = opener_pub_filter.flush(drop_partial_tool=True)
-                                        if tail_op:
-                                            oraw += tail_op
-                                        fin_cut = find_opener_sentence_end(oraw, final=True)
-                                        if fin_cut > 0:
-                                            oraw = oraw[:fin_cut]
-                                            o_ended_by = "punct"
-                                        else:
-                                            o_ended_by = "truncated" if piece.finish_reason == "length" else str(piece.finish_reason)
+                                        o_ended_by = "truncated" if piece.finish_reason == "length" else str(piece.finish_reason)
                                         break
                         except asyncio.CancelledError:
                             cur = asyncio.current_task()
@@ -2219,17 +2250,34 @@ class TwsTurnEngine:
                                 f_preempted_calls += 1
                             opener_status = "aborted_f_done"
                         else:
-                            tail_op = opener_pub_filter.flush(drop_partial_tool=True)
-                            if tail_op:
-                                oraw += tail_op
-                            fin_cut = find_opener_sentence_end(oraw, final=True)
-                            if fin_cut > 0:
-                                oraw = oraw[:fin_cut]
-                            elif o_ended_by == "truncated":
-                                oraw = trim_truncated_opener(oraw)
-                            opener_pipe.push_downstream(oraw)
-                            opener_pipe.seal(drop_partial_tool=True)
-                            opener_text = opener_pipe.committed.strip()
+                            opener_no_boundary = False
+                            if o_ended_by not in ("punct", "tool_suppressed"):
+                                tail_op = opener_pub_filter.flush(drop_partial_tool=True)
+                                if tail_op:
+                                    oraw += tail_op
+                                fin_cut = find_opener_sentence_end(oraw, final=True)
+                                if fin_cut > 0:
+                                    oraw = oraw[:fin_cut]
+                                    o_ended_by = "punct"
+                                else:
+                                    clause_cut = find_opener_clause_end(
+                                        oraw,
+                                        final=True,
+                                        min_chars=opener_clause_min,
+                                        prefer_last=True,
+                                    )
+                                    if clause_cut > 0:
+                                        oraw = oraw[:clause_cut]
+                                        o_ended_by = "punct"
+                                    elif speakable(oraw):
+                                        # TwinFin A2 guarantee: never force-emit an unpunctuated half-sentence
+                                        # stub into standalone TTS; suppress cleanly so think/final takes over.
+                                        opener_no_boundary = True
+                            opener_text = ""
+                            if not opener_no_boundary and o_ended_by != "tool_suppressed":
+                                opener_pipe.push_downstream(oraw)
+                                opener_pipe.seal(drop_partial_tool=True)
+                                opener_text = opener_pipe.committed.strip()
                             gate_status = ""
                             gate_verdict = ""
                             gate_s = 0.0
@@ -2324,9 +2372,13 @@ class TwsTurnEngine:
                                     opener_status = "aborted_f_done"
                                 else:
                                     opener_status = (
-                                        "filtered"
-                                        if speakable(opener_text)
-                                        else ("tool_suppressed" if o_ended_by == "tool_suppressed" else "empty")
+                                        "no_boundary"
+                                        if opener_no_boundary
+                                        else (
+                                            "filtered"
+                                            if speakable(opener_text)
+                                            else ("tool_suppressed" if o_ended_by == "tool_suppressed" else "empty")
+                                        )
                                     )
 
                                 if opener_status != "aborted_f_done":
