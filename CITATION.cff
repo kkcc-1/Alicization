@@ -1,9 +1,25 @@
 cff-version: 1.2.0
 title: "Alicization: Modular Full-Duplex Spoken Dialogue and Proactive Voice Companion"
-message: "If you use Alicization or Alice-TTS in your research or project, please cite this repository."
+message: "If you use Alicization or Alice-TTS in your research or project, please cite our technical report."
 type: software
 authors:
-  - name: "kkcc-1 (Project Alicization)"
+  - name: "Project Alicization Team"
+  - given-names: "Xiangxiang"
+    family-names: "Ji"
+  - given-names: "Chang"
+    family-names: "Zeng"
+  - given-names: "Xuan"
+    family-names: "Shi"
+  - given-names: "Junqing"
+    family-names: "Ma"
+  - given-names: "Chuanbo"
+    family-names: "Hua"
+  - given-names: "Xuehao"
+    family-names: "Yang"
+  - given-names: "Jun"
+    family-names: "Liu"
+  - given-names: "Xiaolong"
+    family-names: "Lin"
 repository-code: "https://github.com/kkcc-1/Alicization"
 url: "https://github.com/kkcc-1/Alicization"
 license: Apache-2.0
@@ -16,3 +32,31 @@ keywords:
   - expressive-tts
   - long-term-memory
   - proactive-companion
+preferred-citation:
+  type: article
+  title: "Project Alicization Technical Report: Building ALICE, a Modular Full-Duplex AI Companion with Long-Term Memory and Expressive Speech"
+  authors:
+    - name: "Project Alicization Team"
+    - given-names: "Xiangxiang"
+      family-names: "Ji"
+    - given-names: "Chang"
+      family-names: "Zeng"
+    - given-names: "Xuan"
+      family-names: "Shi"
+    - given-names: "Junqing"
+      family-names: "Ma"
+    - given-names: "Chuanbo"
+      family-names: "Hua"
+    - given-names: "Xuehao"
+      family-names: "Yang"
+    - given-names: "Jun"
+      family-names: "Liu"
+    - given-names: "Xiaolong"
+      family-names: "Lin"
+  year: 2026
+  month: 12
+  url: "https://arxiv.org/abs/2612.28911"
+  identifiers:
+    - type: other
+      value: "arXiv:2612.28911"
+      description: "The arXiv preprint of the Project Alicization technical report"

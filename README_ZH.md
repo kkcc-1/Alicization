@@ -122,6 +122,24 @@ ALICE 遵守免打扰时段，你先开口时她会让你先说。128 次隐私�
 
 [手动安装](docs/DEPLOY_ZH.md) · [核验运行配置](AGENT_GUIDE.md#verify-the-running-stack) · [网页使用指南](docs/DEPLOY_ZH.md#网页使用指南)
 
+## 引用
+
+如果 Project Alicization 或 ALICE 对你的研究或应用有所帮助，欢迎引用我们的[技术报告](https://arxiv.org/abs/2612.28911)：
+
+```bibtex
+@misc{alicization2026,
+  title         = {Project Alicization Technical Report: Building ALICE, a Modular Full-Duplex AI Companion with Long-Term Memory and Expressive Speech},
+  author        = {{Project Alicization Team} and Xiangxiang Ji and Chang Zeng and Xuan Shi and Junqing Ma and Chuanbo Hua and Xuehao Yang and Jun Liu and Xiaolong Lin},
+  year          = {2026},
+  eprint        = {2612.28911},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.SD},
+  url           = {https://arxiv.org/abs/2612.28911},
+}
+```
+
+---
+
 [Apache-2.0](LICENSE) · [NOTICE](NOTICE) · [第三方许可](THIRD_PARTY_NOTICES.md) · [引用](CITATION.cff) · [参与贡献](CONTRIBUTING.md) · [安全](SECURITY.md)
 
 **Built with Fish Audio** · 商用时请替换 [Alice-TTS](third_party/fish_speech/LICENSE.md)、[Kujira 角色及衍生品牌图标](web/assets/kujira/credits.html)、测试音色和可选的 VoxTurn 模型，或单独取得授权。

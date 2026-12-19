@@ -124,6 +124,24 @@ On GPUs with less VRAM, the launcher selects a quantized 27B model (FP8 on 80 GB
 
 [Install manually](docs/DEPLOY.md) · [Check your setup](AGENT_GUIDE.md#verify-the-running-stack) · [Use the web app](docs/DEPLOY.md#using-the-web-app)
 
+## Citation
+
+If you find Project Alicization or ALICE useful in your research or applications, please cite our [technical report](https://arxiv.org/abs/2612.28911):
+
+```bibtex
+@misc{alicization2026,
+  title         = {Project Alicization Technical Report: Building ALICE, a Modular Full-Duplex AI Companion with Long-Term Memory and Expressive Speech},
+  author        = {{Project Alicization Team} and Xiangxiang Ji and Chang Zeng and Xuan Shi and Junqing Ma and Chuanbo Hua and Xuehao Yang and Jun Liu and Xiaolong Lin},
+  year          = {2026},
+  eprint        = {2612.28911},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.SD},
+  url           = {https://arxiv.org/abs/2612.28911},
+}
+```
+
+---
+
 [Apache-2.0](LICENSE) · [NOTICE](NOTICE) · [Third-party licenses](THIRD_PARTY_NOTICES.md) · [Citation](CITATION.cff) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
 **Built with Fish Audio** · For commercial use, replace or separately license [Alice-TTS](third_party/fish_speech/LICENSE.md), the [Kujira avatar and derived brand icons](web/assets/kujira/credits.html), the test voices and optional VoxTurn model.
