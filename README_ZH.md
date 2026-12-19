@@ -129,7 +129,7 @@ ALICE 遵守免打扰时段，你先开口时她会让你先说。128 次隐私�
 ```bibtex
 @misc{alicization2026,
   title         = {Project Alicization Technical Report: Building ALICE, a Modular Full-Duplex AI Companion with Long-Term Memory and Expressive Speech},
-  author        = {{Project Alicization Team} and Xiangxiang Ji and Chang Zeng and Xuan Shi and Junqing Ma and Chuanbo Hua and Xuehao Yang and Jun Liu and Xiaolong Lin},
+  author        = {Xiangxiang Ji and Chang Zeng and Xuan Shi and Junqing Ma and Chuanbo Hua and Xuehao Yang and Jun Liu and Xiaolong Lin},
   year          = {2026},
   eprint        = {2612.28911},
   archivePrefix = {arXiv},

@@ -3,7 +3,6 @@ title: "Alicization: Modular Full-Duplex Spoken Dialogue and Proactive Voice Com
 message: "If you use Alicization or Alice-TTS in your research or project, please cite our technical report."
 type: software
 authors:
-  - name: "Project Alicization Team"
   - given-names: "Xiangxiang"
     family-names: "Ji"
   - given-names: "Chang"
@@ -36,7 +35,6 @@ preferred-citation:
   type: article
   title: "Project Alicization Technical Report: Building ALICE, a Modular Full-Duplex AI Companion with Long-Term Memory and Expressive Speech"
   authors:
-    - name: "Project Alicization Team"
     - given-names: "Xiangxiang"
       family-names: "Ji"
     - given-names: "Chang"
