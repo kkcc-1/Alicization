@@ -11,6 +11,11 @@
   <a href="README.md"><img src="docs/assets/readme/navigation/language-zh.svg" alt="English"></a>
 </p>
 
+> **Windows 桌面版公开测试 · [下载 0.3.6 Beta 1](https://github.com/kkcc-1/Alicization/releases/tag/v0.3.6-beta.1) · [上手指南](https://github.com/kkcc-1/Alicization/blob/codex/alice-desktop-beta/desktop/README.md)**
+> “请打开计算器，按七乘八，读出结果。” 开启本机 Live 和 Codex 电脑操作后，ALICE 会先让你确认任务，再交给 Codex 执行。你也可以在她说话时插话，或请她换成日语回答。
+>
+> Windows x64，研究与非商业测试用，安装包未签名。Live 需要 24 GB 级 NVIDIA 显卡、约 45 GB 可用空间和自备的 DeepSeek API 密钥。语音识别和合成在本机运行，对话文字会发给 DeepSeek。电脑操作需另装并登录 Codex，授权后可能将屏幕内容发给模型。macOS 仍在测试。
+
 > **最新特性 · 纯 Training-Free 边想边说（Think-While-Speaking）**
 > ALICE 现已在本地纯开源推理引擎上支持 **零训练、零额外显存的边想边说（TWS）**——单模型复用 KV Prefix Cache 实现思考流与说话流并行重叠，无需微调权重或定制引擎补丁。该能力同时覆盖两套本地架构：**原生 Audio LLM**（`fishaudio/realtime1-mini-thinker` · `vLLM-Omni`，并已补齐原生单流脑 `realtime1`）与 **ASR + 文本级联**（`Qwen3-ASR-1.7B` → `Qwen3.8-27B` · `vLLM`）；两套架构均在原生单流基线之外提供 **`Think-First`（先想一小段再边想边说）** 与 **`Speak-First`（动态先开口超低首音）** 两种实时可切换模式。
 > 👉 **[查看边想边说完整方案、对比可视化与 779 题正式评测结果 →](docs/THINK_WHILE_SPEAKING_ZH.md)**
@@ -103,7 +108,7 @@ ALICE 遵守免打扰时段，你先开口时她会让你先说。128 次隐私�
 
 <picture>
   <source media="(max-width: 700px)" srcset="docs/assets/readme/notebook/notebook-zh-mobile.svg">
-  <img src="docs/assets/readme/notebook/notebook-zh.svg" width="100%" alt="现在的问题：日语情感语音已较稳定，中文和英文仍有音色跳变，正在优化。待办清单：让 ALICE 根据屏幕和摄像头画面与你互动（已完成 30%）；发布全双工主动陪伴 AI Benchmark；发布 Windows 和 macOS 桌面客户端，支持在客户端内调用 Codex 和 Claude 执行任务（已完成 50%）。">
+  <img src="docs/assets/readme/notebook/notebook-zh.svg" width="100%" alt="现在的问题：日语情感语音已较稳定，中文和英文仍有音色跳变，正在优化。待办清单：让 ALICE 根据屏幕和摄像头画面与你互动（已完成 30%）；发布全双工主动陪伴 AI Benchmark；Windows 桌面测试版已发布，可调用本机 Agent。macOS 仍在测试。">
 </picture>
 
 ---

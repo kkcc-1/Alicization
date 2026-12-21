@@ -11,6 +11,11 @@
   <a href="README_ZH.md"><img src="docs/assets/readme/navigation/language.svg" alt="Chinese"></a>
 </p>
 
+> **Windows desktop beta · [Download 0.3.6 Beta 1](https://github.com/kkcc-1/Alicization/releases/tag/v0.3.6-beta.1) · [Getting started](https://github.com/kkcc-1/Alicization/blob/codex/alice-desktop-beta/desktop/docs/windows-beta.md)**
+> “Open Calculator, multiply seven by eight and read the result.” With Live and desktop control enabled, ALICE asks for confirmation before handing the task to Codex. You can interrupt her mid-sentence or ask her to switch languages.
+>
+> Unsigned Windows x64 build for research and non-commercial testing. Live needs a 24 GB NVIDIA GPU, about 45 GB of disk space and your own DeepSeek API key. Speech recognition and synthesis run locally. DeepSeek receives conversation text. Desktop control requires a separate Codex login and may share screen content with the model. macOS is still in testing.
+
 > **What's New · Training-Free Think-While-Speaking (TWS)**
 > ALICE now supports **pure training-free Think-While-Speaking** on local open-source inference engines (single model, zero extra VRAM, shared KV prefix cache — no fine-tuning or custom engine patches). Both dialogue architectures are supported — **Native Audio LLM** (`fishaudio/realtime1-mini-thinker` on `vLLM-Omni`, now also available as a native single-stream brain `realtime1`) and **ASR + Text LLM Cascade** (`Qwen3-ASR-1.7B` → `Qwen3.8-27B` on `vLLM`) — and each provides two live-switchable TWS modes alongside its native single-stream baseline: **`Think-First`** (reason to a settled thought gate, then stream in parallel) and **`Speak-First`** (parallel dynamic opener with soft-cap/grace-window punctuation control for ultra-low TTFA).
 > 👉 **[Read the full Think-While-Speaking design & 779-item benchmark results →](docs/THINK_WHILE_SPEAKING.md)**
@@ -103,7 +108,7 @@ ALICE respects quiet hours and yields when you speak. No memories crossed betwee
 
 <picture>
   <source media="(max-width: 700px)" srcset="docs/assets/readme/notebook/notebook-mobile.svg">
-  <img src="docs/assets/readme/notebook/notebook.svg" width="100%" alt="Current issue — Japanese expressive TTS works well. We’re fixing sudden shifts in timbre in Chinese and English. To-do list — Add screen and camera interaction (30% complete). Publish a benchmark for proactive, full-duplex AI companions. Release Windows and macOS clients that let users send tasks to Codex and Claude directly from either app (50% complete).">
+  <img src="docs/assets/readme/notebook/notebook.svg" width="100%" alt="Current issue — Japanese expressive TTS works well. We’re fixing sudden shifts in timbre in Chinese and English. To-do list — Add screen and camera interaction (30% complete). Publish a benchmark for proactive, full-duplex AI companions. Windows desktop beta is available with local agents. The macOS app is still in testing.">
 </picture>
 
 ---

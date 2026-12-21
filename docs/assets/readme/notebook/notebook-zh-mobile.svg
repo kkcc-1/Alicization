@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 640 861" width="640" height="861" role="img" aria-labelledby="title description">
 <title id="title">开发手记</title>
-<desc id="description">日语情感语音已较稳定。中文和英文仍有音色跳变，我们正在优化这两种语言。 视觉交互 (30%) — 让 ALICE 根据屏幕上的内容和摄像头画面与你互动。 发布 Benchmark — 推出面向全双工 AI 伙伴的主动陪伴评测基准。 桌面客户端 (50%) — 发布 Windows 和 macOS 客户端，支持在客户端内调用 Codex 和 Claude。</desc>
+<desc id="description">日语情感语音已较稳定。中文和英文仍有音色跳变，我们正在优化这两种语言。 视觉交互 (30%) — 让 ALICE 根据屏幕上的内容和摄像头画面与你互动。 发布 Benchmark — 推出面向全双工 AI 伙伴的主动陪伴评测基准。 桌面客户端 — Windows 测试版已发布，可调用本机 Agent。macOS 仍在测试。</desc>
 <defs>
   <style>
     text{font-family:"Inter","Segoe UI","Helvetica Neue",Arial,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC","DejaVu Sans",sans-serif;fill:#293959}
@@ -63,9 +63,8 @@
     <text x="142" y="8" font-size="24" font-weight="700" style="fill:#3659ac">30%</text>
   </g>
   <g id="desktop-progress">
-    <rect x="0" y="-7" width="130" height="14" rx="7" fill="#e2eafb"/>
-    <rect x="0" y="-7" width="65" height="14" rx="7" fill="#5381d9"/>
-    <text x="142" y="8" font-size="24" font-weight="700" style="fill:#3659ac">50%</text>
+    <rect x="0" y="-17" width="180" height="34" rx="17" fill="#e2eafb"/>
+    <text x="90" y="7" text-anchor="middle" font-size="20" font-weight="700" style="fill:#3659ac">Windows Beta</text>
   </g>
 </defs>
 <rect x="6" y="12" width="628" height="845" rx="27" fill="#a8bfec" stroke="#758ec4" stroke-width="2"/>
@@ -114,8 +113,8 @@
 <g transform="translate(77 724) rotate(7) scale(1)"><path d="M-38-4Q-28-42 2-38T38 1Q35 38 1 38T-38-4Z" fill="#fff0dd"/></g>
 <g transform="translate(77 722) rotate(2) scale(0.87)"><use xlink:href="#desktop"/></g>
 <text x="130" y="710" class="task">桌面客户端</text>
-<text x="130" y="742" class="body">发布 Windows 和 macOS 客户端，</text>
-<text x="130" y="771" class="body">支持在客户端内调用 Codex 和 Claude。</text>
+<text x="130" y="742" class="body">Windows 已开放语音操作测试。</text>
+<text x="130" y="771" class="body">macOS 版仍在测试中。</text>
 <g transform="translate(575 701) rotate(-2) scale(1)"><use xlink:href="#box"/></g>
 <g transform="translate(391 700) rotate(0) scale(0.78)"><use xlink:href="#desktop-progress"/></g>
 </svg>

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1200 594" width="1200" height="594" role="img" aria-labelledby="title description">
 <title id="title">Project notebook</title>
-<desc id="description">Japanese expressive TTS works well. We’re smoothing out sudden shifts in timbre in Chinese and English. Vision (30%) — Let ALICE respond to what’s on your screen or in your camera feed. Companion benchmark — Publish a benchmark for proactive, full-duplex AI companions. Desktop clients (50%) — Release apps for Windows and macOS. Let users send tasks to Codex and Claude from either app.</desc>
+<desc id="description">Japanese expressive TTS works well. We’re smoothing out sudden shifts in timbre in Chinese and English. Vision (30%) — Let ALICE respond to what’s on your screen or in your camera feed. Companion benchmark — Publish a benchmark for proactive, full-duplex AI companions. Desktop clients — Try voice control on Windows. The macOS app is still in testing.</desc>
 <defs>
   <style>
     text{font-family:"Inter","Segoe UI","Helvetica Neue",Arial,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC","DejaVu Sans",sans-serif;fill:#293959}
@@ -63,9 +63,8 @@
     <text x="142" y="8" font-size="24" font-weight="700" style="fill:#3659ac">30%</text>
   </g>
   <g id="desktop-progress">
-    <rect x="0" y="-7" width="130" height="14" rx="7" fill="#e2eafb"/>
-    <rect x="0" y="-7" width="65" height="14" rx="7" fill="#5381d9"/>
-    <text x="142" y="8" font-size="24" font-weight="700" style="fill:#3659ac">50%</text>
+    <rect x="0" y="-17" width="180" height="34" rx="17" fill="#e2eafb"/>
+    <text x="90" y="7" text-anchor="middle" font-size="20" font-weight="700" style="fill:#3659ac">Windows Beta</text>
   </g>
 </defs>
 <rect x="6" y="12" width="1188" height="578" rx="27" fill="#a8bfec" stroke="#758ec4" stroke-width="2"/>
@@ -119,9 +118,9 @@
 <g transform="translate(535 468) rotate(7) scale(1)"><path d="M-38-4Q-28-42 2-38T38 1Q35 38 1 38T-38-4Z" fill="#fff0dd"/></g>
 <g transform="translate(535 466) rotate(2) scale(0.87)"><use xlink:href="#desktop"/></g>
 <text x="588" y="454" class="task">Desktop clients</text>
-<text x="588" y="486" class="body">Release apps for Windows and macOS.</text>
-<text x="588" y="515" class="body">Let users send tasks to Codex and</text>
-<text x="588" y="544" class="body">Claude from either app.</text>
+<text x="588" y="486" class="body">Try voice control on Windows.</text>
+<text x="588" y="515" class="body">Ask Codex to open an app.</text>
+<text x="588" y="544" class="body">macOS is still in testing.</text>
 <g transform="translate(1135 445) rotate(-2) scale(1)"><use xlink:href="#box"/></g>
 <g transform="translate(890 444) rotate(0) scale(1)"><use xlink:href="#desktop-progress"/></g>
 </svg>
