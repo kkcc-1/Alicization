@@ -133,6 +133,7 @@ class BrainConfig:
     max_tokens_floor: int = 0                   # minimum token budget (for reasoning models where budget includes thoughts)
     reasoning_effort: str | None = None         # optional OpenAI/DeepSeek reasoning_effort ("minimal"|"low"|"medium"|"high"|"max")
     strip_think_tags: bool = False              # strip inline <think>...</think> blocks from streamed content
+    japanese_turns: bool = False
     pass_reasoning_content: bool = False        # echo reasoning_content back on same-turn assistant tool_calls (DeepSeek thinking mode)
     tws: TwsConfig = field(default_factory=TwsConfig)  # Training-Free Think-While-Speaking dual-stream config
 
@@ -843,6 +844,26 @@ class OpenAIBrainWorker:
                 }
             else:
                 st["ctx_patch"] = {"applied": False}
+
+        if self.cfg.japanese_turns:
+            from alicization.turn.lang_request import japanese_turn
+            from alicization.turn.language import LANGUAGE_RULES, REMINDERS
+            if lang != "ja" and user_text and japanese_turn(user_text):
+                # ASR finishes here. Tell the controller before the first streamed clause reaches its guard.
+                req = dict(req, language="ja",
+                           persona=(req.get("persona") or "").replace(LANGUAGE_RULES[lang], LANGUAGE_RULES["ja"]),
+                           reminder=(req.get("reminder") or "").replace(REMINDERS[lang], REMINDERS["ja"]))
+                lang = "ja"
+                await ctx.emit(event="turn_language", language=lang)
+            if lang == "ja" and user_text:
+                note = "今回の返事は自然な日本語だけで、最初から最後まで日本語で話す。中国語の前置きや訳を付けない。"
+                req = dict(req, reminder=(req.get("reminder") or "") + "\n" + note, reminder_position="after_user")
+                if (req.get("sampling") or {}).get("ban_chars"):
+                    # A failed regeneration needs a translation, without the original dialogue competing with it.
+                    req = dict(req, persona="下書きを自然な日本語の話し言葉に訳す。訳文だけを出力する。",
+                               items=[], history=[], followup=[], tools=None)
+                    user_text = req["reminder"].split("【重要】")[-1]
+                    req["reminder"] = note
 
         # bare_retry (brain/echo_guard.py): a whole reply that is only a bare 「Xですね。」 or stops at a comma is generated
         # once more with a note; nothing of the first try has been sent (its short first clause was held back).

@@ -1,0 +1,934 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ALICE 桌面端 config.json",
+  "description": "Windows 配置目录为 %APPDATA%\\ALICE，macOS 为 ~/Library/Application Support/ALICE。支持配置文件热更新；独立 --check-config 需先退出应用，检查同目录 logs/config-status.json。",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "可选：指向这份 schema 的路径，程序忽略它。"
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 3,
+      "description": "配置格式版本，现在是 3。可以不写（不写就按 3 读）。"
+    },
+    "setupComplete": {
+      "type": "boolean",
+      "default": false,
+      "description": "true = 已经配好：启动后直接显示桌宠，不进初始化向导。写好配置后设成 true。"
+    },
+    "setupStep": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 16,
+      "default": 0,
+      "description": "程序维护：向导走到第几步。不用写。",
+      "x-managed": true
+    },
+    "mode": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "server",
+        "local",
+        "api",
+        null
+      ],
+      "default": "server",
+      "description": "使用方式：server = 连接全双工服务器；local = 本机文本试跑；api = 流式对话，可配合 Windows 听写和朗读；null = 还没选（会进向导）。"
+    },
+    "userId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]{4,128}$",
+      "description": "这台电脑的随机 id（服务器上的记忆按它归属）。不用写，第一次启动时程序生成并写回。想在新电脑上接着用旧记忆时，才把旧电脑的值抄过来。",
+      "x-managed": true
+    },
+    "server": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "连接服务器方式的设置。密码不写在这里，写在顶层 secrets 的 \"server.password\"。",
+      "properties": {
+        "url": {
+          "type": "string",
+          "maxLength": 2048,
+          "description": "服务器地址，例如 \"http://127.0.0.1:18880\" 或 \"http://127.0.0.1:18880\"。只用到 协议 + 主机 + 端口，路径会被忽略；地址里不能带用户名和密码。没写 http(s):// 时，局域网地址按 http，其他按 https。",
+          "default": "http://127.0.0.1:18880"
+        },
+        "live": {
+          "type": "boolean",
+          "default": false,
+          "description": "本机 ALICE Live，使用独立的临时语音服务。",
+          "x-managed": true
+        },
+        "hasPassword": {
+          "type": "boolean",
+          "default": false,
+          "description": "程序维护：是否已保存服务器密码。不用写（程序按实际情况改）。",
+          "x-managed": true
+        },
+        "last": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "程序维护：上一次「测试连接」的摘要。不用写。",
+          "x-managed": true,
+          "additionalProperties": false,
+          "properties": {
+            "checkedAt": {
+              "type": "string",
+              "maxLength": 2048
+            },
+            "protocol": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "features": {
+              "type": "array",
+              "maxItems": 32,
+              "items": {
+                "type": "string"
+              }
+            },
+            "brains": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000
+            },
+            "personas": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000
+            },
+            "instanceId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "audio": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "麦克风、播放缓冲和 v0 音频协议。协议数值是兼容性断言，通常可省略。",
+      "properties": {
+        "inputSampleRate": {
+          "type": "integer",
+          "enum": [
+            16000
+          ],
+          "default": 16000,
+          "description": "上行麦克风每包须为 16000 Hz × 80 ms / 1000 = 1280 个单声道 PCM16 样本（2560 字节）。分包不符会改变采集节拍；帧头样本数与载荷字节数不同会被拒绝。"
+        },
+        "inputFrameMs": {
+          "type": "integer",
+          "enum": [
+            80
+          ],
+          "default": 80,
+          "description": "上行麦克风每包须为 16000 Hz × 80 ms / 1000 = 1280 个单声道 PCM16 样本（2560 字节）。分包不符会改变采集节拍；帧头样本数与载荷字节数不同会被拒绝。"
+        },
+        "inputChunkSamples": {
+          "type": "integer",
+          "enum": [
+            1280
+          ],
+          "default": 1280,
+          "description": "上行麦克风每包须为 16000 Hz × 80 ms / 1000 = 1280 个单声道 PCM16 样本（2560 字节）。分包不符会改变采集节拍；帧头样本数与载荷字节数不同会被拒绝。"
+        },
+        "outputSampleRate": {
+          "type": "integer",
+          "enum": [
+            44100
+          ],
+          "default": 44100,
+          "description": "下行 PCM16 在源采样率 44100 Hz 下计算播放和打断位置。"
+        },
+        "echoCancellation": {
+          "type": "boolean",
+          "default": true,
+          "description": "麦克风回声消除。使用扬声器时建议打开，防止角色听到自己的回复。"
+        },
+        "noiseSuppression": {
+          "type": "boolean",
+          "default": true,
+          "description": "麦克风降噪。环境嘈杂时建议打开；安静环境下可关闭以保留轻声。"
+        },
+        "autoGainControl": {
+          "type": "boolean",
+          "default": false,
+          "description": "麦克风自动增益。音量忽大忽小时可打开，可能同时放大背景声。"
+        },
+        "prebufferMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2000,
+          "default": 0,
+          "description": "首次播放前预缓冲毫秒数。默认立即开口，调大可减少网络抖动造成的断音，但会增加首音延迟。"
+        },
+        "rebufferMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2000,
+          "default": 400,
+          "description": "播放耗尽后重新积攒的音频毫秒数。调大会延后恢复，同时减少反复停顿。"
+        }
+      }
+    },
+    "conversation": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "对话设置（连接服务器方式）。",
+      "properties": {
+        "replyLanguage": {
+          "type": "string",
+          "enum": [
+            "",
+            "ja",
+            "zh",
+            "en"
+          ],
+          "default": "",
+          "description": "她用什么语言回答：zh = 中文，ja = 日语，en = 英语，\"\" = 跟随服务器默认（一般是日语）。"
+        },
+        "inputLanguage": {
+          "type": "string",
+          "enum": [
+            "",
+            "auto",
+            "ja",
+            "zh",
+            "en"
+          ],
+          "default": "",
+          "description": "你说话用什么语言（帮服务器听写）：auto = 自动识别，ja = 日语，zh = 中文，en = 英语，\"\" = 跟随服务器默认。"
+        },
+        "personaId": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "人格 id（服务器上的人格卡）。\"\" = 服务器默认。能用的 id 见 --check-config 写出的 config-status.json 的 connection.personas。",
+          "default": ""
+        },
+        "brain": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "大脑（模型）id，例如 \"qwen38\"。\"\" = 服务器默认。能用的 id 见 config-status.json 的 connection.brains。",
+          "default": ""
+        },
+        "ttsEmotion": {
+          "type": "boolean",
+          "default": true,
+          "description": "请求带情绪的语音合成，角色跟随服务器返回的情绪标签。"
+        },
+        "translate": {
+          "type": "boolean",
+          "default": true,
+          "description": "她说日语 / 英语时，在字幕下面显示中文译文（只显示，不念）。"
+        }
+      }
+    },
+    "pet": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "桌宠（角色窗口）。",
+      "properties": {
+        "width": {
+          "type": "integer",
+          "minimum": 220,
+          "maximum": 720,
+          "default": 320,
+          "description": "宽（像素）。界面上的「小 / 中 / 大」= 260×360 / 320×440 / 400×550。"
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 300,
+          "maximum": 960,
+          "default": 440,
+          "description": "高（像素）。"
+        },
+        "x": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "default": null,
+          "description": "窗口位置（屏幕坐标）；null = 自动放到屏幕右下角。一般不用写。"
+        },
+        "y": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "default": null,
+          "description": "同上。"
+        },
+        "alwaysOnTop": {
+          "type": "boolean",
+          "default": true,
+          "description": "总在最前。"
+        },
+        "clickThrough": {
+          "type": "boolean",
+          "default": false,
+          "description": "鼠标穿透：点击穿过角色落到后面的窗口（把鼠标移到角色上，工具条仍然能点）。"
+        },
+        "visible": {
+          "type": "boolean",
+          "default": true,
+          "description": "启动时显示角色。"
+        }
+      }
+    },
+    "general": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "通用设置。",
+      "properties": {
+        "launchAtLogin": {
+          "type": "boolean",
+          "default": false,
+          "description": "开机自动启动。"
+        },
+        "theme": {
+          "type": "string",
+          "enum": [
+            "system",
+            "light",
+            "dark"
+          ],
+          "default": "system",
+          "description": "界面主题：system = 跟随系统，light = 浅色，dark = 深色。"
+        },
+        "muted": {
+          "type": "boolean",
+          "default": false,
+          "description": "麦克风静音（启动时就是关着的）。"
+        },
+        "language": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "zh",
+            "ja",
+            "en",
+            null
+          ],
+          "default": null,
+          "description": "界面语言：zh / ja / en。null = 首次进入时选择。与语音输入和回复语言独立。"
+        }
+      }
+    },
+    "tools": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "电脑操作（客户端工具）。服务器支持时，大脑可以调用这台电脑上的这些工具。",
+      "properties": {
+        "policies": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "每个工具的策略。allow = 允许（直接执行）；ask = 每次问我（弹确认卡片，15 秒不回答算拒绝）；off = 关闭（不告诉服务器有这个工具）。只写要改的工具，其余用默认值。没有用户明确要求时，不要把 ask 的工具改成 allow。",
+          "properties": {
+            "desktop_open_url": {
+              "type": "string",
+              "enum": [
+                "allow",
+                "ask",
+                "off"
+              ],
+              "default": "allow",
+              "description": "用默认浏览器打开 http / https 网址。默认 allow。"
+            },
+            "desktop_open_app": {
+              "type": "string",
+              "enum": [
+                "allow",
+                "ask",
+                "off"
+              ],
+              "default": "ask",
+              "description": "按名字打开电脑上的应用（开始菜单里找；多个匹配时她会问你选哪个）。只在 Windows 上可用。默认 ask。"
+            },
+            "desktop_open_folder": {
+              "type": "string",
+              "enum": [
+                "allow",
+                "ask",
+                "off"
+              ],
+              "default": "allow",
+              "description": "打开下载 / 文档 / 桌面 / 图片 / 音乐 / 视频文件夹。默认 allow。"
+            },
+            "desktop_media": {
+              "type": "string",
+              "enum": [
+                "allow",
+                "ask",
+                "off"
+              ],
+              "default": "allow",
+              "description": "播放 / 暂停、上一首 / 下一首、音量、静音（媒体键）。只在 Windows 上可用。默认 allow。"
+            },
+            "desktop_notify": {
+              "type": "string",
+              "enum": [
+                "allow",
+                "ask",
+                "off"
+              ],
+              "default": "allow",
+              "description": "弹系统通知。默认 allow。"
+            },
+            "desktop_reminder": {
+              "type": "string",
+              "enum": [
+                "allow",
+                "ask",
+                "off"
+              ],
+              "default": "allow",
+              "description": "设 / 列出 / 取消提醒（程序开着时到点弹通知）。默认 allow。"
+            },
+            "desktop_clipboard_read": {
+              "type": "string",
+              "enum": [
+                "allow",
+                "ask",
+                "off"
+              ],
+              "default": "ask",
+              "description": "读剪贴板里的文字（最多 2000 字）。默认 ask。"
+            },
+            "desktop_clipboard_write": {
+              "type": "string",
+              "enum": [
+                "allow",
+                "ask",
+                "off"
+              ],
+              "default": "ask",
+              "description": "往剪贴板写文字。默认 ask。"
+            },
+            "desktop_system_info": {
+              "type": "string",
+              "enum": [
+                "allow",
+                "ask",
+                "off"
+              ],
+              "default": "allow",
+              "description": "读系统、时间、电量、屏幕数、内存（不含个人信息）。默认 allow。"
+            },
+            "desktop_find_files": {
+              "type": "string",
+              "enum": [
+                "allow",
+                "ask",
+                "off"
+              ],
+              "default": "ask",
+              "description": "在桌面 / 文档 / 下载里按文件名找文件（最多 20 条）。只在 Windows 上可用。默认 ask。"
+            }
+          }
+        }
+      }
+    },
+    "shortcuts": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "全局快捷键，Electron 写法，例如 \"Alt+Shift+X\"、\"Ctrl+Alt+M\"：要有一个 Ctrl / Alt / Super 之类的修饰键，单独一个键（例如 \"F9\"）或只配 Shift 都不行。被别的程序占用的快捷键不会生效（--check-config 会在 config-status.json 里给 warning）。",
+      "properties": {
+        "togglePet": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "显示 / 隐藏角色。",
+          "default": "Alt+Shift+X"
+        },
+        "toggleMute": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "麦克风静音 / 取消静音。",
+          "default": "Alt+Shift+M"
+        },
+        "interrupt": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "打断她正在说的话。",
+          "default": "Alt+Shift+S"
+        }
+      }
+    },
+    "models": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "模型选择、许可与下载位置。可下载并校验模型，独立本机语音引擎尚未集成。",
+      "properties": {
+        "autoDownload": {
+          "type": "boolean",
+          "default": false,
+          "description": "在 local 模式下自动下载明确选择的模型及依赖。默认关闭。需接受的许可尚未确认或剩余空间不足时，下载不会启动。"
+        },
+        "dir": {
+          "type": "string",
+          "maxLength": 2048,
+          "description": "模型目录；\"\" = <userData>\\models。"
+        },
+        "source": {
+          "type": "string",
+          "enum": [
+            "hf",
+            "hf-mirror",
+            "custom"
+          ],
+          "default": "hf",
+          "description": "下载源：hf = Hugging Face，hf-mirror = hf-mirror.com（国内），custom = 自定义地址（customBase）。"
+        },
+        "customBase": {
+          "type": "string",
+          "maxLength": 2048,
+          "description": "自定义下载地址（source = custom 时用）。"
+        },
+        "hasHfToken": {
+          "type": "boolean",
+          "default": false,
+          "description": "程序维护：是否已保存 HF token。不用写。",
+          "x-managed": true
+        },
+        "selected": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "选中的模型 id（本机运行方式用）。",
+          "properties": {
+            "asr": {
+              "type": "string",
+              "maxLength": 128,
+              "description": "听写模型 id"
+            },
+            "llm": {
+              "type": "string",
+              "maxLength": 128,
+              "description": "大脑模型 id"
+            },
+            "tts": {
+              "type": "string",
+              "maxLength": 128,
+              "description": "语音合成模型 id"
+            }
+          }
+        },
+        "acceptedLicenses": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64,
+          "uniqueItems": true,
+          "description": "已经同意的模型许可证 id。"
+        }
+      }
+    },
+    "api": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "对话大脑用于工作台流式聊天。转写与合成接口可选，仅作单项测试。",
+      "properties": {
+        "llm": {
+          "type": "object",
+          "description": "只用 API 方式的 LLM 接口。可单独测试接口，桌面端暂未集成此模式的整套语音引擎。Key 写在顶层 secrets 里。",
+          "additionalProperties": false,
+          "properties": {
+            "provider": {
+              "type": "string",
+              "maxLength": 64,
+              "description": "服务商名字（例如 openai、deepseek）"
+            },
+            "baseUrl": {
+              "type": "string",
+              "maxLength": 2048,
+              "description": "接口地址（OpenAI 兼容的 /v1 地址）"
+            },
+            "model": {
+              "type": "string",
+              "maxLength": 256,
+              "description": "模型名"
+            },
+            "hasKey": {
+              "type": "boolean",
+              "default": false,
+              "description": "程序维护：是否已保存这个接口的 Key。不用写。",
+              "x-managed": true
+            },
+            "voice": {
+              "type": "string",
+              "maxLength": 128,
+              "description": "只给 TTS 用，这里留空"
+            },
+            "referenceId": {
+              "type": "string",
+              "maxLength": 128,
+              "description": "只给 TTS 用，这里留空"
+            }
+          }
+        },
+        "asr": {
+          "type": "object",
+          "description": "只用 API 方式的 语音识别 接口。可单独测试接口，桌面端暂未集成此模式的整套语音引擎。Key 写在顶层 secrets 里。",
+          "additionalProperties": false,
+          "properties": {
+            "provider": {
+              "type": "string",
+              "maxLength": 64,
+              "description": "服务商名字（例如 openai、deepseek）"
+            },
+            "baseUrl": {
+              "type": "string",
+              "maxLength": 2048,
+              "description": "接口地址（OpenAI 兼容的 /v1 地址）"
+            },
+            "model": {
+              "type": "string",
+              "maxLength": 256,
+              "description": "模型名"
+            },
+            "hasKey": {
+              "type": "boolean",
+              "default": false,
+              "description": "程序维护：是否已保存这个接口的 Key。不用写。",
+              "x-managed": true
+            },
+            "voice": {
+              "type": "string",
+              "maxLength": 128,
+              "description": "只给 TTS 用，这里留空"
+            },
+            "referenceId": {
+              "type": "string",
+              "maxLength": 128,
+              "description": "只给 TTS 用，这里留空"
+            }
+          }
+        },
+        "tts": {
+          "type": "object",
+          "description": "只用 API 方式的 语音合成 接口。可单独测试接口，桌面端暂未集成此模式的整套语音引擎。Key 写在顶层 secrets 里。",
+          "additionalProperties": false,
+          "properties": {
+            "provider": {
+              "type": "string",
+              "maxLength": 64,
+              "description": "服务商名字（例如 openai、deepseek）"
+            },
+            "baseUrl": {
+              "type": "string",
+              "maxLength": 2048,
+              "description": "接口地址（OpenAI 兼容的 /v1 地址）"
+            },
+            "model": {
+              "type": "string",
+              "maxLength": 256,
+              "description": "模型名"
+            },
+            "hasKey": {
+              "type": "boolean",
+              "default": false,
+              "description": "程序维护：是否已保存这个接口的 Key。不用写。",
+              "x-managed": true
+            },
+            "voice": {
+              "type": "string",
+              "maxLength": 128,
+              "description": "TTS 音色名（OpenAI）"
+            },
+            "referenceId": {
+              "type": "string",
+              "maxLength": 128,
+              "description": "TTS 参考音色 id（Fish Audio）"
+            }
+          }
+        }
+      }
+    },
+    "agents": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "本机后台编码/调研代理（ACP：Claude Code / Codex / AGY / DeepSeek / WorkBuddy / Custom），默认关闭，需显式配置允许访问的工作区目录白名单。",
+      "properties": {
+        "trustedServer": {
+          "type": "string",
+          "maxLength": 2048,
+          "description": "仅授权这个服务器，必须与 server.url 一致。",
+          "default": ""
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "启用本机 ACP 后台代理（默认关）。"
+        },
+        "workspaces": {
+          "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "maxLength": 2048
+          },
+          "description": "允许本机 ACP 代理访问的工作区目录绝对路径白名单（为空时拒绝所有会话）。"
+        },
+        "computerUse": {
+          "type": "boolean",
+          "default": false,
+          "description": "仅限 Windows 本机 Live，Codex 每次操作桌面前需单独确认。"
+        },
+        "requireSubscription": {
+          "type": "boolean",
+          "default": true,
+          "description": "仅允许订阅登录账号，拒绝 API Key 计费后端（默认开）。"
+        },
+        "backends": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "各后台代理覆盖配置。",
+          "properties": {
+            "claude": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Claude Code 本机 ACP 代理配置。",
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "default": true,
+                  "description": "允许通过 ACP 调用本机 Claude Code。"
+                },
+                "command": {
+                  "type": "string",
+                  "maxLength": 2048,
+                  "description": "可选：显式指定可执行文件绝对路径（留空则从 PATH 查找已安装二进制；绝不自动 npx 下载）。",
+                  "default": ""
+                },
+                "args": {
+                  "type": "array",
+                  "maxItems": 32,
+                  "items": {
+                    "type": "string",
+                    "maxLength": 512
+                  },
+                  "description": "可选：附加启动参数。"
+                }
+              }
+            },
+            "codex": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Codex 本机 ACP 代理配置。",
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "default": true,
+                  "description": "允许通过 ACP 调用本机 Codex。"
+                },
+                "command": {
+                  "type": "string",
+                  "maxLength": 2048,
+                  "description": "可选：显式指定可执行文件绝对路径（留空则从 PATH 查找已安装二进制；绝不自动 npx 下载）。",
+                  "default": ""
+                },
+                "args": {
+                  "type": "array",
+                  "maxItems": 32,
+                  "items": {
+                    "type": "string",
+                    "maxLength": 512
+                  },
+                  "description": "可选：附加启动参数。"
+                }
+              }
+            },
+            "agy": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Antigravity (AGY) 本机 ACP 代理配置。",
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "default": true,
+                  "description": "允许通过 ACP 调用本机 Antigravity (AGY)。"
+                },
+                "command": {
+                  "type": "string",
+                  "maxLength": 2048,
+                  "description": "可选：显式指定可执行文件绝对路径（留空则从 PATH 查找已安装二进制；绝不自动 npx 下载）。",
+                  "default": ""
+                },
+                "args": {
+                  "type": "array",
+                  "maxItems": 32,
+                  "items": {
+                    "type": "string",
+                    "maxLength": 512
+                  },
+                  "description": "可选：附加启动参数。"
+                }
+              }
+            },
+            "deepseek": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "DeepSeek Harness 本机 ACP 代理配置。",
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "default": false,
+                  "description": "允许通过 ACP 调用本机 DeepSeek Harness。"
+                },
+                "command": {
+                  "type": "string",
+                  "maxLength": 2048,
+                  "description": "可选：显式指定可执行文件绝对路径（留空则从 PATH 查找已安装二进制；绝不自动 npx 下载）。",
+                  "default": ""
+                },
+                "args": {
+                  "type": "array",
+                  "maxItems": 32,
+                  "items": {
+                    "type": "string",
+                    "maxLength": 512
+                  },
+                  "description": "可选：附加启动参数。"
+                }
+              }
+            },
+            "workbuddy": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "WorkBuddy Code 本机 ACP 代理配置。",
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "default": false,
+                  "description": "允许通过 ACP 调用本机 WorkBuddy Code。"
+                },
+                "command": {
+                  "type": "string",
+                  "maxLength": 2048,
+                  "description": "可选：显式指定可执行文件绝对路径（留空则从 PATH 查找已安装二进制；绝不自动 npx 下载）。",
+                  "default": ""
+                },
+                "args": {
+                  "type": "array",
+                  "maxItems": 32,
+                  "items": {
+                    "type": "string",
+                    "maxLength": 512
+                  },
+                  "description": "可选：附加启动参数。"
+                }
+              }
+            },
+            "custom": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Custom ACP 本机 ACP 代理配置。",
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "default": false,
+                  "description": "允许通过 ACP 调用本机 Custom ACP。"
+                },
+                "command": {
+                  "type": "string",
+                  "maxLength": 2048,
+                  "description": "可选：显式指定可执行文件绝对路径（留空则从 PATH 查找已安装二进制；绝不自动 npx 下载）。",
+                  "default": ""
+                },
+                "args": {
+                  "type": "array",
+                  "maxItems": 32,
+                  "items": {
+                    "type": "string",
+                    "maxLength": 512
+                  },
+                  "description": "可选：附加启动参数。"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "logging": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "日志。",
+      "properties": {
+        "logTranscript": {
+          "type": "boolean",
+          "default": false,
+          "description": "在本机 session 日志里记录对话文字（你说的话和她的回复）。默认关。"
+        },
+        "uploadToServer": {
+          "type": "boolean",
+          "default": false,
+          "description": "开发调试：把详细日志自动发到服务器。记录对话文字、每句话的时间（她什么时候开始说、播了多久、被打断用了多久）、麦克风实际生效的设置、停止键和报错，写进本机 session 日志，并发到你连的这台服务器（POST /api/devlog，只发给这一台，不带密码）。打开时对话文字也一起记，不用再开 logTranscript。服务器不支持时只记在本机。默认关闭。"
+        }
+      }
+    },
+    "secrets": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "密钥，键是带点的完整名字（不要写成嵌套对象）。只写这一次：程序读取配置或运行 --check-config 时，会把它们加密保存（Windows DPAPI 或 macOS 钥匙串，存入 secrets.json）并从 config.json 里删掉。不要把密钥写到别的字段或别的文件里，不要改 secrets.json。",
+      "properties": {
+        "server.password": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "description": "服务器的访问密码（向用户要，不要自己编）。null = 删除已经保存的值。"
+        },
+        "api.llm.key": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "description": "只用 API 方式的对话密钥。先在连接设置中测试，再到工作台聊天。null = 删除已经保存的值。"
+        },
+        "api.asr.key": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "description": "只用 API 方式的语音识别 Key（用于单项接口测试）。null = 删除已经保存的值。"
+        },
+        "api.tts.key": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "description": "只用 API 方式的语音合成 Key（用于单项接口测试）。null = 删除已经保存的值。"
+        },
+        "models.hfToken": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "description": "Hugging Face 令牌，仅在有权限的模型仓库下载时填写。null = 删除已经保存的值。"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,52 @@
+# Desktop hosts the actual V28 companion, with a single authenticated Flash worker.
+extends: deploy_v28_proactive_companion.yaml
+name: desktop_live
+# Re-evaluate a pending pause more often without weakening the completion threshold
+# or cutting the maximum time a speaker has to finish an incomplete sentence.
+endpoint:
+  recheck_interval_ms: 160
+brains:
+  default: flash
+  items:
+    - id: flash
+      arch: cascade
+      label: DeepSeek Flash
+      socket: ${DESK_DEPLOY}/s/brains/flash/brain.sock
+      brain_transcribes: true
+      gate_host: api.deepseek.com
+controller:
+  # Long commands can exceed the server profile's 700 ms under GPU load.
+  # Wait for the same-turn transcript. A failed probe still blocks writes.
+  incomplete_probe_timeout_ms: 5000
+  incomplete_probe_reuse_vote: true
+  # Explicit 24 GiB profile: Smart Turn CPU. No Unix-only VoxTurn daemon on Windows.
+  turn_model: null
+  # Yield on renewed speech early in a reply. Keep the inherited echo/miss guard.
+  fresh_reply_yield_ms: 2500
+  barge_in_ms: 256
+  overlap_decision_ms: 480
+  overlap_deadline_backchannel_ms: 850
+  overlap_rejudge_ms: 224
+  client_cancel_nowait: true
+  harness:
+    # Desktop hosts the client agents. No server-side command backend is enabled.
+    client_agents:
+      enabled: true
+      command_timeout_s: 30.0
+      max_backends: 8
+    memory:
+      kwargs:
+        embed:
+          model: ${ALICE_LIVE_MODELS}/multilingual-e5-small
+style_director:
+  type: model
+  run_dir: ${ALICE_LIVE_MODELS}/Alice-Live/style-tagger
+  device: cpu
+# Never persist raw microphone audio by default.
+turn_audio_dir: null
+# The public desktop build ships only the redistributable LJ Speech reference.
+tts:
+  voice_dir: voices/alice_ljspeech_cc0/en
+  voices:
+    zh: {voice_dir: voices/alice_ljspeech_cc0/en}
+    en: {voice_dir: voices/alice_ljspeech_cc0/en}

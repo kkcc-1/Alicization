@@ -44,7 +44,7 @@ from typing import Any, Awaitable, Callable
 import httpx
 
 from alicization.harness.llm import LLMConfig
-from alicization.net_utils import httpx_trust_env, shared_ssl_context
+from alicization.net_utils import httpx_trust_env, provider_key, shared_ssl_context
 
 TRIAGE_DEFAULTS: dict[str, Any] = {"enabled": False, "backend": "local", "llm": None, "hold_ms": 250,
                                    "timeout_ms": 1500, "history_turns": 0, "jev": {}, "prefilter": "off",
@@ -198,9 +198,8 @@ class Triage:
         return "THINK" in raw.upper(), raw[:20]
 
     async def _jev(self, text: str, history: list[str] | None) -> tuple[bool, str]:
-        import os
         j = self.cfg.jev
-        key = os.environ.get(j["api_key_env"] or "")
+        key = provider_key(j["api_key_env"] or "")
         if not key:
             raise RuntimeError(f"environment variable {j['api_key_env']} is not set")
         state: dict[str, Any] = {"user_message": (text or "").strip()[:MAX_TEXT_CHARS]}

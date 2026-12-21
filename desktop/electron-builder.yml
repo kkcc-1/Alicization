@@ -1,0 +1,112 @@
+# Windows x64 installer/zip and macOS Intel/Apple Silicon application bundles.
+# ALICE test builds include product icons and version resources but no signing certificate.
+appId: app.alicization.desktop
+productName: ALICE
+copyright: Copyright (c) 2026 ALICE contributors
+directories:
+  output: release
+  buildResources: build
+files:
+  - out/main/**
+  - out/preload/**
+  - out/renderer/**
+  - package.json
+  - "!**/*.map"
+# next to app.asar, i.e. <install dir>\resources\ : for people and AI agents who configure the app by editing
+# %APPDATA%\ALICE\config.json (docs/ai-setup.md)
+extraResources:
+  - from: THIRD_PARTY_NOTICES.md
+    to: THIRD_PARTY_NOTICES.md
+  - from: README.md
+    to: README.md
+  - from: resources
+    to: .
+    filter:
+      - "*.json"
+      - "gpu-speech.py"
+      - "fast_asr.py"
+      - "v28_live.py"
+      - "desktop_live.py"
+      - "mac_speech.py"
+      - "live-mac-requirements.txt"
+      - "live-requirements.txt"
+  - from: ../src/alicization
+    to: v28/src/alicization
+    filter:
+      - "**/*.py"
+      - "**/*.json"
+      - "**/*.txt"
+      - "**/*.yaml"
+  - from: ../configs
+    to: v28/configs
+    filter:
+      - "pipeline/**/*.yaml"
+      - "personas/**"
+      - "proactive/**"
+      - "addressee/**"
+  - from: ../src/emotts
+    to: v28/src/emotts
+    filter: ["**/*.py", "**/*.yaml", "**/*.json"]
+  - from: ../third_party/fish_speech
+    to: v28/third_party/fish_speech
+    filter:
+      - "**/*.py"
+      - "**/*.yaml"
+      - "LICENSE*"
+      - "NOTICE"
+  - from: ../LICENSE
+    to: LICENSE-ALICE.txt
+  - from: ../NOTICE
+    to: NOTICE
+  - from: ../voices/alice_ljspeech_cc0/en
+    to: v28/voices/alice_ljspeech_cc0/en
+  - from: ../web/index.html
+    to: v28/web/index.html
+  - from: docs
+    to: .
+    filter:
+      - "*.md"
+asar: true
+electronLanguages:
+  - zh-CN
+  - zh-TW
+  - en-US
+  - ja
+afterPack: ./scripts/sign-mac-cross.mjs
+mac:
+  target: zip
+  category: public.app-category.productivity
+  icon: build/generated/icon.icns
+  artifactName: ALICE-${version}-mac-${arch}.${ext}
+  extendInfo:
+    NSMicrophoneUsageDescription: ALICE 使用麦克风进行实时语音对话。
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+    - target: zip
+      arch: [x64]
+  icon: build/generated/icon.ico
+  artifactName: ALICE-${version}-win-${arch}.${ext}
+  signExecutable: false
+  requestedExecutionLevel: asInvoker
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  allowElevation: false
+  artifactName: ALICE-Setup-${version}.${ext}
+  installerIcon: build/generated/icon.ico
+  uninstallerIcon: build/generated/icon.ico
+  installerHeaderIcon: build/generated/icon.ico
+  shortcutName: ALICE
+  uninstallDisplayName: ALICE
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  language: "2052"
+  installerLanguages:
+    - zh_CN
+    - ja_JP
+    - en_US
+  multiLanguageInstaller: true
+publish: null

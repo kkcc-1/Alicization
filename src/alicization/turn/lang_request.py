@@ -148,6 +148,20 @@ def normalize(text: str) -> str:
     return unicodedata.normalize("NFKC", text or "").strip().lower()
 
 
+def japanese_turn(text: str) -> bool:
+    """A request for Japanese content this turn, independent of the session language."""
+    for clause in re.split(r"[。.!?！？\n]", normalize(text)):
+        if re.search(r"不要|不用|别|別|不想|ないで|やめて|\b(?:not|never|don't)\b", clause):
+            continue
+        if re.search(rf"(?:用|换成|翻译成|翻譯成|译成)\s*{_NAMES['ja']}\s*(?:来|再|帮我|幫我|給我|给我|跟我|和我|向我|对我)*"
+                     r"(?:说|說|讲|講|回答|回复|回覆|告别|道别|打招呼|重复|重複|念|读|写|表达|告诉|介紹|介绍|解释|$)"
+                     rf"|{_NAMES['ja']}\s*(?:该|该要|要|应该|應該)?(?:怎么|怎麼)(?:说|說|讲|講|念|写)"
+                     r"|日本語で.{0,24}(?:言って|答えて|話して|教えて|お願い)"
+                     r"|\b(?:say|reply|answer|speak|translate|tell me)\b.{0,80}\b(?:in|into) japanese\b", clause):
+            return True
+    return False
+
+
 def _clause_target(c: str) -> str | None:
     c = c.strip()
     while True:      # fillers in front (「来，咱…」 is split already; 「来咱说普通话」 is not)

@@ -38,7 +38,6 @@ import atexit
 import contextlib
 import http.cookiejar
 import json
-import os
 import re
 import threading
 import time
@@ -50,7 +49,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from alicization.harness.llm_gate import host_of, safe_enter, safe_exit
-from alicization.net_utils import httpx_trust_env, shared_ssl_context, strip_forbidden_body_keys
+from alicization.net_utils import httpx_trust_env, provider_key, shared_ssl_context, strip_forbidden_body_keys
 
 THINKING_OFF = {"thinking": {"type": "disabled"}}
 
@@ -101,7 +100,7 @@ class LLMConfig:
     def headers(self) -> dict[str, str]:
         h = {"Content-Type": "application/json"}
         if self.api_key_env:
-            key = os.environ.get(self.api_key_env)
+            key = provider_key(self.api_key_env)
             if not key:
                 raise LLMError(f"environment variable {self.api_key_env} is not set")
             h["Authorization"] = f"Bearer {key}"

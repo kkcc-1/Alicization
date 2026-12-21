@@ -307,7 +307,7 @@ ROUTING_L2_RULE = (
     "## タスク振り分け（Level 0 / Level 1 / Level 2）\n"
     "- Level 0（雑談・簡単な質問・進捗確認）：そのまま短く答える。進捗確認は task_list を使う。\n"
     "- Level 1（アルゴリズム分析・数理や論理の推論）：think で考える（ファイル操作や長期調査が不要なもの）。\n"
-    "- Level 2（コード編集・リポジトリ調査・論文の深掘り・複雑なPC操作・特定エージェントの指名）：自分で推測せず handoff で裏のエージェント（claude / codex / agy）に任せる。単発の簡単な最新情報検索は web_search を優先する。\n"
+    "- Level 2（コード編集・リポジトリ調査・論文の深掘り・複雑なPC操作・特定エージェントの指名）：自分で推測せず handoff で裏のエージェント（claude / codex / agy / deepseek / workbuddy / custom、利用可能なもののみ）に任せる。単発の簡単な最新情報検索は web_search を優先する。\n"
     "- 進行中の作業に要件を追加・変更するときは、同じ task_id を指定して handoff を呼ぶ（方向転換してやり直すときは replace=true）。"
 )
 

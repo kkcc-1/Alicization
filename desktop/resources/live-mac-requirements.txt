@@ -1,0 +1,16 @@
+# CPU speech workers and the embedded V28 companion. No CUDA or PyTorch.
+sherpa-onnx==2.0.4
+onnxruntime==1.20.1
+numpy==2.2.6
+scipy==1.15.3
+soundfile==0.14.0
+transformers==4.57.6
+httpx==0.28.1
+uvicorn==0.58.0
+websockets==17.4
+fastapi==0.168.1
+python-multipart==0.0.34
+pyyaml==6.0.5
+threadpoolctl==3.6.0
+tzdata==2026.6
+opencc==1.4.2

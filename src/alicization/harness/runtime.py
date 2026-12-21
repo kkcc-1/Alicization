@@ -1653,6 +1653,9 @@ class HarnessRuntime:
         before. This session's client tools (client_tools, internal architecture) come after the server's,
         for every caller and whatever ``reason`` is (never filtered by ``tools``)."""
         schemas = self.registry.schemas()
+        # The desktop connects after the tool registry is built, and can withdraw access mid-session.
+        if self.client_agents_on and self.agent_host and "codex_desktop" not in self.agent_host.available_backends(self.user_id):
+            schemas = [t for t in schemas if t["function"]["name"] != "control_computer"]
         if not (reason or self.reason_cfg is None):
             from alicization.harness.reason import THINK
             schemas = [t for t in schemas if t["function"]["name"] != THINK]

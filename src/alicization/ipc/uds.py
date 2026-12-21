@@ -24,6 +24,40 @@ Handler = Callable[["RequestContext"], Awaitable[None]]
 # Set to "1" to let a new UdsServer replace a socket that a live server still listens on.
 UDS_TAKEOVER_ENV = "ALICIZATION_UDS_TAKEOVER"
 
+# Desktop hosts all workers on the same event loop. Keep the same framing,
+# cancellation and backpressure, without publishing worker ports on Windows.
+_embedded: dict[str, "UdsServer"] | None = None
+
+
+def enable_embedded_workers() -> None:
+    global _embedded
+    if _embedded is None:
+        _embedded = {}
+
+
+def embedded_ready(path: str) -> bool:
+    return _embedded is not None and path in _embedded
+
+
+async def _connect(path: str) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+    if _embedded is None:
+        return await asyncio.open_unix_connection(af_unix_path(path))
+    server = _embedded.get(path)
+    if server is None:
+        raise FileNotFoundError(path)
+    client, peer = socket.socketpair()
+    try:
+        upstream = await asyncio.open_connection(sock=client)
+        downstream = await asyncio.open_connection(sock=peer)
+    except BaseException:
+        client.close()
+        peer.close()
+        raise
+    task = asyncio.create_task(server._on_conn(*downstream))
+    server._peers.add(task)
+    task.add_done_callback(server._peers.discard)
+    return upstream
+
 
 class RequestContext:
     """Passed to a server-side handler for one request."""
@@ -117,12 +151,18 @@ class UdsServer:
         self.path = path
         self.handler = handler
         self._server: asyncio.AbstractServer | None = None
+        self._peers: set[asyncio.Task[None]] = set()
         self.connections = 0              # clients attached right now
         # on_activity("connect") when a client connects, on_activity("request") for every request that reaches
         # the handler (not for ``ping`` / ``cancel``): lets a worker tell real use from availability probes
         self.on_activity = on_activity
 
     async def start(self) -> None:
+        if _embedded is not None:
+            if self.path in _embedded:
+                raise RuntimeError(f"duplicate embedded worker: {self.path}")
+            _embedded[self.path] = self
+            return
         if os.path.exists(self.path):
             self._clear_stale_path()
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
@@ -165,6 +205,14 @@ class UdsServer:
             pass
 
     async def serve_forever(self) -> None:
+        if _embedded is not None and _embedded.get(self.path) is self:
+            try:
+                await asyncio.Future()
+            finally:
+                _embedded.pop(self.path, None)
+                for task in self._peers:
+                    task.cancel()
+            return
         assert self._server is not None
         async with self._server:
             await self._server.serve_forever()
@@ -262,7 +310,7 @@ class WorkerClient:
         last: Exception | None = None
         for _ in range(retries):
             try:
-                reader, writer = await asyncio.open_unix_connection(af_unix_path(self.path))
+                reader, writer = await _connect(self.path)
                 self._reader, self._writer = reader, FrameWriter(writer)
                 self._pump = asyncio.create_task(self._pump_loop())
                 return

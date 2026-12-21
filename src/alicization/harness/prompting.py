@@ -51,7 +51,7 @@ def time_line(now: datetime, lang: str, spoken: bool = False) -> str:
         return (f"当前日期时间：{now.year}年{now.month}月{now.day}日 星期{WEEKDAYS['zh'][now.weekday()]} "
                 f"{now:%H:%M}（{now.tzname()}）。被问到时间或日期时用它回答。")
     if lang == "en":
-        return f"Current date and time: {now:%A, %B %-d, %Y, %H:%M} ({now.tzname()}). Use it if asked about the time or date."
+        return f"Current date and time: {now:%A, %B} {now.day}, {now:%Y, %H:%M} ({now.tzname()}). Use it if asked about the time or date."
     head = f"現在の日時：{now.year}年{now.month}月{now.day}日（{WEEKDAYS['ja'][now.weekday()]}）{now:%H:%M}（{now.tzname()}）。"
     if not spoken:
         return head + "時間や日付を聞かれたらこれを使ってください。"

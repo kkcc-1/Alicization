@@ -1,0 +1,16 @@
+# Same turn controller, Flash and client tools. The Mac CPU profile needs no torch.
+extends: desktop_live.yaml
+name: desktop_live_mac
+style_director:
+  type: rules
+serving:
+  prewarm_memory_embedder: false
+controller:
+  harness:
+    memory:
+      kwargs:
+        embed:
+          model: "none"
+tts:
+  custom_upload: false
+  custom_dir: null

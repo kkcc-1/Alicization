@@ -47,7 +47,10 @@ def agent_tools(rt: "HarnessRuntime") -> list[Tool]:
         if heard and heard not in instruction:
             # The reply model's summary can drop details (desk acceptance: 「…desk-20261111 の STATE.md」 became
             # 「state.md の最後の行」); the agent also gets what the user actually said (speech recognition).
-            instruction += f"\n\n（ユーザーの発話そのまま・音声認識なので表記ゆれあり：{heard[:400]}）"
+            if args.get("backend") == "codex_desktop":
+                instruction += f"\n\n“{heard[:400]}”"
+            else:
+                instruction += f"\n\n（ユーザーの発話そのまま・音声認識なので表記ゆれあり：{heard[:400]}）"
         title = (args.get("title") or instruction).strip()[:60]
         if host is not None:
             batch_id = f"{ctx.session_id}:{ctx.turn_id}" if (ctx.session_id and ctx.turn_id) else ctx.turn_id
@@ -160,4 +163,17 @@ def agent_tools(rt: "HarnessRuntime") -> list[Tool]:
                 "decision": {"type": "string", "enum": ["allow", "deny"]}},
              "required": ["request_id", "decision"]},
             "sync", respond_permission))
+        if host is not None and rt.client_agents_on:
+            async def control_computer(args: dict[str, Any], ctx: ToolContext) -> Receipt | ToolResult:
+                if "codex_desktop" not in host.available_backends(rt.user_id):
+                    return ToolResult("unavailable", error="Computer control is disabled or disconnected")
+                return await handoff({"instruction": args["instruction"], "backend": "codex_desktop"}, ctx)
+
+            tools.append(Tool(
+                "control_computer",
+                "操作电脑、打开窗口、点击、输入、读取屏幕。通过本机 Codex 操作当前系统的图形界面。"
+                "Use this for mouse, keyboard, screen or Skydive requests. Include all requested steps. "
+                "Ask the user to confirm on screen. Only report results after the notification.",
+                {"type": "object", "properties": {"instruction": {"type": "string", "minLength": 1, "maxLength": 600}},
+                 "required": ["instruction"]}, "async", control_computer))
     return tools

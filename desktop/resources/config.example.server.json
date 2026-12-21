@@ -1,0 +1,23 @@
+{
+  "mode": "server",
+  "setupComplete": true,
+  "server": { "url": "http://127.0.0.1:18880" },
+  "conversation": {
+    "replyLanguage": "zh",
+    "inputLanguage": "zh",
+    "brain": "",
+    "personaId": ""
+  },
+  "audio": {
+    "echoCancellation": true,
+    "noiseSuppression": true,
+    "autoGainControl": false,
+    "prebufferMs": 0,
+    "rebufferMs": 400,
+    "inputSampleRate": 16000,
+    "inputFrameMs": 80,
+    "inputChunkSamples": 1280,
+    "outputSampleRate": 44100
+  },
+  "secrets": { "server.password": "<向用户要>" }
+}

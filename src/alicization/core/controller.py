@@ -144,7 +144,7 @@ def time_line(now: datetime, lang: str, spoken: bool = False) -> str:
         return (f"当前日期时间：{now.year}年{now.month}月{now.day}日 星期{WEEKDAYS['zh'][now.weekday()]} "
                 f"{now:%H:%M}（{now.tzname()}）。被问到时间或日期时用它回答。")
     if lang == "en":
-        return f"Current date and time: {now:%A, %B %-d, %Y, %H:%M} ({now.tzname()}). Use it if asked about the time or date."
+        return f"Current date and time: {now:%A, %B} {now.day}, {now:%Y, %H:%M} ({now.tzname()}). Use it if asked about the time or date."
     head = f"現在の日時：{now.year}年{now.month}月{now.day}日（{WEEKDAYS['ja'][now.weekday()]}）{now:%H:%M}（{now.tzname()}）。"
     if not spoken:
         return head + "時間や日付を聞かれたらこれを使ってください。"
@@ -3212,6 +3212,7 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
                 r = await self._respond_once(resp, epoch, audio, text_history, lang, resp_t0, forced, cont,
                                              **({"rewrite": rewrite} if rewrite is not None else {}),
                                              **({"user_text": user_text} if user_text is not None else {}))
+                lang = resp.voice_language or lang
                 if r == "retry":
                     forced = True
                     continue
@@ -3712,7 +3713,10 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
                     break
                 if (ls_hit is not None or pres_hit is not None) and not isinstance(item, RespondResult):
                     continue          # language_switch_hint / presence_check: already handled; drain cancelled request
-                if isinstance(item, dict) and item.get("event") == "first_token":
+                if isinstance(item, dict) and item.get("event") == "turn_language" and item.get("language") == "ja":
+                    lang = resp.voice_language = "ja"
+                    await self._emit("response.turn_language", response_id=resp.response_id, reply_language=lang)
+                elif isinstance(item, dict) and item.get("event") == "first_token":
                     if resp.first_token_at is None:
                         resp.first_token_at = self.clock()
                         await self._emit("response.first_token", response_id=resp.response_id,

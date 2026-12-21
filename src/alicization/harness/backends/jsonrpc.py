@@ -319,7 +319,23 @@ class JsonRpcProcess:
             pass
         # Descendants (the agent CLI under its ACP adapter) may outlive the leader: always signal
         # the group, even when the leader already exited.
-        if self._killpg(signal.SIGTERM):
+        if os.name == "nt":
+            if self.proc.returncode is None:
+                import subprocess
+                try:
+                    killer = await asyncio.create_subprocess_exec(
+                        os.path.join(os.environ["SystemRoot"], "System32", "taskkill.exe"),
+                        "/PID", str(self.proc.pid), "/T", "/F", creationflags=subprocess.CREATE_NO_WINDOW,
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    await asyncio.wait_for(killer.wait(), grace)
+                except (OSError, TimeoutError):
+                    self._note("taskkill unavailable")
+                if self.proc.returncode is None:
+                    try:
+                        self.proc.kill()
+                    except ProcessLookupError:
+                        pass
+        elif self._killpg(signal.SIGTERM):
             deadline = time.monotonic() + grace
             while time.monotonic() < deadline and self._killpg(0):
                 await asyncio.sleep(0.05)

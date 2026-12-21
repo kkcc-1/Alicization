@@ -27,7 +27,6 @@ import asyncio
 import contextlib
 import json
 import logging
-import os
 import re
 import time
 from collections.abc import AsyncIterator, Callable
@@ -35,6 +34,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
+
+from alicization.net_utils import provider_key
 
 log = logging.getLogger("openai_stream")
 # Raised only while the connection is being established: the request never reached the server.
@@ -480,7 +481,7 @@ def _anthropic_usage_to_chat(usage: dict[str, Any] | None) -> dict[str, Any] | N
 class ChatStream:
     def __init__(self, opts: BackendOptions, client: httpx.AsyncClient | None = None):
         self.opts = opts
-        self._key = os.environ.get(opts.api_key_env) if opts.api_key_env else None
+        self._key = provider_key(opts.api_key_env) if opts.api_key_env else None
         if opts.api_key_env and not self._key:
             raise RuntimeError(f"environment variable {opts.api_key_env} is not set")
         headers = {"Content-Type": "application/json", **opts.extra_headers}

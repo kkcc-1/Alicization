@@ -1,0 +1,14 @@
+node_modules/
+out/
+dist/
+release/
+# copied from ../web at build time (scripts/copy-web-assets.mjs); never commit a second copy
+src/renderer/public/web/
+# generated from build/alice-avatar.webp (scripts/make-icons.mjs)
+build/generated/
+src/renderer/public/brand/
+*.log
+.vite/
+coverage/
+test-results/
+*.tsbuildinfo

@@ -1,0 +1,147 @@
+{
+  "version": 3,
+  "setupComplete": false,
+  "setupStep": 0,
+  "mode": "server",
+  "audio": {
+    "inputSampleRate": 16000,
+    "inputFrameMs": 80,
+    "inputChunkSamples": 1280,
+    "outputSampleRate": 44100,
+    "echoCancellation": true,
+    "noiseSuppression": true,
+    "autoGainControl": false,
+    "prebufferMs": 0,
+    "rebufferMs": 400
+  },
+  "server": {
+    "url": "http://127.0.0.1:18880",
+    "live": false,
+    "hasPassword": false,
+    "last": null
+  },
+  "conversation": {
+    "replyLanguage": "",
+    "inputLanguage": "",
+    "personaId": "",
+    "brain": "",
+    "translate": true,
+    "ttsEmotion": true
+  },
+  "pet": {
+    "width": 320,
+    "height": 440,
+    "x": null,
+    "y": null,
+    "alwaysOnTop": true,
+    "clickThrough": false,
+    "visible": true
+  },
+  "general": {
+    "launchAtLogin": false,
+    "theme": "system",
+    "muted": false,
+    "language": null
+  },
+  "tools": {
+    "policies": {
+      "desktop_open_url": "allow",
+      "desktop_open_app": "ask",
+      "desktop_open_folder": "allow",
+      "desktop_media": "allow",
+      "desktop_notify": "allow",
+      "desktop_reminder": "allow",
+      "desktop_clipboard_read": "ask",
+      "desktop_clipboard_write": "ask",
+      "desktop_system_info": "allow",
+      "desktop_find_files": "ask"
+    }
+  },
+  "shortcuts": {
+    "togglePet": "Alt+Shift+X",
+    "toggleMute": "Alt+Shift+M",
+    "interrupt": "Alt+Shift+S"
+  },
+  "models": {
+    "autoDownload": false,
+    "dir": "",
+    "source": "hf",
+    "customBase": "",
+    "hasHfToken": false,
+    "selected": {
+      "asr": "",
+      "llm": "",
+      "tts": ""
+    },
+    "acceptedLicenses": []
+  },
+  "api": {
+    "llm": {
+      "provider": "deepseek",
+      "baseUrl": "https://api.deepseek.com/v1",
+      "model": "deepseek-flash",
+      "hasKey": false,
+      "voice": "",
+      "referenceId": ""
+    },
+    "asr": {
+      "provider": "openai",
+      "baseUrl": "https://api.openai.com/v1",
+      "model": "whisper-1",
+      "hasKey": false,
+      "voice": "",
+      "referenceId": ""
+    },
+    "tts": {
+      "provider": "openai",
+      "baseUrl": "https://api.openai.com/v1",
+      "model": "gpt-4o-mini-tts",
+      "hasKey": false,
+      "voice": "alloy",
+      "referenceId": ""
+    }
+  },
+  "logging": {
+    "logTranscript": false,
+    "uploadToServer": false
+  },
+  "agents": {
+    "trustedServer": "",
+    "enabled": false,
+    "workspaces": [],
+    "requireSubscription": true,
+    "computerUse": false,
+    "backends": {
+      "claude": {
+        "enabled": true,
+        "command": "",
+        "args": []
+      },
+      "codex": {
+        "enabled": true,
+        "command": "",
+        "args": []
+      },
+      "agy": {
+        "enabled": true,
+        "command": "",
+        "args": []
+      },
+      "deepseek": {
+        "enabled": false,
+        "command": "",
+        "args": []
+      },
+      "workbuddy": {
+        "enabled": false,
+        "command": "",
+        "args": []
+      },
+      "custom": {
+        "enabled": false,
+        "command": "",
+        "args": []
+      }
+    }
+  }
+}

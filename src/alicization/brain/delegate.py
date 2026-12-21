@@ -37,7 +37,6 @@ from __future__ import annotations
 
 import html as html_mod
 import json
-import os
 import re
 import time
 import unicodedata
@@ -52,6 +51,7 @@ from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 from alicization.brain import local_tools
+from alicization.net_utils import provider_key
 
 JST = ZoneInfo("Asia/Tokyo")
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36"
@@ -306,7 +306,7 @@ def make_deepseek_search(base_url: str = SEARCH_API_DEFAULTS["base_url"],
             raise BackendError(f"http_{e.code}" + (f" {code}" if code else "")) from None
 
     def search_deepseek(q: str, timeout: float) -> list[Snippet]:
-        key = os.environ.get(api_key_env or "", "").strip()
+        key = (provider_key(api_key_env or "") or "").strip()
         if not key:
             raise BackendError("no_key")
         q = (q or "").strip()[:SEARCH_API_MAX_QUERY]

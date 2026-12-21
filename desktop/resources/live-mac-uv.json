@@ -1,0 +1,16 @@
+{
+  "x64": {
+    "url": "https://files.pythonhosted.org/packages/49/5b/a306d79df5d71ad60e98464255b51a0dc0fe99fca3b2a40bb5c758179086/uv-0.13.16-py3-none-macosx_10_12_x86_64.whl",
+    "size": 18256545,
+    "sha256": "517a6c0900fb0f828d21becc3cff23418ebc18d70a6827f1e25ad731bf0e24e2",
+    "entry": "uv-0.13.16.data/scripts/uv",
+    "bin": "f017efaca7b552b7f909b36a2321911afc4bc7bc066106cfea055230a5241e3d"
+  },
+  "arm64": {
+    "url": "https://files.pythonhosted.org/packages/df/23/922ee60ec482d06335111c9ec0818f538cc3c8ceccebd9e810a804c9443d/uv-0.13.16-py3-none-macosx_11_0_arm64.whl",
+    "size": 15227434,
+    "sha256": "12c4a629186e0bea6695a0f963e1ca37c151d904f51294e57382ee7adf52f208",
+    "entry": "uv-0.13.16.data/scripts/uv",
+    "bin": "b11923505108c3343b5ef9ff14189067a1da3e9efa7cb931d83ad40360b46263"
+  }
+}

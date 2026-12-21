@@ -1,0 +1,418 @@
+[
+  {
+    "folder": "Qwen3-ASR-1.7B",
+    "repo": "Qwen/Qwen3-ASR-1.7B",
+    "revision": "7278e1e70fe206f11671096ffdd38061171dd6e5",
+    "path": "chat_template.json",
+    "size": 1161,
+    "sha256": "75a8cfca24f00de72d796fbfed6858fc9614ef3dabd8696684cc3bc03a9c58ff"
+  },
+  {
+    "folder": "Qwen3-ASR-1.7B",
+    "repo": "Qwen/Qwen3-ASR-1.7B",
+    "revision": "7278e1e70fe206f11671096ffdd38061171dd6e5",
+    "path": "config.json",
+    "size": 6194,
+    "sha256": "2e74a751548b8ad7d7526d29365ad8144c345d8b412b1152d25dc6698452712f"
+  },
+  {
+    "folder": "Qwen3-ASR-1.7B",
+    "repo": "Qwen/Qwen3-ASR-1.7B",
+    "revision": "7278e1e70fe206f11671096ffdd38061171dd6e5",
+    "path": "generation_config.json",
+    "size": 142,
+    "sha256": "1da527824d81e07118facff437e03f2e24a23311e3bdeb2368973fe77e5f275c"
+  },
+  {
+    "folder": "Qwen3-ASR-1.7B",
+    "repo": "Qwen/Qwen3-ASR-1.7B",
+    "revision": "7278e1e70fe206f11671096ffdd38061171dd6e5",
+    "path": "merges.txt",
+    "size": 1671853,
+    "sha256": "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5"
+  },
+  {
+    "folder": "Qwen3-ASR-1.7B",
+    "repo": "Qwen/Qwen3-ASR-1.7B",
+    "revision": "7278e1e70fe206f11671096ffdd38061171dd6e5",
+    "path": "model-00001-of-00002.safetensors",
+    "size": 4220320824,
+    "sha256": "a4cd1f1a04d90b757dc7f7dd26254e69a013b19e80efe590a83c6a3bde8608d6"
+  },
+  {
+    "folder": "Qwen3-ASR-1.7B",
+    "repo": "Qwen/Qwen3-ASR-1.7B",
+    "revision": "7278e1e70fe206f11671096ffdd38061171dd6e5",
+    "path": "model-00002-of-00002.safetensors",
+    "size": 478200688,
+    "sha256": "6e0b9d9e09e2e0238e7ef3cc8a484ab387e91b90f1900bedf88bc92d7929ccfc"
+  },
+  {
+    "folder": "Qwen3-ASR-1.7B",
+    "repo": "Qwen/Qwen3-ASR-1.7B",
+    "revision": "7278e1e70fe206f11671096ffdd38061171dd6e5",
+    "path": "model.safetensors.index.json",
+    "size": 64821,
+    "sha256": "f994739fe38e5210b9e3e8ce6c6307315e2ceac3cb630e7b7414d69dce520f60"
+  },
+  {
+    "folder": "Qwen3-ASR-1.7B",
+    "repo": "Qwen/Qwen3-ASR-1.7B",
+    "revision": "7278e1e70fe206f11671096ffdd38061171dd6e5",
+    "path": "preprocessor_config.json",
+    "size": 330,
+    "sha256": "45e120a4eda2c20c5d7f2ea9354e63536bf35e27aa573fb7cdf78017b378770d"
+  },
+  {
+    "folder": "Qwen3-ASR-1.7B",
+    "repo": "Qwen/Qwen3-ASR-1.7B",
+    "revision": "7278e1e70fe206f11671096ffdd38061171dd6e5",
+    "path": "tokenizer_config.json",
+    "size": 12487,
+    "sha256": "4942d005604266809309cabc9f4e9cb89ce855d59b14681fdc0e1cc62ea26c4c"
+  },
+  {
+    "folder": "Qwen3-ASR-1.7B",
+    "repo": "Qwen/Qwen3-ASR-1.7B",
+    "revision": "7278e1e70fe206f11671096ffdd38061171dd6e5",
+    "path": "vocab.json",
+    "size": 2776833,
+    "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"
+  },
+  {
+    "folder": "vad-silero",
+    "repo": "istupakov/silero-vad-onnx",
+    "revision": "b3e3ee3cce4c11ceb63b1a0b229d916069c1ddf6",
+    "path": "silero_vad.onnx",
+    "size": 2327524,
+    "sha256": "1a153a22f4509e292a94e67d6f9b85e8deb25b4988682b7e174c65279d8788e3"
+  },
+  {
+    "folder": "vad-silero",
+    "repo": "istupakov/silero-vad-onnx",
+    "revision": "b3e3ee3cce4c11ceb63b1a0b229d916069c1ddf6",
+    "path": "LICENSE.txt",
+    "size": 1075,
+    "sha256": "2e63e9a38b6e8fc0c7bc37ce174caca1862870856c6daf5697cfb785e925520b"
+  },
+  {
+    "folder": "turn-smart-turn-v3",
+    "repo": "pipecat-ai/smart-turn-v3",
+    "revision": "f766f81d3cfdf7737ac64aad813d91bbfd56bf93",
+    "path": "smart-turn-v3.2-cpu.onnx",
+    "size": 8679182,
+    "sha256": "2bb026316b14a660486a75b1733cd3fbab8c2fd0314dc9af7be49f8cca967e4f"
+  },
+  {
+    "folder": "s2-pro",
+    "repo": "fishaudio/s2-pro",
+    "revision": "1de9996b6be38b745688de084d87a5633f714e4e",
+    "path": "LICENSE.md",
+    "size": 10360,
+    "sha256": "aa7d9206e9d710590987a3636934f643529c00cd490323594e6206aaa0c32d80"
+  },
+  {
+    "folder": "s2-pro",
+    "repo": "fishaudio/s2-pro",
+    "revision": "1de9996b6be38b745688de084d87a5633f714e4e",
+    "path": "README.md",
+    "size": 5117,
+    "sha256": "3c2d78af0f3991ef6047272d4df18f204b4340e1e5fcc975d0e720d4312c4b29"
+  },
+  {
+    "folder": "s2-pro",
+    "repo": "fishaudio/s2-pro",
+    "revision": "1de9996b6be38b745688de084d87a5633f714e4e",
+    "path": "chat_template.jinja",
+    "size": 4116,
+    "sha256": "87a2728cb8dc9fe424d624542f6060ec05a1d285ebbec578bb078900e33396b5"
+  },
+  {
+    "folder": "s2-pro",
+    "repo": "fishaudio/s2-pro",
+    "revision": "1de9996b6be38b745688de084d87a5633f714e4e",
+    "path": "codec.pth",
+    "size": 1871099728,
+    "sha256": "74fc41c5a7151c6f350af8bd7e5d6e3accfcc7f3dfbfac23afd35af07052bb2f"
+  },
+  {
+    "folder": "s2-pro",
+    "repo": "fishaudio/s2-pro",
+    "revision": "1de9996b6be38b745688de084d87a5633f714e4e",
+    "path": "config.json",
+    "size": 1863,
+    "sha256": "261b519a2a9576710fc8533a77297fae007f0e7b3aa28a217f8352b7f32fe993"
+  },
+  {
+    "folder": "s2-pro",
+    "repo": "fishaudio/s2-pro",
+    "revision": "1de9996b6be38b745688de084d87a5633f714e4e",
+    "path": "model-00001-of-00002.safetensors",
+    "size": 4986872984,
+    "sha256": "c4218e8ac93be83b35eee30b4f94cb2e9b5ecff40f3e21611438d2f4f8804aad"
+  },
+  {
+    "folder": "s2-pro",
+    "repo": "fishaudio/s2-pro",
+    "revision": "1de9996b6be38b745688de084d87a5633f714e4e",
+    "path": "model-00002-of-00002.safetensors",
+    "size": 4136876104,
+    "sha256": "76738d23465deaac431433232c0762908cc99a6eddc3d49f67307d92680827be"
+  },
+  {
+    "folder": "s2-pro",
+    "repo": "fishaudio/s2-pro",
+    "revision": "1de9996b6be38b745688de084d87a5633f714e4e",
+    "path": "model.safetensors.index.json",
+    "size": 32686,
+    "sha256": "c8cb9974d3d17663a95dba1d6c3ea531fc42d377c0dff946f3a01a0ec48d45a3"
+  },
+  {
+    "folder": "s2-pro",
+    "repo": "fishaudio/s2-pro",
+    "revision": "1de9996b6be38b745688de084d87a5633f714e4e",
+    "path": "special_tokens_map.json",
+    "size": 101864,
+    "sha256": "c2ff18fde6e43b7408435bc8ed079af74531befba549358a97cbc59ce606bc6b"
+  },
+  {
+    "folder": "s2-pro",
+    "repo": "fishaudio/s2-pro",
+    "revision": "1de9996b6be38b745688de084d87a5633f714e4e",
+    "path": "tokenizer.json",
+    "size": 12217872,
+    "sha256": "f24e08099d45a8adf3f52f5f0b03276e433bb9d689bb15fcbcc48ce58744588b"
+  },
+  {
+    "folder": "s2-pro",
+    "repo": "fishaudio/s2-pro",
+    "revision": "1de9996b6be38b745688de084d87a5633f714e4e",
+    "path": "tokenizer_config.json",
+    "size": 860832,
+    "sha256": "b8d149343ae425b0da67e6708686aceb51be7815d9792f265fc12ff04d5e9856"
+  },
+  {
+    "folder": "Alice-Live",
+    "repo": "kkcc-x/Alice-Live",
+    "revision": "a288f4b9babb9f1908fc718ed2ff1f17ea006fc7",
+    "path": "LICENSE-APACHE-2.0",
+    "size": 11358,
+    "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+  },
+  {
+    "folder": "Alice-Live",
+    "repo": "kkcc-x/Alice-Live",
+    "revision": "a288f4b9babb9f1908fc718ed2ff1f17ea006fc7",
+    "path": "LICENSE.md",
+    "size": 10360,
+    "sha256": "aa7d9206e9d710590987a3636934f643529c00cd490323594e6206aaa0c32d80"
+  },
+  {
+    "folder": "Alice-Live",
+    "repo": "kkcc-x/Alice-Live",
+    "revision": "a288f4b9babb9f1908fc718ed2ff1f17ea006fc7",
+    "path": "NOTICE",
+    "size": 2864,
+    "sha256": "2e6d2e9d2ad82ff4ca49f7f3302100242abf15c9ff3b0bb0dd8c35b069fa615b"
+  },
+  {
+    "folder": "Alice-Live",
+    "repo": "kkcc-x/Alice-Live",
+    "revision": "a288f4b9babb9f1908fc718ed2ff1f17ea006fc7",
+    "path": "README.md",
+    "size": 7306,
+    "sha256": "b34d580239b305d3d241b87fc84725a2d37a6c43b3cf87aa7a2978e6adc8f532"
+  },
+  {
+    "folder": "Alice-Live",
+    "repo": "kkcc-x/Alice-Live",
+    "revision": "a288f4b9babb9f1908fc718ed2ff1f17ea006fc7",
+    "path": "config.json",
+    "size": 350,
+    "sha256": "03d5127a60e29d7e9e9b9c33a688a8449e5e7239d5eba56eac04d93a518f8789"
+  },
+  {
+    "folder": "Alice-Live",
+    "repo": "kkcc-x/Alice-Live",
+    "revision": "a288f4b9babb9f1908fc718ed2ff1f17ea006fc7",
+    "path": "style-tagger/encoder_config.json",
+    "size": 726,
+    "sha256": "f41ce2d0df4f2c7d7d85f218f1a444dbf08ff84da420ec0170e634d6efe55408"
+  },
+  {
+    "folder": "Alice-Live",
+    "repo": "kkcc-x/Alice-Live",
+    "revision": "a288f4b9babb9f1908fc718ed2ff1f17ea006fc7",
+    "path": "style-tagger/model.safetensors",
+    "size": 1112236112,
+    "sha256": "f551c019228cfaa5755fc936eef602aa4a0c6690150c3e2b12639fb5f04a48d4"
+  },
+  {
+    "folder": "Alice-Live",
+    "repo": "kkcc-x/Alice-Live",
+    "revision": "a288f4b9babb9f1908fc718ed2ff1f17ea006fc7",
+    "path": "style-tagger/tagger_config.json",
+    "size": 397,
+    "sha256": "18ab02992198b8867b1920f7be5d31e0ba67335da4a7b09d52a4d5a09a429666"
+  },
+  {
+    "folder": "Alice-Live",
+    "repo": "kkcc-x/Alice-Live",
+    "revision": "a288f4b9babb9f1908fc718ed2ff1f17ea006fc7",
+    "path": "style-tagger/tokenizer.json",
+    "size": 17098086,
+    "sha256": "acbd420e2269cdc1ef45332d3d5c418be4aef6b8cb5a0b7ccae0893485307153"
+  },
+  {
+    "folder": "Alice-Live",
+    "repo": "kkcc-x/Alice-Live",
+    "revision": "a288f4b9babb9f1908fc718ed2ff1f17ea006fc7",
+    "path": "style-tagger/tokenizer_config.json",
+    "size": 293,
+    "sha256": "2c62aaf6ce2b4a48ca3190feabb829b10ee1e8a067dbd79f93db0c5d6ec67e08"
+  },
+  {
+    "folder": "Alice-Live",
+    "repo": "kkcc-x/Alice-Live",
+    "revision": "a288f4b9babb9f1908fc718ed2ff1f17ea006fc7",
+    "path": "tts-en/adapter.safetensors",
+    "size": 84957008,
+    "sha256": "d938b42bab28897245a5111a572332cce8af9dc727a9b422a687230f17d7ad3c"
+  },
+  {
+    "folder": "Alice-Live",
+    "repo": "kkcc-x/Alice-Live",
+    "revision": "a288f4b9babb9f1908fc718ed2ff1f17ea006fc7",
+    "path": "tts-en/config.json",
+    "size": 1408,
+    "sha256": "f548a162cf5ac99d6866e54b2b53487d13342e400bd7f4c07c3db4a414f07969"
+  },
+  {
+    "folder": "Alice-Live",
+    "repo": "kkcc-x/Alice-Live",
+    "revision": "a288f4b9babb9f1908fc718ed2ff1f17ea006fc7",
+    "path": "tts-en/intensity.safetensors",
+    "size": 82504,
+    "sha256": "c47c34e92a6f9ec129015c72d25d10566b046f161d982458950d4d8f75b77714"
+  },
+  {
+    "folder": "Alice-Live",
+    "repo": "kkcc-x/Alice-Live",
+    "revision": "a288f4b9babb9f1908fc718ed2ff1f17ea006fc7",
+    "path": "tts-en/lora.safetensors",
+    "size": 267428696,
+    "sha256": "75bc50375e1a8c6bc05d87ca0a6c269923f943e3dce45b5967efea5c0e97ec5a"
+  },
+  {
+    "folder": "Alice-Live",
+    "repo": "kkcc-x/Alice-Live",
+    "revision": "a288f4b9babb9f1908fc718ed2ff1f17ea006fc7",
+    "path": "tts-ja/adapter.safetensors",
+    "size": 84957040,
+    "sha256": "06e24554a3377c0d9c1955e7ff8cf767ca4e460221bafe44aea9ec3135a67e59"
+  },
+  {
+    "folder": "Alice-Live",
+    "repo": "kkcc-x/Alice-Live",
+    "revision": "a288f4b9babb9f1908fc718ed2ff1f17ea006fc7",
+    "path": "tts-ja/config.json",
+    "size": 1555,
+    "sha256": "82991b80121c06afdb1d921e1fb7b36524602612b2cc8cde407424cabd1006e1"
+  },
+  {
+    "folder": "Alice-Live",
+    "repo": "kkcc-x/Alice-Live",
+    "revision": "a288f4b9babb9f1908fc718ed2ff1f17ea006fc7",
+    "path": "tts-ja/intensity.safetensors",
+    "size": 82530,
+    "sha256": "af5d401c2f8efea93188a89d3ed4d2a92524abebcbc1a4d73d3e70483c254d1f"
+  },
+  {
+    "folder": "Alice-Live",
+    "repo": "kkcc-x/Alice-Live",
+    "revision": "a288f4b9babb9f1908fc718ed2ff1f17ea006fc7",
+    "path": "tts-ja/lora.safetensors",
+    "size": 267428720,
+    "sha256": "f2b781982393a39ce214a09ffbfa1f2d94301cf440f6345b0d91c86c0fd877d3"
+  },
+  {
+    "folder": "Alice-Live",
+    "repo": "kkcc-x/Alice-Live",
+    "revision": "a288f4b9babb9f1908fc718ed2ff1f17ea006fc7",
+    "path": "tts-zh/adapter.safetensors",
+    "size": 84957008,
+    "sha256": "f8367ca8ba6e4c23c880bdb3e1c127766bccad8eb489163d6c443b8ef9c6420e"
+  },
+  {
+    "folder": "Alice-Live",
+    "repo": "kkcc-x/Alice-Live",
+    "revision": "a288f4b9babb9f1908fc718ed2ff1f17ea006fc7",
+    "path": "tts-zh/config.json",
+    "size": 1411,
+    "sha256": "9253bbf60d6a8474c3c6e8baa18417da2aef9e31e2935ba10274cdb43f763fda"
+  },
+  {
+    "folder": "Alice-Live",
+    "repo": "kkcc-x/Alice-Live",
+    "revision": "a288f4b9babb9f1908fc718ed2ff1f17ea006fc7",
+    "path": "tts-zh/intensity.safetensors",
+    "size": 82504,
+    "sha256": "93be1de3b8670845c0244eb0539e455bb551aad8a7f7a254ee864f7310dcf658"
+  },
+  {
+    "folder": "Alice-Live",
+    "repo": "kkcc-x/Alice-Live",
+    "revision": "a288f4b9babb9f1908fc718ed2ff1f17ea006fc7",
+    "path": "tts-zh/lora.safetensors",
+    "size": 267428696,
+    "sha256": "8f0e56421aa1124e553cafdfbd1d859761d173d2bba5a5c9b21ef5a905017c9c"
+  },
+  {
+    "folder": "multilingual-e5-small",
+    "repo": "intfloat/multilingual-e5-small",
+    "revision": "614241f622f53c4eeff9890bdc4f31cfecc418b3",
+    "path": "config.json",
+    "size": 655,
+    "sha256": "69137736cab8b8903a07fe8afaafdda25aac55415a12a55d1bffa9f581abf959"
+  },
+  {
+    "folder": "multilingual-e5-small",
+    "repo": "intfloat/multilingual-e5-small",
+    "revision": "614241f622f53c4eeff9890bdc4f31cfecc418b3",
+    "path": "model.safetensors",
+    "size": 470641600,
+    "sha256": "1a55775f53449dac10a2bcbc312469fac40b96d53198c407081a831f81c98477"
+  },
+  {
+    "folder": "multilingual-e5-small",
+    "repo": "intfloat/multilingual-e5-small",
+    "revision": "614241f622f53c4eeff9890bdc4f31cfecc418b3",
+    "path": "sentencepiece.bpe.model",
+    "size": 5069051,
+    "sha256": "cfc8146abe2a0488e9e2a0c56de7952f7c11ab059eca145a0a727afce0db2865"
+  },
+  {
+    "folder": "multilingual-e5-small",
+    "repo": "intfloat/multilingual-e5-small",
+    "revision": "614241f622f53c4eeff9890bdc4f31cfecc418b3",
+    "path": "special_tokens_map.json",
+    "size": 167,
+    "sha256": "d05497f1da52c5e09554c0cd874037a083e1dc1b9cfd48034d1c717f1afc07a7"
+  },
+  {
+    "folder": "multilingual-e5-small",
+    "repo": "intfloat/multilingual-e5-small",
+    "revision": "614241f622f53c4eeff9890bdc4f31cfecc418b3",
+    "path": "tokenizer.json",
+    "size": 17082730,
+    "sha256": "0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39"
+  },
+  {
+    "folder": "multilingual-e5-small",
+    "repo": "intfloat/multilingual-e5-small",
+    "revision": "614241f622f53c4eeff9890bdc4f31cfecc418b3",
+    "path": "tokenizer_config.json",
+    "size": 443,
+    "sha256": "a1d6bc8734a6f635dc158508bef000f8e2e5a759c7d92f984b2c86e5ff53425b"
+  }
+]

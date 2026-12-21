@@ -1,0 +1,6 @@
+# Windows uses its own local Kokoro voice, without the server's reference clip.
+extends: desk_v28_proactive_companion.yaml
+name: desk_v28_windows
+tts:
+  voice_dir: null
+  voices: null

@@ -1,0 +1,48 @@
+.alice-cue {
+  --ink: #1b324e;
+  --tone: #355ca0;
+  --paper: #fffffff7;
+  position: relative;
+  isolation: isolate;
+  margin: 10px 1px 2px;
+  padding: 8px 13px 12px;
+  color: var(--ink);
+  border: 1px solid #91b9dd7d;
+  border-radius: 20px 20px 20px 7px;
+  background: linear-gradient(122deg, #cfe8ff36, transparent 74%), var(--paper);
+  box-shadow: 0 4px 15px #0b22462b, inset 0 2px #ffffff54;
+  backdrop-filter: blur(16px);
+  text-align: left;
+  pointer-events: auto;
+  overflow-wrap: anywhere;
+}
+.alice-cue::before {
+  position: absolute;
+  content: "";
+  left: 31px;
+  top: -7px;
+  width: 14px;
+  height: 14px;
+  border-radius: 4px 0 0;
+  transform: rotate(45deg);
+  background: var(--paper);
+}
+.alice-cue[data-kind="reminder"] { --tone: #9d5900 }
+.alice-cue[data-kind="task"] { --tone: #126858 }
+.alice-cue[data-kind="error"] { --tone: #b73c44 }
+.alice-cue header { display: flex; align-items: center; gap: 6px; color: var(--tone); font-size: 12px; }
+.alice-cue header b { letter-spacing: .045em; }
+.alice-cue button { cursor: pointer; color: var(--tone); border-radius: 50%; }
+.alice-cue header button { display: grid; place-content: center; width: 26px; height: 26px; }
+.alice-cue button:hover, .alice-cue button[aria-pressed=true] { background: #86aff43b; }
+.cue-mood { border-radius: 9px; padding: 1px 7px; color: #674819; background: #ffedc7; font-size: 11px; }
+.cue-body, .cue-full { font-size: 14px; line-height: 1.55; text-wrap: pretty; overflow-wrap: anywhere; white-space: pre-line; user-select: text; }
+.cue-body { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.cue-full { overflow: auto; max-height: min(32vh, 180px); }
+.cue-original { margin-top: 8px; opacity: .74; font-size: 12px; }
+.alice-cue mark { color: #654000; background: #ffebaf; font-weight: 650; border-radius: 5px; padding: 0 3px; }
+.alice-cue button.cue-more { font-size: 12px; border-radius: 4px; margin-top: 3px; }
+.dark .alice-cue { --paper: #16283cf7; --ink: #eff6ff; --tone: #b3d5ff; }
+.dark .alice-cue[data-kind="reminder"] { --tone: #ffda97 }
+.dark .alice-cue[data-kind="task"] { --tone: #91e7cf }
+.dark .alice-cue[data-kind="error"] { --tone: #ffa8ab }

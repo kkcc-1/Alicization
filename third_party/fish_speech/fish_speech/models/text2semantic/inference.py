@@ -422,7 +422,15 @@ def encode_audio(audio_path, codec, device):
     """Encode an audio file to VQ codes."""
     import torchaudio
 
-    wav, sr = torchaudio.load(str(audio_path))
+    # ALICE desktop ships PCM WAV references. Avoid an extra FFmpeg/TorchCodec
+    # installation on Windows while preserving the original samples and rate.
+    import sys
+    if sys.platform == "win32" and str(audio_path).lower().endswith(".wav"):
+        import soundfile
+        samples, sr = soundfile.read(audio_path, dtype="float32", always_2d=True)
+        wav = torch.from_numpy(samples.T.copy())
+    else:
+        wav, sr = torchaudio.load(str(audio_path))
     if wav.shape[0] > 1:
         wav = wav.mean(dim=0, keepdim=True)
     wav = torchaudio.functional.resample(wav.to(device), sr, codec.sample_rate)[0]

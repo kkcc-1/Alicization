@@ -3,11 +3,23 @@
 from __future__ import annotations
 
 import functools
+import os
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 if TYPE_CHECKING:  # pragma: no cover
     import ssl
+
+# The embedded desktop host supplies its credential in memory. Subprocesses must not inherit it.
+desktop_deepseek_key: ContextVar[str | None] = ContextVar("desktop_deepseek_key", default=None)
+
+
+def provider_key(name: str) -> str | None:
+    if name == "DEEPSEEK_API_KEY" and (key := desktop_deepseek_key.get()):
+        return key
+    return os.environ.get(name)
+
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
