@@ -11,10 +11,12 @@
   <a href="README.md"><img src="docs/assets/readme/navigation/language-zh.svg" alt="English"></a>
 </p>
 
-> **2026-12-21 · Windows 桌面版公开测试 · [下载 0.3.6 Beta 1](https://github.com/kkcc-1/Alicization/releases/tag/v0.3.6-beta.1) · [上手指南](https://github.com/kkcc-1/Alicization/blob/codex/alice-desktop-beta/desktop/README.md)**
+> **2026-12-23 · Windows 和 macOS 桌面版公开测试 · [下载 0.3.7 Beta 1](https://github.com/kkcc-1/Alicization/releases/tag/v0.3.7-beta.1) · [上手指南](https://github.com/kkcc-1/Alicization/blob/codex/alice-desktop-beta/desktop/README.md)**
 > “请打开计算器，按七乘八，读出结果。” 开启本机 Live 和 Codex 电脑操作后，ALICE 会先让你确认任务，再交给 Codex 执行。你也可以在她说话时插话，或请她换成日语回答。
 >
-> Windows x64，研究与非商业测试用，安装包未签名。Live 需要 24 GB 级 NVIDIA 显卡、约 45 GB 可用空间和自备的 DeepSeek API 密钥。语音识别和合成在本机运行，对话文字会发给 DeepSeek。电脑操作需另装并登录 Codex，授权后可能将屏幕内容发给模型。macOS 仍在测试。
+> 打开 Live 麦克风面板即可看到中文、英文、日文三个绿色预设。点击「使用预设音色开启语音」后，首次使用时会下载并校验[原项目参考音色](https://github.com/kkcc-1/Alicization/blob/e4492ba0600de2e85f9f21678b88cdd3fba3c3d5/voices/test_voice/README.md)，随后按回复语言切换。仅供研究与非商业测试，源目录未列出说话人授权。
+>
+> Windows x64 安装包未签名，Live 需要 24 GB 级 NVIDIA 显卡和约 45 GB 可用空间。Mac 版适用于 Apple 芯片和 macOS 15 及以上，临时签名，未经 Apple 公证。两端使用不同的本机语音引擎。请自备 DeepSeek API 密钥，对话文字会发给 DeepSeek。电脑操作需另装并登录 Codex，授权后可能将屏幕内容发给模型。
 
 > **2026-12-17 · 最新特性 · 纯 Training-Free 边想边说（Think-While-Speaking）**
 > ALICE 现已在本地纯开源推理引擎上支持 **零训练、零额外显存的边想边说（TWS）**——单模型复用 KV Prefix Cache 实现思考流与说话流并行重叠，无需微调权重或定制引擎补丁。该能力同时覆盖两套本地架构：**原生 Audio LLM**（`fishaudio/realtime1-mini-thinker` · `vLLM-Omni`，并已补齐原生单流脑 `realtime1`）与 **ASR + 文本级联**（`Qwen3-ASR-1.7B` → `Qwen3.8-27B` · `vLLM`）；两套架构均在原生单流基线之外提供 **`Think-First`（先想一小段再边想边说）** 与 **`Speak-First`（动态先开口超低首音）** 两种实时可切换模式。

@@ -11,10 +11,12 @@
   <a href="README_ZH.md"><img src="docs/assets/readme/navigation/language.svg" alt="Chinese"></a>
 </p>
 
-> **2026-12-21 · Windows desktop beta · [Download 0.3.6 Beta 1](https://github.com/kkcc-1/Alicization/releases/tag/v0.3.6-beta.1) · [Getting started](https://github.com/kkcc-1/Alicization/blob/codex/alice-desktop-beta/desktop/docs/windows-beta.md)**
+> **2026-12-23 · Windows and macOS desktop beta · [Download 0.3.7 Beta 1](https://github.com/kkcc-1/Alicization/releases/tag/v0.3.7-beta.1) · [Getting started](https://github.com/kkcc-1/Alicization/blob/codex/alice-desktop-beta/desktop/docs/windows-beta.md)**
 > “Open Calculator, multiply seven by eight and read the result.” With Live and desktop control enabled, ALICE asks for confirmation before handing the task to Codex. You can interrupt her mid-sentence or ask her to switch languages.
 >
-> Unsigned Windows x64 build for research and non-commercial testing. Live needs a 24 GB NVIDIA GPU, about 45 GB of disk space and your own DeepSeek API key. Speech recognition and synthesis run locally. DeepSeek receives conversation text. Desktop control requires a separate Codex login and may share screen content with the model. macOS is still in testing.
+> Open the Live microphone panel to see three green presets for Chinese, English and Japanese. Choose **Start with preset voices** to download and verify the [original reference voices](https://github.com/kkcc-1/Alicization/blob/e4492ba0600de2e85f9f21678b88cdd3fba3c3d5/voices/test_voice/README.md) on first use. The preset follows the reply language. For research and non-commercial testing only. The source does not document speaker consent.
+>
+> Windows x64 is unsigned and requires a 24 GB NVIDIA GPU and about 45 GB of storage for Live. The Apple Silicon build requires macOS 15 or later and is ad hoc signed and not notarized. The two platforms use different local speech engines. Bring your own DeepSeek API key. DeepSeek receives conversation text. Desktop control requires a separate Codex login and may share screen content with the model.
 
 > **2026-12-17 · What's New · Training-Free Think-While-Speaking (TWS)**
 > ALICE now supports **pure training-free Think-While-Speaking** on local open-source inference engines (single model, zero extra VRAM, shared KV prefix cache — no fine-tuning or custom engine patches). Both dialogue architectures are supported — **Native Audio LLM** (`fishaudio/realtime1-mini-thinker` on `vLLM-Omni`, now also available as a native single-stream brain `realtime1`) and **ASR + Text LLM Cascade** (`Qwen3-ASR-1.7B` → `Qwen3.8-27B` on `vLLM`) — and each provides two live-switchable TWS modes alongside its native single-stream baseline: **`Think-First`** (reason to a settled thought gate, then stream in parallel) and **`Speak-First`** (parallel dynamic opener with soft-cap/grace-window punctuation control for ultra-low TTFA).
