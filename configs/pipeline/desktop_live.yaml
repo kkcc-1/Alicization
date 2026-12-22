@@ -44,9 +44,9 @@ style_director:
   device: cpu
 # Never persist raw microphone audio by default.
 turn_audio_dir: null
-# The public desktop build ships only the redistributable LJ Speech reference.
+# Desktop downloads the pinned project presets into the verified Live model cache.
 tts:
-  voice_dir: voices/alice_ljspeech_cc0/en
+  voice_dir: "${ALICE_LIVE_VOICES:-voices/test_voice}"
   voices:
-    zh: {voice_dir: voices/alice_ljspeech_cc0/en}
-    en: {voice_dir: voices/alice_ljspeech_cc0/en}
+    zh: {voice_dir: "${ALICE_LIVE_VOICES:-voices/test_voice}/zh"}
+    en: {voice_dir: "${ALICE_LIVE_VOICES:-voices/test_voice}/en"}

@@ -1,12 +1,12 @@
 # ALICE Desktop for Windows x64
 
-[Windows Beta downloads](https://github.com/kkcc-1/Alicization/releases/tag/v0.3.6-beta.1) · [中文说明](../README.md)
+[Windows Beta downloads](https://github.com/kkcc-1/Alicization/releases/tag/v0.3.7-beta.1) · [中文说明](../README.md)
 
-For research and non-commercial evaluation. Built with Fish Audio. This beta is unsigned. Compare the EXE or ZIP with SHA256SUMS.txt using PowerShell Get-FileHash before opening it. Install the EXE or fully extract the ZIP, then start ALICE.exe. The model files are separate. macOS is still in testing.
+For research and non-commercial evaluation. Built with Fish Audio. This beta is unsigned. Compare the EXE or ZIP with SHA256SUMS.txt using PowerShell Get-FileHash before opening it. Install the EXE or fully extract the ZIP, then start ALICE.exe. The model files are separate. The separate macOS 15+ beta for Apple Silicon is ad hoc signed and not notarized. Verify with `shasum -a 256`. The Mac version uses SenseVoice and Qwen3-TTS on MLX. On either platform, choose **Start with preset voices** to opt in to downloading and using the three test references. Offline preview and text chat do not require these downloads.
 
 ## Talk to ALICE
 
-Choose English, Chinese or Japanese at first launch. Offline preview needs no account. For Live, use a CUDA 13 compatible NVIDIA GPU with BF16 and 24 GB of VRAM, reserve 45 GB of disk space, and enter your own DeepSeek API key. The initial download includes around 18.4 GB of models. Local recognition uses Qwen3-ASR and local speech uses Alice-TTS with a public domain LJ Speech reference. DeepSeek Flash receives transcripts, conversation and relevant memories, and may charge for usage. API text chat works without these GPU models.
+Choose English, Chinese or Japanese at first launch. Offline preview needs no account. For Windows Live, use a CUDA 13 compatible NVIDIA GPU with BF16 and 24 GB of VRAM, reserve 45 GB of disk space, and enter your own DeepSeek API key. The initial download includes around 18.4 GB of models. Local recognition uses Qwen3-ASR and local speech uses Alice-TTS with separate Chinese, Japanese and English reference clips downloaded and verified on first use for non-commercial testing. DeepSeek Flash receives transcripts, conversation and relevant memories, and may charge for usage. API text chat works without these GPU models.
 
 ## Delegate a task
 

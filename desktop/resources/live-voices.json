@@ -1,0 +1,50 @@
+[
+  {
+    "folder": "test_voice",
+    "repo": "kkcc-1/Alicization",
+    "revision": "e4492ba0600de2e85f9f21678b88cdd3fba3c3d5",
+    "path": "zh/ref.wav",
+    "size": 462892,
+    "sha256": "19642b0af605e8f1daddb1cfe6527c3ea22a690b02d0eb35d55255209eac3c1b"
+  },
+  {
+    "folder": "test_voice",
+    "repo": "kkcc-1/Alicization",
+    "revision": "e4492ba0600de2e85f9f21678b88cdd3fba3c3d5",
+    "path": "zh/ref.txt",
+    "size": 60,
+    "sha256": "c72a0baa38ba02a91ef297d2bac43147524e6ff0dd0ce0381672c5f034c2ab5f"
+  },
+  {
+    "folder": "test_voice",
+    "repo": "kkcc-1/Alicization",
+    "revision": "e4492ba0600de2e85f9f21678b88cdd3fba3c3d5",
+    "path": "en/ref.wav",
+    "size": 815148,
+    "sha256": "ca0ae6c6bc79ff183cf3b83ef0010e57a8ad3ac011ff54ec5596e9762f1cb052"
+  },
+  {
+    "folder": "test_voice",
+    "repo": "kkcc-1/Alicization",
+    "revision": "e4492ba0600de2e85f9f21678b88cdd3fba3c3d5",
+    "path": "en/ref.txt",
+    "size": 109,
+    "sha256": "5ef36a81cb14f9e8e14b08ec8a41c1da10475d0faa9a515ddf7006584cf33333"
+  },
+  {
+    "folder": "test_voice",
+    "repo": "kkcc-1/Alicization",
+    "revision": "e4492ba0600de2e85f9f21678b88cdd3fba3c3d5",
+    "path": "ref.wav",
+    "size": 1043756,
+    "sha256": "a32184d7accebca4a0257e1fe1a4360736b5c074949d75fe14ddbfb0afe96ada"
+  },
+  {
+    "folder": "test_voice",
+    "repo": "kkcc-1/Alicization",
+    "revision": "e4492ba0600de2e85f9f21678b88cdd3fba3c3d5",
+    "path": "ref.txt",
+    "size": 154,
+    "sha256": "011c2c1600b9805c6ecb6de30ef09b2fd6002b606e093a45e74c25cf01173878"
+  }
+]

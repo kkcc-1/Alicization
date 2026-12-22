@@ -44,7 +44,7 @@ try {
     }
     await visible(pg, 'live-panel');
     await pg.getByTestId('live-panel').locator('button[aria-haspopup=dialog]').click();
-    assert.match(await pg.getByTestId('live-chain').innerText(), /Qwen3-ASR 1\.7B.*DeepSeek Flash.*Fish S2 Pro/);
+    assert.match(await pg.getByTestId('live-chain').innerText(), process.platform === 'darwin' ? /SenseVoice.*DeepSeek Flash.*Qwen3-TTS/ : /Qwen3-ASR 1\.7B.*DeepSeek Flash.*Fish S2 Pro/);
     await pg.keyboard.press('Escape');
     assert.equal(await pg.locator('input[type=password]').count(), 1);
     assert.equal(await pg.getByTestId('companion-start').isDisabled(), true);

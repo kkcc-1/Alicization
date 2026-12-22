@@ -163,7 +163,8 @@ export function detectLocalAgents(
       found = resolved ? [resolved] : platform === 'win32' ? npmWindowsArgv(bin, env) : null;
       if (!found && bin === 'codex' && platform === 'darwin') {
         const cli = ['/Applications/Codex.app', '/Applications/ChatGPT.app']
-          .map(app => join(app, 'Contents/Resources/codex')).find(path => isExecutable(path, platform));
+          .flatMap(app => ['codex', 'codex-cli/bin/codex'].map(bin => join(app, 'Contents/Resources', bin)))
+          .find(path => isExecutable(path, platform));
         if (cli) found = [cli];
       }
       if (found) {

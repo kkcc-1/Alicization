@@ -113,10 +113,16 @@ for (const mode of ['api', 'live']) {
       await page.locator('[data-character=livliv]').first().waitFor();
       await shot('live');
       await click('sidebar-toggle');
+      assert.deepEqual(await el('live-presets').locator('span').allTextContents(), ['中文', 'English', '日本語']);
+      assert.match(await el('companion-start').innerText(), /预设音色|preset voices|プリセット音声/);
+      assert.ok(await page.locator('#live-preset-terms').isVisible());
       await shot('live-compact');
       const help = el('live-panel').locator('button[aria-haspopup=dialog]');
       await help.click();
-      assert.match(await el('live-chain').innerText(), /Qwen3-ASR.*DeepSeek Flash.*Fish S2 Pro/);
+      const chain = process.platform === 'darwin'
+        ? /SenseVoice.*DeepSeek Flash.*Qwen3-TTS/
+        : /Qwen3-ASR.*DeepSeek Flash.*Fish S2 Pro/;
+      assert.match(await el('live-chain').innerText(), chain);
       await shot('live-help');
       await page.keyboard.press('Escape');
       await page.emulateMedia({ colorScheme: 'dark' });

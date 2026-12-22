@@ -1,7 +1,8 @@
+import * as fs from 'node:fs';
 import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildClientAgentEvent,
   buildClientAgentHello,
@@ -15,6 +16,24 @@ import { buildSafeChildEnv } from '../../src/main/acp/env-allowlist';
 import { clampConclusion, redactSecrets } from '../../src/main/acp/redact';
 import { detectLocalAgents } from '../../src/main/acp/agent-detector';
 import { isWorkspaceAllowed } from '../../src/main/acp/agent-host';
+
+vi.mock('node:fs', { spy: true });
+
+it.skipIf(process.platform === 'win32')('finds the ChatGPT Codex CLI when Finder omits it from PATH', () => {
+  const cli = '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex';
+  const stat = fs.statSync(process.execPath);
+  const access = vi.spyOn(fs, 'accessSync').mockImplementation(path => {
+    if (path !== cli) throw Error('missing');
+  });
+  const file = vi.spyOn(fs, 'statSync').mockReturnValue(stat);
+  try {
+    const codex = detectLocalAgents({}, { PATH: '/usr/bin:/bin' }, 'darwin').find(a => a.name === 'codex');
+    expect(codex).toMatchObject({ available: true, native: 'codex', argv: [cli] });
+  } finally {
+    file.mockRestore();
+    access.mockRestore();
+  }
+});
 
 describe('client_agents protocol v1', () => {
   it('detects feature only when advertised', () => {

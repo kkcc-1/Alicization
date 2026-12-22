@@ -4,7 +4,7 @@
 
 Windows 0.3.1 使用 CUDA Graph 加速 Qwen3-ASR 的逐词解码，保留自动语种检测和中日英指定语言。超出静态缓存的长音频会走原版 Transformers 推理。未能启用加速时也会回退。Smart Turn 每隔约 160 ms 复查尚未说完的句子。语音合成保留 BF16 和流式解码，先预热常用提示长度，较长窗口按需加载。
 
-选择界面语言后输入 DeepSeek API Key，再点「开启全双工语音」。语音在本地识别与合成，API 会收到转写、提示词及相关对话记忆。启动完成后桌宠开始听，点「结束语音」可停止。重开应用时需要主动开启麦克风。
+选择界面语言后输入 DeepSeek API Key，再点「使用预设音色开启语音」。语音在本地识别与合成，API 会收到转写、提示词及相关对话记忆。启动完成后桌宠开始听，点「结束语音」可停止。重开应用时需要主动开启麦克风。
 
 桌面端继承 `configs/pipeline/deploy_v28_proactive_companion.yaml`，通过 `configs/pipeline/desktop_live.yaml` 仅使用项目内的 `b3_deepseek_flash.yaml` 对话大脑。在 Windows 上使用 CUDA Qwen3-ASR 1.7B（Transformers）、Silero、CPU Smart Turn、E5 记忆、情感模型和 Alice-TTS（Fish S2 Pro、BF16、44.1 kHz 流式解码、中文日文英文 LoRA）。此配置不加载本地千问对话大模型、VoxTurn 和 EarFix。使用单独进程和带临时密码的回环服务，模型加载失败时显示错误。
 

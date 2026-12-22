@@ -20,9 +20,10 @@ type Bootstrap = Pick<DlFile, 'url' | 'size' | 'sha256'> & { entry: string; bin:
 
 export function liveModels(root: string, mac: boolean): ModelFile[] {
   const files: ModelFile[] = JSON.parse(readFileSync(join(root, 'live-models.json'), 'utf8'));
-  if (!mac) return files;
+  const presets: ModelFile[] = JSON.parse(readFileSync(join(root, 'live-voices.json'), 'utf8'));
+  if (!mac) return files.concat(presets);
   const speech: ModelFile[] = JSON.parse(readFileSync(join(root, 'live-mac-models.json'), 'utf8'));
-  return speech.concat(files.filter(f => ['vad-silero', 'turn-smart-turn-v3'].includes(f.folder)));
+  return speech.concat(presets, files.filter(f => ['vad-silero', 'turn-smart-turn-v3'].includes(f.folder)));
 }
 
 export function liveBootstrap(root: string, mac: boolean, arch: string): Bootstrap {
@@ -31,10 +32,9 @@ export function liveBootstrap(root: string, mac: boolean, arch: string): Bootstr
   return JSON.parse(readFileSync(join(root, 'live-mac-uv.json'), 'utf8'))[arch];
 }
 
-// The macOS ONNX Runtime wheel is tagged 13.0 but both Mach-O slices require 13.3.
+// MLX Metal wheels require Apple Silicon and macOS 15 or later.
 export function supportsMacSpeech(version: string) {
-  const [major, minor] = version.split('.').map(Number);
-  return major > 13 || (major === 13 && minor >= 3);
+  return Number(version.split('.')[0]) >= 15;
 }
 
 export class LiveRuntime {
@@ -139,7 +139,9 @@ export class LiveRuntime {
     const files = liveModels(this.root, this.mac);
     return files.map(f => ({
       ...f, id: f.folder + '/' + f.path, label: f.folder, modelId: f.folder,
-      url: 'https://huggingface.co/' + f.repo + '/resolve/' + f.revision + '/' + f.path,
+      url: f.folder === 'test_voice'
+        ? 'https://raw.githubusercontent.com/' + f.repo + '/' + f.revision + '/voices/test_voice/' + f.path
+        : 'https://huggingface.co/' + f.repo + '/resolve/' + f.revision + '/' + f.path,
       dest: join(this.home, 'models', f.folder, f.path),
     }));
   }
@@ -161,7 +163,7 @@ export class LiveRuntime {
     const { signal } = controller;
     try {
       this.status = { stage: this.mac ? 'runtime' : 'gpu' };
-      if (this.mac && !supportsMacSpeech(process.getSystemVersion())) throw Error('macVersion');
+      if (this.mac && (process.arch !== 'arm64' || !supportsMacSpeech(process.getSystemVersion()))) throw Error('macVersion');
       await this.draining;
       signal.throwIfAborted();
       const check = await this.check();

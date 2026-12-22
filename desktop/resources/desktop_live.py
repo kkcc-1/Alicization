@@ -32,6 +32,7 @@ def configure(models, state):
     (state / 'workspace').mkdir(exist_ok=True)
     os.environ.update(
         DESK_DEPLOY=state.as_posix(), ALICE_LIVE_MODELS=models.as_posix(),
+        ALICE_LIVE_VOICES=(models/"test_voice").as_posix(),
         DESK_AGENT_CWD=str(state / 'workspace'), DESK_VERSION='desktop-v28',
         HF_HUB_OFFLINE='1', HF_HUB_DISABLE_TELEMETRY='1', TOKENIZERS_PARALLELISM='false',
         SILERO_VAD_ONNX=str(models/'vad-silero/silero_vad.onnx'),
@@ -56,7 +57,7 @@ async def windows_speech(models, paths, start):
         raise RuntimeError("insufficient VRAM")
     report("fish", free=free//2**20)
     alice = models/'Alice-Live'
-    refs = ROOT/'voices/alice_ljspeech_cc0/en'
+    refs = models/'test_voice'
     args = tts.build_parser().parse_args([
         '--socket', paths['tts'], '--multilingual-socket', paths['tts_multilingual'],
         '--code-dir', str(ROOT/'src'), '--base-dir', str(models/'s2-pro'),
@@ -112,7 +113,8 @@ async def start_workers(models, tasks):
     if MAC:
         from mac_speech import MacVoice, SenseVoice
         report('voice')
-        voice = MacVoice(cfg['tts'])
+        voice = MacVoice(cfg['tts'], models)
+        await asyncio.get_running_loop().run_in_executor(voice.pool, voice.load)
         for path in dict.fromkeys([paths['tts'], paths['tts_multilingual']]):
             server = uds.UdsServer(path, voice.handle)
             await server.start()

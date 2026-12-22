@@ -58,8 +58,6 @@ extraResources:
     to: LICENSE-ALICE.txt
   - from: ../NOTICE
     to: NOTICE
-  - from: ../voices/alice_ljspeech_cc0/en
-    to: v28/voices/alice_ljspeech_cc0/en
   - from: ../web/index.html
     to: v28/web/index.html
   - from: docs

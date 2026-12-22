@@ -1,8 +1,8 @@
-# ALICE 桌面助手 0.3.6-beta.1 · ALICE Live
+# ALICE 桌面助手 0.3.7-beta.1 · ALICE Live
 
-[English guide](docs/windows-beta.md) · [Windows 下载](https://github.com/kkcc-1/Alicization/releases/tag/v0.3.6-beta.1) · [授权测试](docs/ALICE-Windows-Computer-Use.md)
+[English guide](docs/windows-beta.md) · [桌面版下载](https://github.com/kkcc-1/Alicization/releases/tag/v0.3.7-beta.1) · [授权测试](docs/ALICE-Windows-Computer-Use.md)
 
-本版面向研究与非商业测试，Windows x64 安装包未签名。请先在 PowerShell 用 `Get-FileHash` 核对下载页 SHA256SUMS.txt。安装包选 EXE，便携包需完整解压。macOS 仍在测试。
+本版面向研究与非商业测试，Windows x64 安装包未签名。请先在 PowerShell 用 `Get-FileHash` 核对下载页 SHA256SUMS.txt。安装包选 EXE，便携包需完整解压。Mac 测试包适用于 Apple 芯片和 macOS 15 及以上，临时签名，未经 Apple 公证。首次启动本机 Live 会下载约 2 GB 模型，建议预留 8 GB。使用 SenseVoice 和本机 Qwen3-TTS。点击启动按钮即选择使用三语预设。两端仅在主动启用 Live 后下载并校验原项目中英日参考音色，随回复语言切换。Mac 用户可用 `shasum -a 256` 校验下载包。
 
 ALICE 在桌面上显示 LivLiv 2.5D 角色，把回复、提醒和任务进度放到角色身旁。首次打开先从中文、日本語、English 三个大块选择界面语言，再进入配置向导。语言选择保存在 `general.language`，后续启动不再询问，可点向导底部或设置侧栏的语言图标切换。旧配置缺少该字段时会补问一次。原有配置和语音输入、回复语言保持不变。
 
@@ -12,7 +12,7 @@ ALICE 在桌面上显示 LivLiv 2.5D 角色，把回复、提醒和任务进度�
 
 ## Windows 首次使用
 
-选择界面语言，查看本机显卡和下载量，粘贴 DeepSeek API Key，点击「开启全双工语音」。准备完成后桌宠会使用麦克风。已验证的密钥保存在本机，重启后从工作台手动开启。启动失败会提示所在步骤，支持重试。也可以选「API 对话 · 免下载」直接配置文字聊天。Live 沿用「对话」中的输入语言、回复语言和情绪开关，选择「跟随服务器默认」时由服务端决定语言。
+选择界面语言，查看本机显卡和下载量，粘贴 DeepSeek API Key，点击「使用预设音色开启语音」。准备完成后桌宠会使用麦克风。已验证的密钥保存在本机，重启后从工作台手动开启。启动失败会提示所在步骤，支持重试。也可以选「API 对话 · 免下载」直接配置文字聊天。Live 沿用「对话」中的输入语言、回复语言和情绪开关，选择「跟随服务器默认」时由服务端决定语言。
 
 - V28 Proactive Companion 使用 Qwen3-ASR 1.7B 识别、本项目的 DeepSeek Flash 对话配置和基于 Fish S2 Pro 的 Alice-TTS。包含中日英情感语音、插话、主动对话和 E5 长期记忆。Built with Fish Audio。
 - 需要支持 CUDA 13、BF16 的 NVIDIA 24 GB 级显卡。首次联网获取约 18.4 GB 模型及 Python 运行环境，建议预留 45 GB。大文件从模型仓库下载并按 SHA-256 校验，安装包不含模型权重和用户密钥。模型和参考音色供研究及非商业测试使用。

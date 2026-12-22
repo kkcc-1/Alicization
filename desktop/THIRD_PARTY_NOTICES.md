@@ -4,7 +4,9 @@ ALICE 桌面端本身**尚未选择开源许可证**（`package.json` 里是 `UN
 
 ## 参考音频
 
-本版桌面 Live 只随包分发 LJ Speech v1.1 英文公有领域参考音频，详见 v28/voices/alice_ljspeech_cc0/en/PROVENANCE.md。三种语言共用这段参考音频。Fish Audio 相关代码声明与条款在 v28/third_party/fish_speech 内。
+用户选择「使用预设音色开启语音」后，桌面 Live 首次启动时从项目的 [test_voice](https://github.com/kkcc-1/Alicization/tree/e4492ba0600de2e85f9f21678b88cdd3fba3c3d5/voices/test_voice) 取得中、英、日三套参考音频和文本，按 live-voices.json 校验。仅限非商业测试。[参考音频来源和限制](https://github.com/kkcc-1/Alicization/blob/e4492ba0600de2e85f9f21678b88cdd3fba3c3d5/voices/test_voice/README.md)。源目录注明这些片段取自互联网，未列出说话人授权。Fish Audio 相关代码声明与条款在 v28/third_party/fish_speech 内。
+
+src/emotts 是项目源码，条款见包内 NOTICE 和 LICENSE-ALICE.txt。Mac 语音引擎使用 [MLX Audio](https://github.com/Blaizzy/mlx-audio)（MIT）与 [Qwen3-TTS 0.6B Base 4-bit](https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-0.6B-Base-4bit)（Apache-2.0）。
 
 ## LivLiv 2.5D 与角色
 
@@ -37,9 +39,9 @@ ALICE 桌面端本身**尚未选择开源许可证**（`package.json` 里是 `UN
 
 ALICE Live 语音文件采用 `resources/live-models.json` 中的固定版本。手动模型目录使用 `resources/model-catalog.json`。运行时使用 uv、CPython 和 `resources/live-requirements.txt` 中列出的依赖。
 
-macOS 本机 Live 使用 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 加载 [SenseVoice Small](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17)，并使用 macOS 系统语音合成。语音识别模型及上游 LICENSE 在启动时按 `live-mac-models.json` 下载，另使用 Silero VAD 和 Smart Turn。请查阅[上游模型条款](https://github.com/modelscope/FunASR#license)。运行依赖见 `live-mac-requirements.txt`。
+macOS 本机 Live 使用 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 加载 [SenseVoice Small](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17)，并使用 [MLX Audio](https://github.com/Blaizzy/mlx-audio) 和 [Qwen3-TTS 0.6B Base](https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-0.6B-Base-4bit) 合成本机语音。语音识别模型及上游 LICENSE 在启动时按 `live-mac-models.json` 下载，另使用 Silero VAD 和 Smart Turn。请查阅[上游模型条款](https://github.com/modelscope/FunASR#license)。运行依赖见 `live-mac-requirements.txt`。
 
-Built with Fish Audio。参见包内 `v28/third_party/emotts/NOTICE`、`LICENSE.md` 与 `LICENSE-MIT`。项目的 [Alice-Live](https://huggingface.co/kkcc-x/Alice-Live) 提供三语适配器和情感模型。参考音频仅限非商业测试，见 `v28/voices/test_voice/README.md`。
+Built with Fish Audio。参见包内 v28/third_party/fish_speech。项目的 [Alice-Live](https://huggingface.co/kkcc-x/Alice-Live) 提供三语适配器和情感模型。参考音频仅限非商业测试，见上方说明。
 
 | 模型 | 许可证 |
 |---|---|

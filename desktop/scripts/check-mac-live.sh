@@ -26,23 +26,31 @@ res, models = map(Path, sys.argv[1:])
 sys.path[:0] = [str(res), str(res/'v28/src')]
 os.chdir(res/'v28')
 from mac_speech import MacVoice, SenseVoice
-voice = MacVoice({})
-phrases = {'zh': '请打开计算器。', 'ja': '今日はいい天気ですね。', 'en': 'Please open the calculator.'}
-lang = next((k for k in phrases if k in voice.voices), None)
-if not lang:
-    raise SystemExit('Install a Mandarin, Japanese or English system voice first.')
-pcm = asyncio.run(voice.render(phrases[lang], lang, asyncio.Event()))
-wave = np.frombuffer(pcm, '<i2').astype('float32') / 32768
-text, detected = SenseVoice(models/'sensevoice').decode(resample_poly(wave, 160, 441))
-print('Local loopback', voice.voices[lang], detected, text)
-if {'zh': '计算器', 'ja': '天気', 'en': 'calculator'}[lang] not in text.lower():
-    raise SystemExit('Check speech recognition and the installed voice.')
+import desktop_live
+from alicization.config import load_pipeline_config
+desktop_live.configure(models, models.parent)
+voice = MacVoice(load_pipeline_config(str(desktop_live.CONFIG))['tts'], models)
+recognizer = SenseVoice(models/'sensevoice')
+async def verify():
+    await asyncio.get_running_loop().run_in_executor(voice.pool, voice.load)
+    for lang, phrase, target in [('zh', '请打开计算器。', '计算器'), ('ja', '今日はいい天気ですね。', '天気'),
+                                 ('en', 'Please open the calculator.', 'calculator')]:
+        data = b''.join([chunk async for chunk in voice.render(phrase, lang, asyncio.Event())])
+        wave = np.frombuffer(data, '<i2').astype('float32') / 32768
+        text, detected = recognizer.decode(resample_poly(wave, 160, 441))
+        print('Local loopback', lang, detected, text)
+        if target not in text.lower():
+            raise SystemExit('Check the reference voice and recognition.')
+asyncio.run(verify())
 PY
 export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
 cli="$(command -v codex || true)"
 if [[ -z "$cli" ]]; then
   for bundle in /Applications/Codex.app /Applications/ChatGPT.app; do
-    if [[ -x "$bundle/Contents/Resources/codex" ]]; then
+    if [[ -x "$bundle/Contents/Resources/codex-cli/bin/codex" ]]; then
+      cli="$bundle/Contents/Resources/codex-cli/bin/codex"
+      break
+    elif [[ -x "$bundle/Contents/Resources/codex" ]]; then
       cli="$bundle/Contents/Resources/codex"
       break
     fi

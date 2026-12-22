@@ -1,13 +1,11 @@
-"""CPU speech workers for the embedded Mac companion."""
+"""Apple Silicon speech workers for the embedded Mac companion."""
 import asyncio
 from math import gcd
-from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 import re
-import subprocess
-import tempfile
 import time
 
-import soundfile as sf
+import numpy as np
 from scipy.signal import resample_poly
 
 from alicization.asr.backends import AsrOutput, Backend, guess_language
@@ -16,7 +14,6 @@ from alicization.audio import f32_to_pcm16
 from alicization.ipc.framing import FLAG_CLAUSE_END, FLAG_FINAL, PcmFrame
 
 RATE = 44100
-SAY = "/usr/bin/say"
 
 
 class SenseVoice(Backend):
@@ -43,69 +40,53 @@ class SenseVoice(Backend):
                          model_ms=1000 * (time.monotonic() - start))
 
 
-def system_voices(listing):
-    choices = {}
-    preferred = {"zh": "Tingting", "ja": "Kyoko", "en": "Samantha"}
-    scores = {}
-    for line in listing.splitlines():
-        match = re.match(r"^\s*(.+?)\s+([a-z]{2})[_-]([A-Z]{2})\s+", line)
-        if match:
-            name, lang, region = match.groups()
-            score = 2 if name == preferred.get(lang) else int(region == {"zh": "CN", "ja": "JP", "en": "US"}.get(lang))
-            if score > scores.get(lang, -1):
-                scores[lang] = score
-                choices[lang] = name
-    return choices
-
-
-def read_pcm(path):
-    samples, rate = sf.read(path, dtype="float32", always_2d=True)
-    if not len(samples):
-        raise ValueError("empty system speech")
-    mono = samples.mean(axis=1)
-    if rate != RATE:
-        factor = gcd(rate, RATE)
-        mono = resample_poly(mono, RATE // factor, rate // factor)
-    return f32_to_pcm16(mono)
+LANGUAGES = {"zh": "chinese", "ja": "japanese", "en": "english"}
 
 
 class MacVoice:
-    def __init__(self, cfg):
-        self.voices = system_voices(subprocess.check_output(
-            [SAY, "-v", "?"], text=True, encoding="utf8", timeout=12))
-        self.refs = {}
-        for lang, v in {"ja": cfg, **cfg.get("voices", {})}.items():
-            ref = resolve_voice_dir(v).get("reference_audio")
-            if ref:
-                self.refs[ref] = lang if ref not in self.refs else None
+    """Run MLX on one thread. Only use the three locally verified reference pairs."""
+
+    def __init__(self, cfg, models):
+        self.path = models / "Qwen3-TTS-12Hz-0.6B-Base-4bit"
+        self.refs = {"ja": cfg, **{k: resolve_voice_dir(cfg["voices"][k]) for k in ("en", "zh")}}
+        self.languages = {v["reference_audio"]: k for k, v in self.refs.items()}
+        if len(self.languages) != 3 or not all(v["reference_text"] for v in self.refs.values()):
+            raise ValueError("missing speech presets")
+        self.pool = ThreadPoolExecutor(max_workers=1)
+        self.lock = asyncio.Lock()
+
+    def load(self):
+        from mlx_audio.tts.utils import load_model
+        from mlx_audio.utils import load_audio
+        self.model = load_model(str(self.path))
+        if not self.model.speech_tokenizer.has_encoder:
+            raise RuntimeError("missing reference encoder")
+        self.audio = {k: load_audio(v["reference_audio"], sample_rate=self.model.sample_rate)
+                      for k, v in self.refs.items()}
+
+    def generate(self, text, lang):
+        for chunk in self.model.generate(
+            text, ref_audio=self.audio[lang], ref_text=self.refs[lang]["reference_text"],
+            lang_code=LANGUAGES[lang], stream=True, streaming_interval=0.64,
+            temperature=0.55, max_tokens=min(1024, max(96, len(text) * 8)),
+        ):
+            samples = np.asarray(chunk.audio).reshape(-1)
+            if samples.size:
+                divisor = gcd(chunk.sample_rate, RATE)
+                yield f32_to_pcm16(resample_poly(samples, RATE // divisor, chunk.sample_rate // divisor))
 
     async def render(self, text, lang, cancel):
-        # Write only to a private temporary file. Playback remains in ALICE's
-        # cancellable audio queue so stop, mute and echo suppression still work.
-        with tempfile.TemporaryDirectory(prefix="alice-voice-") as folder:
-            path = Path(folder)/"speech.aiff"
-            args = ["-v", self.voices[lang]] if lang in self.voices else []
-            proc = await asyncio.create_subprocess_exec(
-                SAY, *args, "-o", str(path), stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
-            # Never interpret a spoken sentence as command-line switches or embedded speech commands.
-            speak = asyncio.create_task(proc.communicate(text.replace("[[", " ").replace("]]", " ").encode()))
-            stop = asyncio.create_task(cancel.wait())
+        loop = asyncio.get_running_loop()
+        async with self.lock:
+            stream = self.generate(text, lang)
             try:
-                done, _ = await asyncio.wait([speak, stop], timeout=30, return_when=asyncio.FIRST_COMPLETED)
-                if cancel.is_set():
-                    return b""
-                if speak not in done:
-                    raise TimeoutError("system speech timeout")
-                await speak
-                if proc.returncode:
-                    raise RuntimeError("system speech failed")
-                return await asyncio.to_thread(read_pcm, path)
+                while not cancel.is_set():
+                    pcm = await loop.run_in_executor(self.pool, next, stream, None)
+                    if pcm is None or cancel.is_set():
+                        break
+                    yield pcm
             finally:
-                stop.cancel()
-                if proc.returncode is None:
-                    proc.kill()
-                await asyncio.gather(speak, stop, return_exceptions=True)
+                await loop.run_in_executor(self.pool, stream.close)
 
     async def handle(self, ctx):
         req = ctx.req
@@ -116,16 +97,29 @@ class MacVoice:
         if req["op"] != "synthesize":
             return await ctx.fail("unsupported voice operation")
         text = re.sub(r"\[[a-zA-Z_ -]+\]", "", req["text"]).strip()
-        lang = self.refs.get(req.get("reference_audio")) or guess_language(text)
-        pcm = await self.render(text, lang, ctx.cancelled) if text and not ctx.cancelled.is_set() else b""
-        count = 0
-        for pos in range(0, len(pcm), 8820):
-            if ctx.cancelled.is_set():
-                break
-            block = pcm[pos:pos + 8820]
-            flags = FLAG_FINAL | FLAG_CLAUSE_END if pos + len(block) == len(pcm) else 0
-            await ctx.emit_pcm(PcmFrame(req.get("epoch", 0), ctx.audio_handle, pos // 8820, count,
+        lang = self.languages.get(req.get("reference_audio")) or guess_language(text) or "ja"
+        count = seq = 0
+
+        async def emit(block, final):
+            nonlocal count, seq
+            flags = FLAG_FINAL | FLAG_CLAUSE_END if final else 0
+            await ctx.emit_pcm(PcmFrame(req.get("epoch", 0), ctx.audio_handle, seq, count,
                                         len(block)//2, RATE, flags, block))
             count += len(block)//2
+            seq += 1
+
+        if text and not ctx.cancelled.is_set():
+            pending = None
+            async for pcm in self.render(text, lang, ctx.cancelled):
+                for pos in range(0, len(pcm), 8820):
+                    if ctx.cancelled.is_set():
+                        break
+                    if pending:
+                        await emit(pending, False)
+                    pending = pcm[pos:pos + 8820]
+            if not ctx.cancelled.is_set():
+                if not pending:
+                    return await ctx.fail("empty speech")
+                await emit(pending, True)
         await ctx.done(cancelled=ctx.cancelled.is_set(), natural_eos=not ctx.cancelled.is_set(),
-                       samples=count, audio_s=count / RATE, frames=(count + 4409) // 4410)
+                       samples=count, audio_s=count / RATE, frames=seq)

@@ -83,6 +83,10 @@ export const HEADLESS_ARGS = [
 
 export async function launchElectron({ userData, env = {}, extraArgs = [] }) {
   mkdirSync(userData, { recursive: true });
+  // Forcing SwiftShader disables WebGL on Apple Silicon. Keep the system Metal backend.
+  if (process.platform === 'darwin') {
+    extraArgs = extraArgs.filter(arg => !['--use-angle=swiftshader', '--enable-unsafe-swiftshader'].includes(arg));
+  }
   return _electron.launch({
     executablePath: electronPath(),
     args: [...(process.env.ALICE_TEST_EXE ? [] : [ROOT]), ...(process.platform === 'linux' ? HEADLESS_ARGS : HEADLESS_ARGS.slice(-3)), ...extraArgs],
