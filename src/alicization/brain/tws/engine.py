@@ -1369,7 +1369,7 @@ class TwsTurnEngine:
                                         )
                                         f_progress.set()
                                     if piece.think_closed:
-                                        if piece.finish_reason:
+                                        if piece.finish_reason or piece.stream_done:
                                             f_stream_completed = True
                                         _close_f_state("model")
                                         if speculative_emitted:
@@ -1377,8 +1377,11 @@ class TwsTurnEngine:
                                         if piece.text or piece.tool_calls or piece.finish_reason or piece.usage:
                                             if _enqueue_direct_piece(piece, t_toks):
                                                 return
+                                        if piece.stream_done:
+                                            _close_direct_queue()
+                                            return
                                         continue
-                                    if piece.finish_reason in ("stop", "length"):
+                                    if piece.finish_reason in ("stop", "length") or piece.stream_done:
                                         f_stream_completed = True
                                         _close_f_state("limit")
                                         return
@@ -1431,7 +1434,7 @@ class TwsTurnEngine:
                                     f_progress.set()
                                 if piece.think_closed:
                                     # Same-frame natural closure is preserved even when f_tokens == max_think_tokens!
-                                    if piece.finish_reason:
+                                    if piece.finish_reason or piece.stream_done:
                                         f_stream_completed = True
                                     _close_f_state("model")
                                     if speculative_emitted:
@@ -1439,26 +1442,33 @@ class TwsTurnEngine:
                                     if piece.text or piece.tool_calls or piece.finish_reason or piece.usage:
                                         if _enqueue_direct_piece(piece, t_toks):
                                             return
+                                    if piece.stream_done:
+                                        _close_direct_queue()
+                                        return
                                     continue
                                 if f_tokens >= self.cfg.max_think_tokens:
-                                    if piece.finish_reason in ("stop", "length"):
+                                    if piece.finish_reason in ("stop", "length") or piece.stream_done:
                                         f_stream_completed = True
                                         _close_f_state("limit")
                                         return
                                     # Allow bounded lookahead for immediately following </think> or zero-token decoder flush
                                     awaiting_closure_at_limit = True
                                     continue
-                                if piece.finish_reason in ("stop", "length") and not piece.think_closed:
+                                if (piece.finish_reason in ("stop", "length") or piece.stream_done) and not piece.think_closed:
                                     f_stream_completed = True
                                     _close_f_state("limit")
                                     return
                             else:
-                                if piece.finish_reason:
+                                if piece.finish_reason or piece.stream_done:
                                     f_stream_completed = True
                                 if speculative_emitted:
                                     return
                                 t_toks = _piece_text_tokens(piece)
-                                if _enqueue_direct_piece(piece, t_toks):
+                                if piece.text or piece.tool_calls or piece.finish_reason or piece.usage:
+                                    if _enqueue_direct_piece(piece, t_toks):
+                                        return
+                                if piece.stream_done:
+                                    _close_direct_queue()
                                     return
                     finally:
                         f_closing = True

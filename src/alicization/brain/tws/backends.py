@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import json
 import logging
 import time
@@ -41,6 +42,15 @@ log = logging.getLogger("tws.backends")
 
 VALID_TERMINAL_FINISH_REASONS = frozenset({"stop", "length", "tool_calls", "function_call"})
 _SSE_DONE_SENTINEL = "__sse_done__"
+
+
+def _accepts_done_sentinel(fn: Any) -> bool:
+    try:
+        return "emit_done_sentinel" in inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+
+
 _OMNI_CONTROL_TOKENS: tuple[str, ...] = (
     "<|im_start|>",
     "<|im_end|>",
@@ -174,6 +184,7 @@ class StreamPiece:
     token_char_ends: tuple[int, ...] | None = None  # optional cumulative char ends in `text` per decoded token
     think_closed: bool = False                  # F decoded </think> (natural model closure)
     finish_reason: str | None = None
+    stream_done: bool = False                   # clean SSE [DONE] received before async HTTP cleanup
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
     usage: dict[str, Any] | None = None
 
@@ -870,8 +881,34 @@ class VllmCompletionBackend:
             self.tws.think_open,
             strip_open=not self.tws.prompt_prefills_think_open,
         )
-        async with contextlib.aclosing(self._stream_completion(body)) as inner:
+        flushed_done = False
+        _sc_kw = {"emit_done_sentinel": True} if _accepts_done_sentinel(self._stream_completion) else {}
+        async with contextlib.aclosing(self._stream_completion(body, **_sc_kw)) as inner:
             async for txt, fr, usage in inner:
+                if fr == _SSE_DONE_SENTINEL:
+                    flushed_done = True
+                    rem_r, rem_t = splitter.flush()
+                    if rem_r:
+                        r_toks = estimate_tokens(rem_r)
+                        yield StreamPiece(
+                            reasoning=rem_r,
+                            tokens=r_toks,
+                            reasoning_tokens=r_toks,
+                            text_tokens=0,
+                            stream_done=(not rem_t),
+                        )
+                    if rem_t:
+                        t_toks = estimate_tokens(rem_t)
+                        yield StreamPiece(
+                            text=rem_t,
+                            tokens=t_toks,
+                            reasoning_tokens=0,
+                            text_tokens=t_toks,
+                            stream_done=True,
+                        )
+                    if not rem_r and not rem_t:
+                        yield StreamPiece(stream_done=True)
+                    break
                 r_delta, just_closed, t_delta = splitter.push(txt)
                 r_toks = estimate_tokens(r_delta) if r_delta else 0
                 t_toks = estimate_tokens(t_delta) if t_delta else 0
@@ -888,13 +925,14 @@ class VllmCompletionBackend:
                         finish_reason=fr,
                         usage=usage,
                     )
-        rem_r, rem_t = splitter.flush()
-        if rem_r:
-            r_toks = estimate_tokens(rem_r)
-            yield StreamPiece(reasoning=rem_r, tokens=r_toks, reasoning_tokens=r_toks, text_tokens=0)
-        if rem_t:
-            t_toks = estimate_tokens(rem_t)
-            yield StreamPiece(text=rem_t, tokens=t_toks, reasoning_tokens=0, text_tokens=t_toks)
+        if not flushed_done:
+            rem_r, rem_t = splitter.flush()
+            if rem_r:
+                r_toks = estimate_tokens(rem_r)
+                yield StreamPiece(reasoning=rem_r, tokens=r_toks, reasoning_tokens=r_toks, text_tokens=0)
+            if rem_t:
+                t_toks = estimate_tokens(rem_t)
+                yield StreamPiece(text=rem_t, tokens=t_toks, reasoning_tokens=0, text_tokens=t_toks)
 
     def _build_speak_prompt(self, ctx: TurnContext, *, kind: str, thought: str, spoken: str, prompt_note: str) -> str:
         base = self._base_prompt(ctx)
@@ -1459,8 +1497,40 @@ class VllmOmniAudioBackend:
             deferred_tcs.clear()
             return []
 
-        async with contextlib.aclosing(self._stream_chat(body)) as inner:
+        _sc_kw = {"emit_done_sentinel": True} if _accepts_done_sentinel(self._stream_chat) else {}
+        async with contextlib.aclosing(self._stream_chat(body, **_sc_kw)) as inner:
             async for r_raw, c_raw, tcs, fr, usage in inner:
+                if fr == _SSE_DONE_SENTINEL:
+                    rem_r, rem_t = splitter.flush()
+                    if rem_t:
+                        post_close_pf.push(rem_t)
+                    rem_calls = _resolve_terminal_tcs(last_fr)
+                    if rem_r:
+                        r_toks = estimate_tokens(rem_r)
+                        yield StreamPiece(
+                            reasoning=rem_r,
+                            tokens=r_toks,
+                            reasoning_tokens=r_toks,
+                            text_tokens=0,
+                            stream_done=(not rem_t and not rem_calls),
+                        )
+                    if rem_t or rem_calls:
+                        just_closed = not think_closed_emitted
+                        if just_closed:
+                            think_closed_emitted = True
+                        t_toks = estimate_tokens(rem_t) if rem_t else 0
+                        yield StreamPiece(
+                            text=rem_t,
+                            tokens=t_toks,
+                            reasoning_tokens=0,
+                            text_tokens=t_toks,
+                            think_closed=just_closed,
+                            tool_calls=rem_calls,
+                            stream_done=True,
+                        )
+                    if not rem_r and not rem_t and not rem_calls:
+                        yield StreamPiece(stream_done=True)
+                    break
                 if fr:
                     last_fr = fr
                 emitted_calls: list[dict[str, Any]] = []

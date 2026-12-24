@@ -7301,6 +7301,37 @@ class TestTwsSpeakFirst(unittest.IsolatedAsyncioTestCase):
                     self.assertIsNotNone(st_ref.closed_at)
                     self.assertGreater(st_ref.closed_at - done_seen_at, 0.03)
 
+            # Option-A R4 P1-2: F-side stream_think clean [DONE] closes engine F state BEFORE 40ms HTTP cleanup!
+            for proto_f in ("vllm_omni_chat", "vllm_completions"):
+                if proto_f == "vllm_omni_chat":
+                    st_f = _SlowCloseSseStream([
+                        _sse_json({"choices": [{"index": 0, "delta": {"reasoning_content": "thinking only..."}, "finish_reason": None}]}),
+                        b"data: [DONE]\n\n",
+                    ], close_delay_s=0.05)
+                else:
+                    st_f = _SlowCloseSseStream([
+                        _sse_json({"choices": [{"index": 0, "text": "thinking only...", "finish_reason": None}]}),
+                        b"data: [DONE]\n\n",
+                    ], close_delay_s=0.05)
+                async with httpx.AsyncClient(
+                    base_url="http://mock-vllm/v1",
+                    transport=httpx.MockTransport(lambda _r, s=st_f: httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=s)),
+                ) as cl_f:
+                    cfg_f = TwsConfig(enabled=True, protocol=proto_f, think_mode="always").validate()
+                    be_f = (VllmOmniAudioBackend if proto_f == "vllm_omni_chat" else VllmCompletionBackend)(
+                        BackendOptions(base_url="http://mock-vllm/v1", model="stub"), cfg_f, client=cl_f
+                    )
+                    done_f_at = None
+                    async with contextlib.aclosing(be_f.stream_think(TurnContext(messages=[{"role": "user", "content": "q"}], lang="en"), max_tokens=64, temperature=0.0)) as it_f:
+                        async for pf_item in it_f:
+                            if pf_item.stream_done:
+                                done_f_at = time.monotonic()
+                                self.assertIsNone(st_f.closed_at)
+                                break
+                    self.assertIsNotNone(done_f_at)
+                    self.assertIsNotNone(st_f.closed_at)
+                    self.assertGreater(st_f.closed_at - done_f_at, 0.03)
+
 
 if __name__ == "__main__":
     unittest.main()
