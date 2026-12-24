@@ -1,0 +1,30 @@
+# B6 (Native Single-Stream, vLLM-Omni): Audio LLM -> inclusionAI/Ming-3.0-audio-tiny on local vLLM-Omni.
+# Reads raw 16 kHz user audio directly via audio_url (no ASR in between) and runs standard think-then-speak
+# single-stream generation over OpenAI /v1/chat/completions (shares the same vLLM-Omni server as b6_ming3_audio_tiny_tws).
+name: b6_ming3_audio_tiny
+mode: audio
+audio_format: audio_url
+system_suffix: "detailed thinking on"
+backend:
+  base_url: http://127.0.0.1:18884/v1
+  model: ming-3.0-audio-tiny
+  api_key_env: null
+  supports_audio: true
+  connect_timeout_s: 5
+  read_timeout_s: 120
+  extra_body:
+    chat_template_kwargs: {enable_thinking: true}
+sampling_keys: [temperature, top_p, seed]
+reminder_role: user
+language_enforcement:
+  regex: false
+asr:
+  socket: null
+  via_backend: false
+normalize: true
+max_concurrency: 8
+max_tokens_floor: 2048
+strip_think_tags: true
+prompt_prefills_think_open: true   # Bailing V3 template prefills \n<think> without server-side --reasoning-parser
+stop: ["<|role_end|>"]
+warmup: false

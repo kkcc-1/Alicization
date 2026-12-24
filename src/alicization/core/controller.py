@@ -366,6 +366,10 @@ class ControllerConfig:
     overlap_accumulate: bool = False
     overlap_merge_gap_ms: float = 600.0
     overlap_accum_cap_s: float = 3.0
+    # 100% zero-training runtime switch: disables all self-trained components (eou_textclf, overlap_textclf,
+    # style_tagger, fine-tuned TTS LoRAs) so the entire duplex pipeline runs strictly on public off-the-shelf
+    # open-source pretrained checkpoints + deterministic runtime rules.
+    zero_train: bool = False
     # Backchannel / interrupt decision (turn/overlap.py OverlapJudge: lists, trained model, thresholds); {} = the
     # original word-list rule.
     overlap_judge: dict[str, Any] = field(default_factory=dict)
@@ -783,11 +787,15 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
         # ---- new-ear turn-taking options (all inert at their defaults)
         self._transcriber: UnderstandClient | None = None     # lazily connected when cfg.transcriber is a socket path
         self._transcriber_connected = False
-        self._judge = OverlapJudge(cfg.overlap_judge) if (cfg.overlap_judge or cfg.asr_auto_language) else None
+        oj_cfg = dict(cfg.overlap_judge) if cfg.overlap_judge else {}
+        if cfg.zero_train:
+            oj_cfg["model"] = None
+            cfg.tts_emotion = False
+        self._judge = OverlapJudge(oj_cfg) if (oj_cfg or cfg.asr_auto_language) else None
         if self._judge is not None and self._judge.model_error:
             log.warning("overlap model not loaded (%s); using the word lists", self._judge.model_error)
         self._eou = None
-        if cfg.incomplete_model:
+        if cfg.incomplete_model and not cfg.zero_train:
             try:
                 from alicization.turn.textclf import TextClassifier
                 self._eou = TextClassifier.load(cfg.incomplete_model)
@@ -803,9 +811,13 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
             self._tv.setdefault("timeout_ms", 600.0)
             self.detector.vote_fn = self._vote_check
         from alicization.turn.pause_policy import PausePolicy
-        self._pp = PausePolicy.from_config(cfg.pause_policy)   # None = W8 behaviour
+        pp_cfg = dict(cfg.pause_policy) if cfg.pause_policy else {}
+        if cfg.zero_train and pp_cfg:
+            pp_cfg["acoustic"] = None
+            pp_cfg.setdefault("floor_without_model", True)
+        self._pp = PausePolicy.from_config(pp_cfg)   # None = W8 behaviour
         self._pp_acoustic = None
-        if self._pp is not None and self._pp.acoustic:
+        if self._pp is not None and self._pp.acoustic and not cfg.zero_train:
             try:
                 from alicization.turn.acoustic import AcousticEOU
                 self._pp_acoustic = AcousticEOU.load(self._pp.acoustic["model"], self._pp.acoustic.get("onnx"))
@@ -2263,8 +2275,16 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
         resp_id = self.session.current_response.response_id if self.session.current_response is not None else None
         dur_s = max(0, len(seg) - preroll) / UPLINK_RATE
         veto_task = self._addr_t0_start(seg, preroll) if self._addr is not None else None
+        audio_ovl_probs: dict[str, float] | None = None
+        audio_ovl_info: dict[str, Any] = {}
+        use_audio_ovl = self._addr_is_audio_mode()
         try:
-            if self.overlap is not None:
+            if use_audio_ovl:
+                audio_ovl_probs, audio_ovl_info = await asyncio.wait_for(
+                    self._addr_classify_overlap_audio(seg[preroll:]),
+                    timeout=self.cfg.overlap_decision_ms / 1000.0,
+                )
+            elif self.overlap is not None:
                 if new_ear:
                     req = self._overlap_asr_language(dur_s)
                     text, asr_lang = await asyncio.wait_for(self._ear(self.overlap, "phrase", seg, req),
@@ -2283,7 +2303,30 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
         if self.session.epoch != epoch or self.play_state not in ("body", "draining"):
             return
         extra: dict[str, Any] = {}
-        if self._judge is not None:
+        if use_audio_ovl:
+            if (self.cfg.overlap_accumulate or self._d4) and seq < self._ovl_decided_seq:
+                return   # an older (shorter) episode prefix answered after a newer one: the newer decision stands
+            self._ovl_decided_seq = seq
+            if audio_ovl_probs is not None:
+                pa = float(audio_ovl_probs.get("backchannel", 0.0))
+                pb = float(audio_ovl_probs.get("not_addressed", 0.0))
+                pc = float(audio_ovl_probs.get("interrupt", 0.0))
+                bc_thr = self._addr.cfg.audio_backchannel_p
+                na_thr = 1.0 - self._addr.cfg.audio_strict_p
+                if pb >= na_thr and pb >= pc and pb >= pa:
+                    decision = "ignore"
+                    extra["audio_not_addressed"] = True
+                elif pa > pc and pa >= bc_thr:
+                    decision = "backchannel"
+                elif pc >= 0.5 or (sustained and pc > pb):
+                    decision = "interrupt"
+                else:
+                    decision = "ignore"
+                extra.update({"audio_s": round(dur_s, 3), "audio_probs": audio_ovl_probs, "audio_ms": audio_ovl_info.get("ms")})
+            else:
+                decision = "interrupt" if sustained else "ignore"
+                extra.update({"audio_s": round(dur_s, 3), "audio_error": audio_ovl_info.get("error")})
+        elif self._judge is not None:
             if (self.cfg.overlap_accumulate or self._d4) and seq < self._ovl_decided_seq:
                 return   # an older (shorter) episode prefix answered after a newer one: the newer decision stands
             self._ovl_decided_seq = seq
@@ -2374,6 +2417,17 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
             if ep is not None and (episode is None or episode is ep):
                 ep.pop("addr_vetoed", None)
                 ep.pop("bg_mark", None)
+            veto_onset = getattr(self, "_addr_veto_onset", None)
+            if (veto_onset is not None
+                    and (veto_onset == onset_sample or (ep is not None and veto_onset == ep["onset"]))):
+                self._addr_veto_onset = None
+        if extra.get("audio_not_addressed"):
+            self._addr_veto_onset = onset_sample
+            if ep is not None and (episode is None or episode is ep):
+                ep["addr_vetoed"] = True
+        elif use_audio_ovl:
+            if ep is not None and (episode is None or episode is ep):
+                ep.pop("addr_vetoed", None)
             veto_onset = getattr(self, "_addr_veto_onset", None)
             if (veto_onset is not None
                     and (veto_onset == onset_sample or (ep is not None and veto_onset == ep["onset"]))):
@@ -2498,6 +2552,23 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
             else:
                 asyncio.create_task(self._incompleteness_probe(turn_id, audio, self.session.epoch, self.clock(),
                                                                vote=vote))
+        elif self.cfg.incomplete_probe and self._pp is not None and self._pp.floor_without_model:
+            # Zero-ASR pure-audio mode: preserve the exact deterministic PausePolicy floor (e.g. 800 ms)
+            # without requiring an ASR overlap worker so FDB v1.0 pause handling stays strictly single-variable.
+            ev_fallback = bool(getattr(ev, "fallback_seen", False)
+                               or (self.turn_model_router is not None
+                                   and getattr(self.turn_model_router, "candidate_fallback_seen", False)))
+            hold = {"turn_id": turn_id, "epoch": self.session.epoch, "decided": asyncio.Event(),
+                    "incomplete": False, "until": None, "write_until": None, "text": "",
+                    "ev_reason": ev.reason, "ev_model": getattr(ev, "model", None),
+                    "ev_complete_prob": ev.complete_prob, "ev_fallback": ev_fallback,
+                    "t_turn_end": self.clock(),
+                    "speech_end": self.clock() - (ev.silence_ms or 0.0) / 1000.0}
+            self._pp_release(hold, p=None, inc=False, lang=self.cfg.input_language, failed=False)
+            hold["decided"].set()
+            self._hold = hold
+            if self.cfg.incomplete_probe_reuse_vote:
+                self._drop_vote_handoff()
         else:
             self._hold = None
             if self.cfg.incomplete_probe_reuse_vote:
@@ -2649,7 +2720,12 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
         if failed:
             ms = write_ms = self._pp.probe_fail_ms
         elif p is None:
-            ms = write_ms = self._pp.rule_incomplete_ms if inc else 0.0
+            if inc:
+                ms = write_ms = self._pp.rule_incomplete_ms
+            elif self._pp.floor_without_model:
+                ms = write_ms = self._pp.floor_ms(lang)
+            else:
+                ms = write_ms = 0.0
         else:
             ms, write_ms, cap_reason = self._pp.release_decision(
                 p, lang, text, finished=finished,
@@ -3001,7 +3077,11 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
                     break
                 await asyncio.sleep(0.1)
         if turn_id in self._reply_transcribed or turn_id in self._echo_dropped:
+            if self._addr is not None and not self._reply_transcripts and not self._addr_is_audio_mode():
+                self._addr_on_frame(turn_id, {"event": "transcript", "text": "", "status": "empty"})
             return
+        if self.overlap is None and not self._reply_transcripts:
+            return  # Pure-audio zero-ASR mode: no external ASR transcription worker configured or needed
         try:
             client = await self._transcriber_client()
             if client is self.understand and not self._reply_transcripts:
@@ -3026,6 +3106,17 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
 
             ct = await checked_transcribe(call, self._turn_asr_language(), len(audio) / UPLINK_RATE)
             ct = await apply_short_prior(call, ct, self._asr_prior(turn_id), len(audio) / UPLINK_RATE)
+            if self._addr is not None and not self._reply_transcripts and not self._addr_is_audio_mode():
+                # Audio-brain addressee rejection frontend: feed the parallel external ASR transcript
+                # into the addressee gate so CAM++ + content judge decide before first audio plays.
+                self._addr_on_frame(
+                    turn_id,
+                    {
+                        "event": "transcript",
+                        "text": ct.text or "",
+                        "status": ct.status or ("ok" if ct.text else "empty"),
+                    },
+                )
             if ct.text:
                 # (addressee.split) a pause / stop heard late still halts the draft it was said over, whatever the
                 # turn's own verdict was
@@ -3052,6 +3143,8 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
                     self.earfix_link.fix_later(turn_id, ct.text, self._earfix_fix_fields(turn_id),
                                                self._earfix_set_model_text)
         except Exception as e:  # noqa: BLE001
+            if self._addr is not None and not self._reply_transcripts and not self._addr_is_audio_mode():
+                self._addr_on_frame(turn_id, {"event": "transcript", "text": "", "status": "empty"})
             await self._emit("conversation.item.transcript", turn_id=turn_id, text="", status="failed", error=str(e))
 
     def _start_proactive_voice(self, text: str, *, turn_id: str) -> bool:

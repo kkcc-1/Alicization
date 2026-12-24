@@ -335,6 +335,26 @@ class Overlap2Hooks:
                 return
         if qny and self.session.epoch != frag.get("epoch", self.session.epoch):
             return
+        if hasattr(self, "_addr_is_audio_mode") and self._addr_is_audio_mode():
+            probs, jinfo = await self._addr_classify_overlap_audio(frag["audio"])
+            if frag["consumed"] or probs is None:
+                return
+            if qny and self.session.epoch != frag.get("epoch", self.session.epoch):
+                return
+            na_thr = 1.0 - self._addr.cfg.audio_strict_p
+            if float(probs.get("not_addressed", 0.0)) >= na_thr and probs["not_addressed"] >= probs.get("interrupt", 0.0):
+                frag["verdict"], frag["consumed"] = "not_addressed", True
+                await self._emit("overlap2.look", where="absorbed", text="", lang="audio", label="not_addressed",
+                                 audio_probs=probs, ms=jinfo.get("ms"), decision=frag["decision"])
+                return
+            yield_p = self._ovl2_look.cfg.yield_p
+            label = "yield" if float(probs.get("interrupt", 0.0)) >= yield_p else "backchannel"
+            await self._emit("overlap2.look", where="absorbed", text="", lang="audio", label=label,
+                             audio_probs=probs, ms=jinfo.get("ms"), decision=frag["decision"])
+            frag["verdict"] = label
+            if label == "yield":
+                await self._ovl2_yield(frag)
+            return
         lang = self._ovl2_lang(text, lang if len(OVERLAP_STRIP_RE.sub("", text or "")) > 2 else None)
         label, _ = await self._ovl2_judge(text, lang, "absorbed", decision=frag["decision"])
         frag["verdict"] = label

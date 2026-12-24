@@ -79,6 +79,9 @@ class PausePolicy:
     question_ms_en: float | None = None       # English question on complete EOT: audio/read cap (at least floor; None = off)
     # Dual-key release for long hold tiers (V26): {langs: [en, ja], model: voxturn, ceiling: {en: 0.95, ...}, writes: false}
     dual_key: dict[str, Any] | None = None
+    # Opt-in zero-training floor: when no trained EOU classifier is loaded (p is None and rule did not flag
+    # incomplete), still respect floor_ms(lang) (e.g. 800 ms) instead of releasing at 0 ms.
+    floor_without_model: bool = False
     # turn/finish_check.py FinishCheckConfig when the block is present and enabled, else None (off)
     finish_check: Any = None
 
@@ -88,7 +91,7 @@ class PausePolicy:
             return None
         known = {"release_table", "release_table_zh", "release_table_en", "cancel_unsent", "cancel_unsent_max_s", "probe_fail_ms",
                  "rule_incomplete_ms", "preface_ms", "acoustic", "question_ms", "question_ms_zh", "question_ms_en",
-                 "dual_key", "finish_check"}
+                 "dual_key", "finish_check", "floor_without_model"}
         unknown = set(d) - known
         if unknown:
             raise ValueError(f"unknown controller.pause_policy keys: {sorted(unknown)}")
@@ -145,7 +148,8 @@ class PausePolicy:
                    preface_ms=float(d.get("preface_ms", 0.0)), acoustic=d.get("acoustic") or None,
                    question_ms=None if d.get("question_ms") is None else float(d["question_ms"]),
                    question_ms_zh=None if d.get("question_ms_zh") is None else float(d["question_ms_zh"]),
-                   question_ms_en=q_en, dual_key=dk)
+                   question_ms_en=q_en, dual_key=dk,
+                   floor_without_model=bool(d.get("floor_without_model", False)))
 
     @property
     def has_table(self) -> bool:

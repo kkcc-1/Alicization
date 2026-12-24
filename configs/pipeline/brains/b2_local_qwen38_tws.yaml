@@ -25,13 +25,14 @@ asr:
   socket: null                # W1a ASR worker (BRAIN_ASR_SOCKET); requests may carry user_text instead
 normalize: true
 max_concurrency: 8
+max_tokens_floor: 2048
 stop: ["\n\n\n"]
 warmup: false
 
 tws:
   enabled: true
   protocol: vllm_completions
-  mid_style: user_turn
+  mid_style: inline_think     # aligned with b5_realtime1_thinker_tws
   tool_format: qwen3_coder
   think_mode: auto            # skip <think> for short greetings; think-while-speaking on real queries
   first_segment: think_first
@@ -47,7 +48,7 @@ tws:
   first_min_segment_tokens: 8
   min_segment_tokens: 16
   max_segment_tokens: 28
-  max_continuation_tokens: 256
+  max_continuation_tokens: 512
   emit_min_chars: 8
   comma_min_chars: 16
   spoken_v2: true
@@ -55,4 +56,3 @@ tws:
   f_temperature: 0.6
   a_temperature: 0.3
   content_gate: false         # opt-in mid-thought verification (adds 1-2 single-token probes)
-  correct_said: false         # opt-in post-think conflict check + 1-sentence correction

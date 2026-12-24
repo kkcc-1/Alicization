@@ -90,45 +90,50 @@ class RingBuffer:
 
 
 class StatefulResampler:
-    """Linear-interpolation resampler that keeps fractional phase between chunks.
+    """Anti-aliased streaming resampler that keeps fractional phase continuous across chunks.
 
-    Good enough for 16 kHz speech uplink and 44.1 kHz -> device-rate downlink; swap for soxr if
-    quality matters. Keeps the last input sample so chunk boundaries are continuous.
+    Uses ``soxr.ResampleStream`` when ``soxr`` is installed, otherwise falls back to the causal
+    Kaiser-windowed polyphase FIR resampler (``scipy.signal.firwin`` via ``StreamingResampler``).
+    Never uses aliased linear interpolation.
     """
 
     def __init__(self, src_rate: int, dst_rate: int):
-        self.src_rate = src_rate
-        self.dst_rate = dst_rate
-        self.ratio = dst_rate / src_rate
-        self._last = np.zeros(1, dtype=np.float32)
-        self._phase = 0.0  # offset (in source samples) of the next output relative to _last
+        if src_rate <= 0 or dst_rate <= 0:
+            raise ValueError(f"sample rates must be positive, got {src_rate} -> {dst_rate}")
+        self.src_rate = int(src_rate)
+        self.dst_rate = int(dst_rate)
+        self.ratio = self.dst_rate / self.src_rate
         self.src_consumed = 0
         self.dst_produced = 0
+        self._soxr = None
+        self._poly = None
+        if self.src_rate != self.dst_rate:
+            try:
+                import soxr
+
+                self._soxr = soxr.ResampleStream(
+                    self.src_rate, self.dst_rate, 1, dtype="float32", quality="HQ"
+                )
+            except ImportError:
+                from alicization.serving.telephony_audio import StreamingResampler
+
+                self._poly = StreamingResampler(self.src_rate, self.dst_rate)
 
     def process(self, x: np.ndarray) -> np.ndarray:
+        arr = np.asarray(x, dtype=np.float32)
         if self.src_rate == self.dst_rate:
-            self.src_consumed += len(x)
-            self.dst_produced += len(x)
-            return x.astype(np.float32, copy=False)
-        if len(x) == 0:
+            self.src_consumed += len(arr)
+            self.dst_produced += len(arr)
+            return arr
+        if len(arr) == 0:
             return np.zeros(0, dtype=np.float32)
-        buf = np.concatenate([self._last, x.astype(np.float32, copy=False)])
-        step = 1.0 / self.ratio
-        start = self._phase  # position in buf coordinates (0 == _last sample)
-        last_idx = len(buf) - 1
-        if start > last_idx:
-            self._phase = start - last_idx
-            self._last = buf[-1:]
-            self.src_consumed += len(x)
-            return np.zeros(0, dtype=np.float32)
-        n_out = int(math.floor((last_idx - start) / step)) + 1
-        pos = start + step * np.arange(n_out)
-        out = np.interp(pos, np.arange(len(buf)), buf).astype(np.float32)
-        next_pos = start + step * n_out
-        self._phase = next_pos - last_idx
-        self._last = buf[-1:]
-        self.src_consumed += len(x)
-        self.dst_produced += n_out
+        if self._soxr is not None:
+            out = np.asarray(self._soxr.resample_chunk(arr, last=False), dtype=np.float32)
+        else:
+            assert self._poly is not None
+            out = self._poly.push(arr)
+        self.src_consumed += len(arr)
+        self.dst_produced += len(out)
         return out
 
 

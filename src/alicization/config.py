@@ -103,8 +103,49 @@ def _load_raw_pipeline_config(path: str, _seen: frozenset[str] = frozenset()) ->
     return cfg
 
 
+def apply_zero_train_overrides(cfg: dict[str, Any]) -> dict[str, Any]:
+    """Enforce a strict 100% zero-training runtime configuration when enabled.
+
+    Triggered by top-level ``zero_train: true``, ``controller.zero_train: true``, or env
+    ``ALICIZATION_ZERO_TRAIN=1``. Strips all self-trained small classifiers (``eou_textclf``,
+    ``overlap_textclf``), self-trained ``style_tagger``, and fine-tuned TTS emotion LoRAs so every
+    component runs purely on off-the-shelf public pretrained models + deterministic runtime policies.
+    """
+    env_flag = (os.environ.get("ALICIZATION_ZERO_TRAIN") or "").strip().lower() in ("1", "true", "yes", "on")
+    ctrl_in = cfg.get("controller") if isinstance(cfg.get("controller"), dict) else {}
+    enabled = bool(cfg.get("zero_train") or ctrl_in.get("zero_train") or env_flag)
+    if not enabled:
+        return cfg
+    out = dict(cfg)
+    out["zero_train"] = True
+    ctrl = dict(ctrl_in)
+    ctrl["zero_train"] = True
+    ctrl["incomplete_model"] = None
+    ctrl["turn_vote"] = None
+    ctrl["tts_emotion"] = False
+    oj = dict(ctrl.get("overlap_judge") or {}) if isinstance(ctrl.get("overlap_judge"), dict) else {}
+    oj["model"] = None
+    ctrl["overlap_judge"] = oj
+    pp = dict(ctrl.get("pause_policy") or {}) if isinstance(ctrl.get("pause_policy"), dict) else {}
+    if pp:
+        pp["acoustic"] = None
+        pp.setdefault("floor_without_model", True)
+        ctrl["pause_policy"] = pp
+    out["controller"] = ctrl
+    out["style_director"] = {"type": "rules", "run_dir": None, "device": "cpu", "threads": 1, "min_prob": 0.45, "use_intensity": False}
+    tts = dict(out.get("tts") or {}) if isinstance(out.get("tts"), dict) else {}
+    ms = dict(tts.get("multilingual_style") or {}) if isinstance(tts.get("multilingual_style"), dict) else {}
+    ms["tag_languages"] = []
+    ms["voice_languages"] = []
+    tts["multilingual_style"] = ms
+    tts["base_only"] = True
+    out["tts"] = tts
+    return out
+
+
 def load_pipeline_config(path: str, _seen: frozenset[str] = frozenset()) -> dict[str, Any]:
     cfg = _load_raw_pipeline_config(path, _seen)
+    cfg = apply_zero_train_overrides(cfg)
     if "tts" in cfg and isinstance(cfg["tts"], dict):
         cfg["tts"] = resolve_voice_dir(cfg["tts"])
     return cfg

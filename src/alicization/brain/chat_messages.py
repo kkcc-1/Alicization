@@ -78,7 +78,9 @@ def wav_b64(audio16k: np.ndarray, sr: int = 16000) -> str:
     return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
-def audio_part(audio16k: np.ndarray) -> dict[str, Any]:
+def audio_part(audio16k: np.ndarray, *, audio_format: str = "input_audio") -> dict[str, Any]:
+    if audio_format == "audio_url":
+        return {"type": "audio_url", "audio_url": {"url": f"data:audio/wav;base64,{wav_b64(audio16k)}"}}
     return {"type": "input_audio", "input_audio": {"data": wav_b64(audio16k), "format": "wav"}}
 
 
@@ -287,10 +289,14 @@ def parse_raw_tool_call(text: str) -> dict[str, Any] | None:
 def build_messages(req: dict[str, Any], *, user_text: str | None, audio16k: np.ndarray | None,
                    reminder_role: str = "system", tool_note: str | None = None,
                    assistant_prefix: str | None = None,
-                   include_reasoning: bool = False) -> list[dict[str, Any]]:
+                   include_reasoning: bool = False,
+                   audio_format: str = "input_audio",
+                   system_suffix: str = "") -> list[dict[str, Any]]:
     system = req.get("persona") or DEFAULT_PERSONA
     if req.get("tools") and tool_note:
         system = system.rstrip() + "\n" + tool_note
+    if system_suffix and system_suffix not in system:
+        system = system.rstrip() + "\n" + system_suffix
     msgs: list[dict[str, Any]] = [{"role": "system", "content": system}]
     if req.get("items"):
         msgs += items_to_messages(req["items"], include_reasoning=include_reasoning)
@@ -303,7 +309,7 @@ def build_messages(req: dict[str, Any], *, user_text: str | None, audio16k: np.n
 
     user_parts: list[dict[str, Any]] = []
     if audio16k is not None and len(audio16k) > 0:
-        user_parts.append(audio_part(audio16k))
+        user_parts.append(audio_part(audio16k, audio_format=audio_format))
     if user_text:
         user_parts.append({"type": "text", "text": user_text})
 

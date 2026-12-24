@@ -27,6 +27,7 @@ asr:
   via_backend: false
 normalize: true
 max_concurrency: 8
+max_tokens_floor: 2048
 stop: []
 warmup: false
 
@@ -50,7 +51,7 @@ tws:
   first_min_segment_tokens: 8
   min_segment_tokens: 16
   max_segment_tokens: 28
-  max_continuation_tokens: 256
+  max_continuation_tokens: 512
   emit_min_chars: 8
   comma_min_chars: 16
   spoken_v2: true
@@ -59,4 +60,3 @@ tws:
   f_temperature: 0.6
   a_temperature: 0.3
   content_gate: false
-  correct_said: false

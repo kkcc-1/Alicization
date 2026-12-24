@@ -1416,6 +1416,7 @@ class ResumeHooks:
             from alicization.turn.endpoint import InputState
             a = getattr(self, "_addr", None)
             if (a is not None and a.cfg.split.piece_set_resume and not (info.get("text") or "").strip()
+                    and info.get("status") != "audio"
                     and self.detector.state is InputState.SILENCE):
                 # (addressee.split.piece_set_resume) a piece with no words is no evidence of a backchannel: speech
                 # that starts within resume.decide_wait_ms decides instead

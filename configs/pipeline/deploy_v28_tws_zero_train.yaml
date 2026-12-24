@@ -1,0 +1,128 @@
+# Strict 100% Zero-Training Full-Duplex + Think-While-Speaking Profile.
+#
+# Uses exclusively off-the-shelf public pretrained open-source weights (zero fine-tuning, zero LoRA,
+# zero self-trained classifiers, zero custom engine patches):
+#   - VAD & EOT     : Silero VAD (ONNX) + Pipecat Smart Turn v3 (ONNX) + deterministic PausePolicy floor
+#   - Overlap       : deterministic OverlapJudge rules + English closed-class backchannel rule + stop_intent
+#   - ASR           : Qwen/Qwen3-ASR-1.7B (for cascade LLM)
+#   - LLM / AudioLLM: fishaudio/realtime1-mini-thinker (vLLM-Omni) and Qwen/Qwen3.8-27B-FP8 (vLLM)
+#   - TTS           : official un-finetuned Fish Audio S2-Pro (`alicization_worker --base-only`, mode="base")
+#   - Style         : zero-latency rule fallback (no self-trained style_tagger)
+extends: deploy_v28_tws.yaml
+name: deploy_v28_tws_zero_train
+
+zero_train: true
+
+# Zero-training endpoint timeout settings (no self-trained EOU classifier):
+# Keeps Pipecat Smart Turn v3.1 default threshold (0.50) and 400 ms recheck, while bounding
+# incomplete wait to 1000 ms (200 ms candidate + 1000 ms wait = 1200 ms ceiling).
+endpoint:
+  complete_threshold: 0.5
+  max_incomplete_wait_ms: 1000
+  recheck_interval_ms: 400
+
+style_director:
+  type: rules
+  run_dir: null
+
+tts:
+  base_only: true
+  multilingual_style:
+    tag_languages: []
+    voice_languages: []
+
+controller:
+  zero_train: true
+  tts_emotion: false
+  incomplete_model: null
+  turn_vote: null
+  overlap_judge:
+    model: null
+  pause_policy:
+    floor_without_model: true
+  addressee:
+    audio_mode: true
+
+brains:
+  default: ${DEPLOY_DEFAULT_BRAIN:-realtime1_tws}
+  ping_ttl_s: 3
+  items:
+    - id: qwen38_nothink
+      arch: cascade
+      label: Qwen3.8-27B · 无思考直答 (No-Think)
+      note: 本地 vLLM · enable_thinking=false（仅作直答参考，非 TWS-OFF 对照）
+      socket: ${DESK_DEPLOY:-./deploy}/s/brains/qwen38/brain.sock
+      brain_transcribes: true
+      spoken_time: true
+    - id: qwen38_native_think
+      arch: cascade
+      label: Qwen3.8-27B · 原生单流思考 (TWS-OFF)
+      note: 本地 vLLM · enable_thinking=true（Qwen3.8 TWS-OFF 公平对照）
+      socket: ${DESK_DEPLOY:-./deploy}/s/brains/b2_local_qwen38_think/brain.sock
+      brain_transcribes: true
+      spoken_time: true
+      reason_tool: false
+    - id: qwen38_tws
+      arch: cascade
+      label: Qwen3.8-27B · 边想边说 (TWS-ON)
+      note: 本地 vLLM · 文本双流 TWS (inline_think)
+      socket: ${DESK_DEPLOY:-./deploy}/s/brains/b2_local_qwen38_tws/brain.sock
+      brain_transcribes: true
+      spoken_time: true
+      reason_tool: false
+    - id: qwen38_tws_spkfirst
+      arch: cascade
+      label: Qwen3.8-27B · 先开口 TWS
+      note: 本地 vLLM · 文本先开口低延迟 (inline_think)
+      socket: ${DESK_DEPLOY:-./deploy}/s/brains/b2_local_qwen38_tws_spkfirst/brain.sock
+      brain_transcribes: true
+      spoken_time: true
+      reason_tool: false
+    - id: realtime1
+      arch: audio
+      label: Realtime1-Mini · 原生单流思考 (TWS-OFF)
+      note: 本地 Audio LLM · enable_thinking=true（RT1 TWS-OFF 公平对照）
+      socket: ${DESK_DEPLOY:-./deploy}/s/brains/b5_realtime1_thinker/brain.sock
+      brain_transcribes: false
+      tools: true
+      reason_tool: false
+    - id: realtime1_tws
+      arch: audio
+      label: Realtime1-Mini · 边想边说 (TWS-ON)
+      note: 本地 Audio LLM · vLLM-Omni TWS (inline_think)
+      socket: ${DESK_DEPLOY:-./deploy}/s/brains/b5_realtime1_thinker_tws/brain.sock
+      brain_transcribes: false
+      tools: true
+      reason_tool: false
+    - id: realtime1_tws_spkfirst
+      arch: audio
+      label: Realtime1-Mini · 先开口 TWS
+      note: 本地 Audio LLM · vLLM-Omni 先开口低延迟 (inline_think)
+      socket: ${DESK_DEPLOY:-./deploy}/s/brains/b5_realtime1_thinker_tws_spkfirst/brain.sock
+      brain_transcribes: false
+      tools: true
+      reason_tool: false
+    - id: ming_native
+      arch: audio
+      label: Ming-3.0-Audio-Tiny · 原生单流思考 (TWS-OFF)
+      note: 本地 Audio LLM · Bailing V3 enable_thinking=true（Ming TWS-OFF 公平对照）
+      socket: ${DESK_DEPLOY:-./deploy}/s/brains/b6_ming3_audio_tiny/brain.sock
+      brain_transcribes: false
+      tools: false
+      reason_tool: false
+    - id: ming_tws
+      arch: audio
+      label: Ming-3.0-Audio-Tiny · 边想边说 (TWS-ON)
+      note: 本地 Audio LLM · vLLM-Omni TWS (inline_think + compact)
+      socket: ${DESK_DEPLOY:-./deploy}/s/brains/b6_ming3_audio_tiny_tws/brain.sock
+      brain_transcribes: false
+      tools: false
+      reason_tool: false
+    - id: ming_tws_spkfirst
+      arch: audio
+      label: Ming-3.0-Audio-Tiny · 先开口 TWS
+      note: 本地 Audio LLM · vLLM-Omni 先开口低延迟 (inline_think + compact)
+      socket: ${DESK_DEPLOY:-./deploy}/s/brains/b6_ming3_audio_tiny_tws_spkfirst/brain.sock
+      brain_transcribes: false
+      tools: false
+      reason_tool: false

@@ -17,8 +17,10 @@ from typing import Any, Mapping
 PROTOCOLS = frozenset({"vllm_completions", "vllm_omni_chat"})
 THINK_MODES = frozenset({"auto", "always", "never"})
 FIRST_SEGMENTS = frozenset({"think_first", "speak_first"})
+PACING_MODES = frozenset({"mind_paced", "fixed_stride"})
 MID_STYLES = frozenset({"inline_think", "user_turn"})
 TOOL_FORMATS = frozenset({"qwen3_coder", "hermes"})
+THINK_TEMPLATE_STYLES = frozenset({"qwen", "compact"})
 
 DEFAULT_THINK_OPEN = "<think>"
 DEFAULT_THINK_CLOSE = "</think>"
@@ -133,6 +135,9 @@ class TwsConfig:
     opener_grace_tokens: int = 12               # extra grace window after soft target to finish a safe sentence/clause boundary
 
     # Mind pacing (Formulation progress gate)
+    pacing_mode: str = "mind_paced"             # mind_paced | fixed_stride (uniform stride ablation)
+    fixed_stride_tokens: int | None = None      # uniform token stride across all segments under fixed_stride (None -> first_think_tokens)
+    disable_boundary_align: bool = False        # pure single-variable ablation: keep two-stage (first_think_tokens -> pace_tokens) but ignore sentence boundaries
     first_think_tokens: int = 120               # first A call waits for sentence end after this many F tokens
     think_first_tokens: int = 180               # hard cap for first A call without sentence end
     pace_tokens: int = 64                       # subsequent A calls: new F tokens + sentence end
@@ -140,6 +145,7 @@ class TwsConfig:
     max_think_tokens: int = 1536                # Formulation budget before forced close (LIMIT_NOTE)
 
     # Playback watermark gate (driven by Controller AudioWorklet playback_state + local estimates)
+    disable_watermark: bool = False             # internal scheduling ablation: bypass playback watermark & max_pending_segments gating
     tau_seconds: float = 1.2                    # start next A call once buffered audio <= tau
     tau_auto: bool = True                       # adapt tau to measured A lead + TTS lead + tau_margin
     tau_margin: float = 0.3
@@ -150,7 +156,7 @@ class TwsConfig:
     first_min_segment_tokens: int = 4           # shortest first substantive segment before punctuation cut
     min_segment_tokens: int = 12                # shortest subsequent segment before punctuation cut
     max_segment_tokens: int = 28                # hard token cap per mid-thought A call
-    max_continuation_tokens: int = 256          # token cap for final continuation after F closes
+    max_continuation_tokens: int = 512          # token cap for final continuation after F closes (offline Suite v2 overrides to 4096)
     emit_min_chars: int = 4                     # minimum committed chars before emitting a mid-call clause
     comma_min_chars: int = 0                    # post-first-segment min chars before splitting on commas (0 => emit_min_chars)
     hold_chars: int = 48                        # SpokenText emphasis hold cap
@@ -165,7 +171,6 @@ class TwsConfig:
     # Optional quality guards (default OFF per latency/accuracy trade-off)
     content_gate: bool = False                  # verify mid-thought candidates before emitting
     gate_checks: int = 2                        # 1 = no-early-answer only, 2 = + faithfulness check
-    correct_said: bool = False                  # conflict check + one-sentence correction when F finishes
 
     # Transport & lifecycle bounds
     stream_read_timeout_s: float = 120.0
@@ -183,6 +188,10 @@ class TwsConfig:
     # `--reasoning-parser` (e.g. `qwen3`), so empty-reasoning completions without `delta.reasoning` are
     # recognized immediately as post-think content / tool calls rather than falling back to raw-tag parsing.
     server_reasoning_parser: bool = False
+    # Inline assistant `<think>...</think>` formatting for `continue_final_message=True` chat templates:
+    #   "qwen"    -> `<think>\n{inner}\n</think>\n\n{spoken}` (Qwen3.x, fishaudio/realtime1-mini-thinker)
+    #   "compact" -> `<think>{inner}</think>{spoken}`         (Bailing V3 / Ming-3.0-audio)
+    think_template_style: str = "qwen"
 
     def __post_init__(self) -> None:
         if self.mid_style == "auto":
@@ -205,9 +214,15 @@ class TwsConfig:
             raise ValueError(f"tws.think_mode must be one of {sorted(THINK_MODES)}, got {self.think_mode!r}")
         if self.first_segment not in FIRST_SEGMENTS:
             raise ValueError(f"tws.first_segment must be one of {sorted(FIRST_SEGMENTS)}, got {self.first_segment!r}")
+        if self.pacing_mode not in PACING_MODES:
+            raise ValueError(f"tws.pacing_mode must be one of {sorted(PACING_MODES)}, got {self.pacing_mode!r}")
+        if self.think_template_style not in THINK_TEMPLATE_STYLES:
+            raise ValueError(
+                f"tws.think_template_style must be one of {sorted(THINK_TEMPLATE_STYLES)}, got {self.think_template_style!r}"
+            )
         for name in (
-            "enabled", "tau_auto", "spoken_v2", "math_speech", "content_gate",
-            "correct_said", "prompt_prefills_think_open", "server_reasoning_parser", "relax_brevity_prompt",
+            "enabled", "disable_boundary_align", "disable_watermark", "tau_auto", "spoken_v2", "math_speech", "content_gate",
+            "prompt_prefills_think_open", "server_reasoning_parser", "relax_brevity_prompt",
         ):
             val = getattr(self, name)
             if not isinstance(val, bool):
@@ -231,6 +246,12 @@ class TwsConfig:
             val = getattr(self, name)
             if isinstance(val, bool) or not isinstance(val, int) or val <= 0:
                 raise ValueError(f"tws.{name} must be a positive integer, got {val!r}")
+        if self.fixed_stride_tokens is not None and (
+            isinstance(self.fixed_stride_tokens, bool)
+            or not isinstance(self.fixed_stride_tokens, int)
+            or self.fixed_stride_tokens <= 0
+        ):
+            raise ValueError(f"tws.fixed_stride_tokens must be None or a positive integer, got {self.fixed_stride_tokens!r}")
         if isinstance(self.comma_min_chars, bool) or not isinstance(self.comma_min_chars, int) or self.comma_min_chars < 0:
             raise ValueError(f"tws.comma_min_chars must be a non-negative integer, got {self.comma_min_chars!r}")
         if isinstance(self.opener_grace_tokens, bool) or not isinstance(self.opener_grace_tokens, int) or self.opener_grace_tokens < 0:

@@ -1,0 +1,32 @@
+# B2-Think (Native Single-Stream): ASR text -> Qwen3.8-27B on local vLLM with thinking enabled.
+# True TWS-OFF (think-then-speak) control paired against b2_local_qwen38_tws (inline_think),
+# mirroring b5_realtime1_thinker.yaml so FDB and live evaluations never mix No-Think with TWS.
+name: b2_local_qwen38_think
+mode: cascade
+server:
+  script: scripts/serve_local_llm.sh
+  gpu: 0
+  port: 18882
+  gmu: 0.40
+  env: {MODEL: Qwen/Qwen3.8-27B, SERVED_NAME: qwen3.8-27b}
+backend:
+  base_url: http://127.0.0.1:18882/v1
+  model: qwen3.8-27b
+  api_key_env: null
+  supports_audio: false
+  connect_timeout_s: 3
+  read_timeout_s: 60
+  extra_body:
+    chat_template_kwargs: {enable_thinking: true}
+sampling_keys: [temperature, top_p, top_k, repetition_penalty, seed]
+reminder_role: user
+language_enforcement:
+  regex: false
+asr:
+  socket: null                # W1a ASR worker (BRAIN_ASR_SOCKET); requests may carry user_text instead
+normalize: true
+max_concurrency: 8
+max_tokens_floor: 2048        # thinking budget + spoken reply in single-stream mode
+strip_think_tags: true        # defensive guard if served without --reasoning-parser qwen3
+stop: ["\n\n\n"]
+warmup: false

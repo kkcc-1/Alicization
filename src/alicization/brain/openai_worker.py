@@ -133,6 +133,9 @@ class BrainConfig:
     max_tokens_floor: int = 0                   # minimum token budget (for reasoning models where budget includes thoughts)
     reasoning_effort: str | None = None         # optional OpenAI/DeepSeek reasoning_effort ("minimal"|"low"|"medium"|"high"|"max")
     strip_think_tags: bool = False              # strip inline <think>...</think> blocks from streamed content
+    prompt_prefills_think_open: bool = False    # True when chat template prefills <think> without a server reasoning parser (e.g. Ming-3.0)
+    audio_format: str = "input_audio"           # "input_audio" (Qwen/RT1) | "audio_url" (Bailing/Ming-3.0)
+    system_suffix: str = ""                     # optional suffix appended to system prompt (e.g. "detailed thinking on" for Ming KV alignment)
     pass_reasoning_content: bool = False        # echo reasoning_content back on same-turn assistant tool_calls (DeepSeek thinking mode)
     tws: TwsConfig = field(default_factory=TwsConfig)  # Training-Free Think-While-Speaking dual-stream config
 
@@ -167,6 +170,9 @@ class BrainConfig:
             max_tokens_floor=int(d.get("max_tokens_floor", 0)),
             reasoning_effort=d.get("reasoning_effort"),
             strip_think_tags=bool(d.get("strip_think_tags", False)),
+            prompt_prefills_think_open=bool(d.get("prompt_prefills_think_open", False)),
+            audio_format=str(d.get("audio_format") or "input_audio"),
+            system_suffix=str(d.get("system_suffix") or ""),
             pass_reasoning_content=bool(d.get("pass_reasoning_content", False)),
             tws=TwsConfig.from_dict(d.get("tws")),
 )
@@ -187,8 +193,16 @@ def load_audio(req: dict[str, Any]) -> np.ndarray | None:
     else:
         return None
     if sr != 16000:
-        n = int(round(len(a) * 16000 / sr))
-        a = np.interp(np.linspace(0, len(a) - 1, n), np.arange(len(a)), a).astype(np.float32)
+        import math
+        from scipy.signal import resample, resample_poly
+
+        g = math.gcd(int(sr), 16000)
+        up, down = 16000 // g, int(sr) // g
+        if up <= 2048 and down <= 2048:
+            a = resample_poly(a.astype(np.float64), up, down).astype(np.float32)
+        else:
+            n = max(1, int(round(len(a) * 16000 / sr)))
+            a = resample(a.astype(np.float64), n).astype(np.float32)
     return a
 
 
@@ -640,7 +654,7 @@ class OpenAIBrainWorker:
         prompts = PHRASE_PROMPTS if req["op"] == "phrase" else ASR_PROMPTS
         from alicization.brain.chat_messages import audio_part
         msgs = [{"role": "system", "content": prompts.get(lang, prompts["ja"])},
-                {"role": "user", "content": [audio_part(audio)]}]
+                {"role": "user", "content": [audio_part(audio, audio_format=self.cfg.audio_format)]}]
         default_max = 16 if req["op"] == "phrase" else self.cfg.asr_max_new_tokens
         body = self.chat.body(msgs, max_tokens=int(req.get("max_new_tokens", default_max)), temperature=0.0)
         text = ""
@@ -899,6 +913,8 @@ class OpenAIBrainWorker:
             reminder_role=self.cfg.reminder_role,
             tool_note=tool_note,
             include_reasoning=self.cfg.pass_reasoning_content,
+            audio_format=self.cfg.audio_format,
+            system_suffix=self.cfg.system_suffix,
         )
         turn_ctx = TurnContext(
             messages=msgs,
@@ -1007,7 +1023,9 @@ class OpenAIBrainWorker:
                      if self.cfg.tool_note == DEFAULT_TOOL_NOTE else self.cfg.tool_note)
         msgs = build_messages(req, user_text=user_text, audio16k=send_audio, reminder_role=self.cfg.reminder_role,
                               tool_note=tool_note, assistant_prefix=prefix,
-                              include_reasoning=self.cfg.pass_reasoning_content)
+                              include_reasoning=self.cfg.pass_reasoning_content,
+                              audio_format=self.cfg.audio_format,
+                              system_suffix=self.cfg.system_suffix)
         params = self._params(req, tools)
         if eff_tool_choice is not None and (tools or eff_tool_choice == "none"):
             params["tool_choice"] = eff_tool_choice
@@ -1033,6 +1051,8 @@ class OpenAIBrainWorker:
             if self.cfg.strip_think_tags
             else None
         )
+        if pub_filt is not None and self.cfg.prompt_prefills_think_open:
+            pub_filt.push(THINK_OPEN)
         filt = ToolTextFilter()
         acc = ToolCallAccumulator()
         st["prep_ms"] = (time.monotonic() - t0) * 1000

@@ -29,6 +29,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import collections
+import dataclasses
 import logging
 import time
 from dataclasses import dataclass, field
@@ -125,6 +126,8 @@ class AddrTurn:
     conf: dict[str, Any] | None = None          # ... its asr_conf frame (status, mean_logprob, ...)
     t_conf: float | None = None                 # ... when it came
     bg_exempt: str | None = None                # (speaker.quieter_db) why background_level did not apply (short_answer)
+    audio_mode: bool = False                    # pure-audio zero-ASR addressee gate (no external ASR transcript)
+    skip_audio_judge: bool = False              # Turn-1 fast path (require_her_prev + no profile): skip LLM call
 
 
 # _cancel_generation reasons that mean "the user (or someone) went on talking before the reply made a sound"
@@ -189,10 +192,30 @@ class AddresseeHooks:
             if h is not None:
                 h.dedupe_user_commits = True     # one memory row per user turn (harness/runtime.on_history_item)
 
-    def _addr_active(self) -> bool:
-        """Gate this user turn: on, a cascade brain that transcribes the turn itself, not an audio brain."""
+    def _addr_has_external_asr(self) -> bool:
+        """True when an external ASR worker (not the main brain) is configured and available."""
+        t = getattr(getattr(self, "cfg", None), "transcriber", None) or "main"
+        if t == "main":
+            return False
+        if t == "overlap":
+            return getattr(self, "overlap", None) is not None
+        return True
+
+    def _addr_is_audio_mode(self) -> bool:
+        """True when pure-audio zero-ASR addressee gating is active for the current non-transcribing audio brain."""
         return (self._addr is not None and getattr(self, "brain_ab", None) is None
-                and bool(getattr(self, "_reply_transcripts", False)))
+                and not getattr(self, "_reply_transcripts", False) and bool(self._addr.cfg.audio_mode))
+
+    def _addr_active(self) -> bool:
+        """Gate this user turn: cascade brain that transcribes itself, audio brain in pure-audio zero-ASR mode,
+        or audio brain with external ASR when ``controller.addressee.allow_audio_brain`` is enabled."""
+        if self._addr is None or getattr(self, "brain_ab", None) is not None:
+            return False
+        if getattr(self, "_reply_transcripts", False):
+            return True
+        if self._addr.cfg.audio_mode:
+            return True
+        return bool(self._addr.cfg.allow_audio_brain and self._addr_has_external_asr())
 
     # ------------------------------------------------------------------ T1: turn end
     def _addr_note_turn_end(self) -> None:
@@ -277,6 +300,26 @@ class AddresseeHooks:
                  voiced_s=st.voiced_s, during_her=st.during_her, hold_ref=getattr(self, "_held", None))
         st.spk_task = asyncio.create_task(self._addr_speaker(st))
         st.spk_task.add_done_callback(lambda _t: st.changed.set())
+        if self._addr_is_audio_mode():
+            a = self._addr
+            c = a.cfg
+            st.audio_mode = True
+            st.status = "audio"
+            st.t_transcript = st.t0
+            st.held = getattr(self, "_held", None) is not None
+            # Turn-1 fast path: no prior assistant line and no speaker profile yet -> fuse_decide always passes
+            # (first_turn_pass), so avoid unnecessary LLM contention while CAM++ still learns the main profile.
+            if not st.her_prev and c.judge.require_her_prev and not a.profile.ready and not st.held:
+                st.skip_audio_judge = True
+            else:
+                st.judge_mode = c.judge_start_held if st.held else c.judge_start
+                if st.judge_mode == "first_clause":
+                    st.judge_timer = asyncio.get_running_loop().call_later(
+                        c.judge_start_max_ms / 1000.0, self._addr_start_judge, st, "max_wait")
+                else:
+                    self._addr_start_judge(st, "audio")
+            st.got_transcript.set()
+            st.changed.set()
         st.run_task = asyncio.create_task(self._addr_run(st))
 
     async def _addr_speaker(self, st: AddrTurn) -> None:
@@ -290,6 +333,8 @@ class AddresseeHooks:
     # ------------------------------------------------------------------ transcript frames from the brain
     def _addr_request_fields(self, resp: Any, extra: dict[str, Any]) -> None:
         """_respond_once: the cascade brain sends its transcript early (and the earfix correction, unclear / empty)."""
+        if not getattr(self, "_reply_transcripts", False):
+            return
         st = self._addr.turns.get(resp.turn_id) if self._addr is not None else None
         if st is None:
             return
@@ -357,8 +402,11 @@ class AddresseeHooks:
             st.changed.set()
 
     def _addr_start_judge(self, st: AddrTurn, why: str) -> None:
-        """Send the content judge for this turn, once: on the corrected words when the earfix correction is in."""
-        if st.t_judge_start is not None or st.decided.is_set() or not (st.fixed or st.text):
+        """Send the content judge for this turn, once: on the corrected words when the earfix correction is in,
+        or directly on raw 16 kHz audio in pure-audio zero-ASR mode."""
+        has_text = bool(st.fixed or st.text)
+        has_audio = bool(st.audio_mode and not st.skip_audio_judge and st.audio is not None and len(st.audio) > 0)
+        if st.t_judge_start is not None or st.decided.is_set() or not (has_text or has_audio):
             return
         st.t_judge_start = time.monotonic()
         st.judge_start_why = why
@@ -385,6 +433,16 @@ class AddresseeHooks:
 
     async def _addr_judge(self, st: AddrTurn, text: str) -> tuple[float | None, dict[str, Any]]:
         a = self._addr
+        if st.audio_mode and not text:
+            lang = getattr(self.cfg, "reply_language", None) or getattr(self.cfg, "input_language", None) or "en"
+            names = self._addr_names(lang)
+            audio = st.audio
+            if st.joined is not None and st.join_audio is not None:
+                gap = np.zeros(int(0.3 * UPLINK_RATE), np.float32)
+                audio = np.concatenate([np.asarray(st.join_audio, np.float32), gap, np.asarray(st.audio, np.float32)])
+            it = JudgeInput(text="", audio=audio, her_prev=cut_prev(st.her_prev, a.cfg.judge.prev_max_chars),
+                            during_her=st.during_her, name=names[0] if names else "")
+            return await a.judge.judge(it)
         lang = text_language(text)
         names = self._addr_names(lang)
         if st.joined is not None:
@@ -399,8 +457,27 @@ class AddresseeHooks:
                         hist=hist, name=names[0] if names else "")
         return await a.judge.judge(it)
 
+    async def _addr_classify_overlap_audio(self, audio: np.ndarray) -> tuple[dict[str, float] | None, dict[str, Any]]:
+        """Zero-ASR 3-way audio classification (backchannel / not_addressed / interrupt) during active playback."""
+        a = self._addr
+        if a is None or audio is None or len(audio) == 0:
+            return None, {"error": "empty"}
+        lang = getattr(self.cfg, "reply_language", None) or getattr(self.cfg, "input_language", None) or "en"
+        names = self._addr_names(lang)
+        it = JudgeInput(text="", audio=audio, her_prev=cut_prev(self._addr_her_prev(), a.cfg.judge.prev_max_chars),
+                        during_her=True, name=names[0] if names else "")
+        _p, info = await a.judge.judge(it)
+        probs = info.get("audio_probs") if isinstance(info, dict) else None
+        return (dict(probs) if isinstance(probs, dict) else None), info
+
     # ------------------------------------------------------------------ the decision
     def _addr_judge_ready(self, st: AddrTurn) -> bool:
+        if st.audio_mode:
+            if st.skip_audio_judge:
+                return True
+            if st.t_judge_start is None:
+                return False
+            return st.raw_task is not None and st.raw_task.done()
         if not st.text:
             return True
         if st.t_judge_start is None:
@@ -591,7 +668,7 @@ class AddresseeHooks:
         c = self._addr.cfg
         if st.t_judge_start is not None:
             base = st.t_judge_start
-        elif st.text and st.judge_mode == "first_clause":
+        elif (st.text or (st.audio_mode and not st.skip_audio_judge)) and st.judge_mode == "first_clause":
             base = st.t_transcript + c.judge_start_max_ms / 1000.0
         else:
             base = st.t_transcript
@@ -616,15 +693,26 @@ class AddresseeHooks:
         match = self._addr_match(st)
         fix_r, raw_r = self._addr_result(st.fix_task), self._addr_result(st.raw_task)
         judged = fix_r if fix_r is not None else raw_r
-        source = "fixed" if fix_r is not None else ("raw" if raw_r is not None else None)
+        source = "fixed" if fix_r is not None else (("audio" if st.audio_mode else "raw") if raw_r is not None else None)
         p, jinfo = (judged if judged is not None else (None, {}))
         text = (st.fixed or st.text) if source != "raw" else st.text
         if source is None:
             text = st.fixed or st.text
-        judge_timed_out = bool(st.text) and p is None and (timed_out or (judged is None))
-        has_words = bool(text)
+        has_audio = bool(st.audio_mode and st.audio is not None and len(st.audio) > 0)
+        judge_timed_out = bool(st.text or (has_audio and not st.skip_audio_judge)) and p is None and (timed_out or (judged is None))
+        has_words = bool(text) or has_audio
         resays = a.repeat.hits
-        strict = a.cfg.thresholds.strict(resays)
+        eff_th = (
+            dataclasses.replace(
+                a.cfg.thresholds,
+                strict_p=a.cfg.audio_strict_p,
+                strict_p_after_resay=a.cfg.audio_strict_p,
+                strict_p_idle_main=None,
+            )
+            if st.audio_mode
+            else a.cfg.thresholds
+        )
+        strict = eff_th.strict(resays)
         level = _level_db(st.audio)
         if st.joined is not None and st.join_level is not None:
             level = st.join_level if level is None else max(level, st.join_level)
@@ -656,7 +744,7 @@ class AddresseeHooks:
             addressed, rule, register = False, "background_level", False
         else:
             lang = text_language(text)
-            rep = a.repeat.check(now, text, st.emb, self._addr_names(lang), st.merged_from) if has_words else None
+            rep = a.repeat.check(now, text, st.emb, self._addr_names(lang), st.merged_from) if bool(text) else None
             if rep is not None:
                 addressed, rule, register = True, "resay_pass", insisted
             elif self._addr_repair_pass(text, match.label):
@@ -688,9 +776,9 @@ class AddresseeHooks:
                         }
                 addressed, rule, register = fuse_decide(
                     label, p, has_words=has_words, judge_timed_out=judge_timed_out,
-                    multi_party=a.cfg.multi_party, th=a.cfg.thresholds, resays=resays, her_prev=bool(st.her_prev),
+                    multi_party=a.cfg.multi_party, th=eff_th, resays=resays, her_prev=bool(st.her_prev),
                     require_her_prev=a.cfg.judge.require_her_prev, idle=not st.during_her,
-                    clarify=a.cfg.thresholds.clarify_pass and self._addr_clarify(st))
+                    clarify=eff_th.clarify_pass and self._addr_clarify(st))
         held = getattr(self, "_held", None) is not None
         held_ref = getattr(self, "_held", None)     # (resume_evidence: the hold may go / change during the look)
         resume_why = None
@@ -699,8 +787,8 @@ class AddresseeHooks:
             decision = "respond"
             if held:
                 # said to her while a reply is held: the resume side's own rule decides between a backchannel she
-                # talks on over and a real turn (core/resume.py _resume_default_rule)
-                decision, resume_why = self._addr_held_rule(st, held_text)
+                # talks on over and a real turn (core/resume.py _resume_default_rule), or pure-audio 3-way probs
+                decision, resume_why = self._addr_held_rule(st, held_text, jinfo)
                 if getattr(self, "_ovl2", None) is not None:   # controller.overlap2: the second look on held turns
                     decision, resume_why = await self._ovl2_t1(
                         {"turn_id": st.turn_id, "text": text, "status": "ok" if text else (st.status or "empty"),
@@ -732,6 +820,8 @@ class AddresseeHooks:
             "turn_id": st.turn_id, "decision": decision, "addressed": addressed, "rule": rule,
             "p_addressed": None if p is None else round(p, 5), "judge_source": source, "judge_text": text,
             "judge_ms": jinfo.get("ms"), "judge_error": jinfo.get("error"),
+            **({"audio_probs": jinfo["audio_probs"]} if jinfo.get("audio_probs") else {}),
+            **({"audio_mode": True} if st.audio_mode else {}),
             "p_raw": None if raw_r is None or raw_r[0] is None else round(raw_r[0], 5),
             "speaker": label if downgraded else match.label, "speaker_sim": None if match.sim is None else round(match.sim, 4),
             **({"speaker_raw": match.label, "speaker_downgraded": True} if downgraded else {}),
@@ -842,8 +932,17 @@ class AddresseeHooks:
         from alicization.repair.detect import explicit
         return explicit(text, None) is not None
 
-    def _addr_held_rule(self, st: AddrTurn, text: str) -> tuple[str, str]:
-        """An addressed turn while a reply is held: (resume | respond, why) by the resume side's default rule."""
+    def _addr_held_rule(self, st: AddrTurn, text: str, jinfo: dict[str, Any] | None = None) -> tuple[str, str]:
+        """An addressed turn while a reply is held: (resume | respond, why) by the resume side's default rule,
+        or by the 3-way audio probabilities in pure-audio zero-ASR mode."""
+        if st.audio_mode and not text:
+            ap = (jinfo or {}).get("audio_probs")
+            if isinstance(ap, dict):
+                pa = float(ap.get("backchannel", 0.0))
+                pc = float(ap.get("interrupt", 0.0))
+                if pa > pc and pa >= self._addr.cfg.audio_backchannel_p:
+                    return "resume", "audio_backchannel"
+            return "respond", "audio_addressed"
         fn = getattr(self, "_resume_default_rule", None)
         if fn is None:
             return "respond", "no_resume_rule"

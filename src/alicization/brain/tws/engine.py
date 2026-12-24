@@ -11,7 +11,7 @@ Coordinates Formulation (F) and Articulation (A) on a single unmodified local mo
     forks from F's current prefix to speak short, settled clauses while F keeps thinking in parallel.
     Every speculative read and probe races against F termination so completed F answers never stall.
   * In-place final continuation (Path B): once F finishes after A has spoken speculatively (or hits
-    ``max_think_tokens``), F is cancelled cleanly, optional ``correct_said`` runs if enabled, and A
+    ``max_think_tokens``), F is cancelled cleanly and A
     continues from F's finished thinking + already-spoken prefix so nothing is repeated and the final
     reasoning conclusion (or tool call) completes cleanly.
 """
@@ -36,8 +36,6 @@ from alicization.brain.tws.backends import (
 )
 from alicization.brain.tws.config import TwsConfig
 from alicization.brain.tws.pace import (
-    CONFLICT_CHECK,
-    CORRECTION_ASK,
     FINAL_NOTE,
     FINAL_NOTE_AFTER_OPENER,
     FINAL_NOTE_TOOLS,
@@ -80,7 +78,6 @@ EventCallback = Callable[[str, dict[str, Any]], Awaitable[None]]
 NormalizerFn = Callable[[str, str], str]
 
 GATE_SAID_CHARS = 120
-CORRECTION_MAX_TOKENS = 64
 
 _TOKEN_SPAN_RE = re.compile(
     r"[\u3040-\u30ff\u3400-\u9fff]|[A-Za-z0-9]+|[^\u3040-\u30ff\u3400-\u9fffA-Za-z0-9]+"
@@ -489,6 +486,109 @@ async def _await_cancelable(
     return outcome
 
 
+def extract_usage_tokens(usage: dict[str, Any] | None) -> dict[str, int] | None:
+    """Extract normalized prompt / cached / uncached-prefill / completion token counts from OpenAI/vLLM usage."""
+    if not isinstance(usage, dict):
+        return None
+    pt_raw = usage.get("prompt_tokens")
+    ct_raw = usage.get("completion_tokens")
+    if pt_raw is None and ct_raw is None:
+        return None
+    prompt_tokens = max(0, int(pt_raw or 0))
+    completion_tokens = max(0, int(ct_raw or 0))
+    details = usage.get("prompt_tokens_details")
+    cached_raw: Any = None
+    if isinstance(details, dict) and details.get("cached_tokens") is not None:
+        cached_raw = details.get("cached_tokens")
+    elif usage.get("cached_tokens") is not None:
+        cached_raw = usage.get("cached_tokens")
+    elif usage.get("prompt_cache_hit_tokens") is not None:
+        cached_raw = usage.get("prompt_cache_hit_tokens")
+    has_cached = cached_raw is not None
+    cached_tokens = min(prompt_tokens, max(0, int(cached_raw or 0))) if has_cached else 0
+    uncached = max(0, prompt_tokens - cached_tokens)
+    return {
+        "prompt_tokens": prompt_tokens,
+        "cached_tokens": cached_tokens,
+        "uncached_prefill_tokens": uncached,
+        "completion_tokens": completion_tokens,
+        "cached_reported": 1 if has_cached else 0,
+    }
+
+
+class _UsageAccumulator:
+    """Accumulates per-call OpenAI/vLLM token & KV prefix cache usage across F and A streams."""
+
+    def __init__(self) -> None:
+        self.f_prompt = 0
+        self.f_cached = 0
+        self.f_uncached = 0
+        self.f_completion = 0
+        self.f_calls = 0
+        self.f_cached_reported = 0
+        self.a_prompt = 0
+        self.a_cached = 0
+        self.a_uncached = 0
+        self.a_completion = 0
+        self.a_calls = 0
+        self.a_cached_reported = 0
+        self._seen_ids: set[int] = set()
+
+    def record(self, stream_kind: str, usage: dict[str, Any] | None) -> dict[str, int] | None:
+        if usage is None or id(usage) in self._seen_ids:
+            return None
+        parsed = extract_usage_tokens(usage)
+        if parsed is None:
+            return None
+        self._seen_ids.add(id(usage))
+        if stream_kind == "formulation":
+            self.f_prompt += parsed["prompt_tokens"]
+            self.f_cached += parsed["cached_tokens"]
+            self.f_uncached += parsed["uncached_prefill_tokens"]
+            self.f_completion += parsed["completion_tokens"]
+            self.f_calls += 1
+            self.f_cached_reported += parsed["cached_reported"]
+        else:
+            self.a_prompt += parsed["prompt_tokens"]
+            self.a_cached += parsed["cached_tokens"]
+            self.a_uncached += parsed["uncached_prefill_tokens"]
+            self.a_completion += parsed["completion_tokens"]
+            self.a_calls += 1
+            self.a_cached_reported += parsed["cached_reported"]
+        return parsed
+
+    def summary(self, *, a_model_calls: int = 0) -> dict[str, Any]:
+        tot_prompt = self.f_prompt + self.a_prompt
+        tot_cached = self.f_cached + self.a_cached
+        tot_uncached = self.f_uncached + self.a_uncached
+        tot_comp = self.f_completion + self.a_completion
+        a_hit = round(self.a_cached / self.a_prompt, 4) if (self.a_prompt > 0 and self.a_cached_reported > 0) else None
+        tot_hit = round(tot_cached / tot_prompt, 4) if (tot_prompt > 0 and (self.f_cached_reported + self.a_cached_reported) > 0) else None
+        extra_ratio = round(self.a_uncached / self.f_prompt, 4) if (self.f_prompt > 0 and self.a_calls > 0) else None
+        return {
+            "f_usage_calls": self.f_calls,
+            "a_usage_calls": self.a_calls,
+            "a_calls_without_usage": max(0, int(a_model_calls) - self.a_calls),
+            "f_prompt_tokens": self.f_prompt,
+            "f_cached_tokens": self.f_cached,
+            "f_uncached_prefill_tokens": self.f_uncached,
+            "f_completion_tokens": self.f_completion,
+            "a_prompt_tokens": self.a_prompt,
+            "a_cached_tokens": self.a_cached,
+            "a_uncached_prefill_tokens": self.a_uncached,
+            "a_completion_tokens": self.a_completion,
+            "total_prompt_tokens": tot_prompt,
+            "total_cached_tokens": tot_cached,
+            "total_uncached_prefill_tokens": tot_uncached,
+            "total_completion_tokens": tot_comp,
+            "cached_reported_calls": self.f_cached_reported + self.a_cached_reported,
+            "kv_cache_hit_rate": tot_hit,
+            "a_kv_cache_hit_rate": a_hit,
+            "extra_prefill_tokens": self.a_uncached,
+            "extra_prefill_ratio_vs_f": extra_ratio,
+        }
+
+
 class PlaybackMonitor:
     """Tracks real downlink audio watermark fed by DuplexController + local in-flight clause estimates."""
 
@@ -502,13 +602,33 @@ class PlaybackMonitor:
         self.controller_seen_clauses = 0
         self._local_emitted: dict[int, tuple[float, float]] = {}  # clause_index -> (t_emit, est_s)
         self._fallback_play_end = 0.0
+        self._fallback_gaps_s: list[float] = []
+        self._emit_count = 0
         self.changed = asyncio.Event()
 
     def on_emit(self, clause_index: int, text: str) -> None:
         now = self.clock()
         est = _estimate_speech_seconds(text, self.seconds_per_char)
+        if self._emit_count > 0:
+            gap = max(0.0, now - self._fallback_play_end)
+            self._fallback_gaps_s.append(round(gap, 4))
+        self._emit_count += 1
         self._local_emitted[clause_index] = (now, est)
         self._fallback_play_end = max(self._fallback_play_end, now) + est
+
+    def rebuffer_metrics(self) -> dict[str, Any]:
+        """Return inter-segment playback gap / rebuffering summary for this turn."""
+        gaps = list(self._fallback_gaps_s)
+        stalls_10ms = [g for g in gaps if g > 0.01]
+        stalls_100ms = [g for g in gaps if g > 0.10]
+        return {
+            "transitions": len(gaps),
+            "rebuffer_events": len(stalls_10ms),
+            "rebuffer_events_100ms": len(stalls_100ms),
+            "rebuffer_gap_total_s": round(sum(stalls_10ms), 4),
+            "rebuffer_gap_max_s": round(max(gaps), 4) if gaps else 0.0,
+            "inter_segment_gaps_s": gaps,
+        }
 
     def update_from_controller(self, state: dict[str, Any]) -> None:
         self.has_controller_ack = True
@@ -660,8 +780,8 @@ class TwsTurnEngine:
         seen_call_ids: set[str] = set()
         speech_boundary_signaled = False
         usage_last: dict[str, Any] | None = None
+        usage_acc = _UsageAccumulator()
         calls_log: list[dict[str, Any]] = []
-        said_check_log: dict[str, Any] | None = None
         finish_reason: str | None = None
 
         f_still_thinking: Callable[[], bool] = lambda: True
@@ -807,6 +927,11 @@ class TwsTurnEngine:
         ) -> list[dict[str, Any]]:
             out: list[dict[str, Any]] = []
             local_seen = set(seen_call_ids)
+            reserved_ids = set(local_seen)
+            for c in calls:
+                if isinstance(c, dict) and c.get("id"):
+                    reserved_ids.add(str(c["id"]))
+            synth_seq = len(emitted_calls)
             for c in calls:
                 if not isinstance(c, dict):
                     continue
@@ -814,11 +939,19 @@ class TwsTurnEngine:
                 args_val = c.get("arguments")
                 if not isinstance(name, str) or not name.strip() or not isinstance(args_val, dict):
                     continue
-                if not all_json_values_finite(args_val):
+                if c.get("error") or not all_json_values_finite(args_val):
                     continue
                 if enforce_offered and name.strip() not in offered_tools:
                     continue
-                cid = str(c.get("id") or f"call_tws_{len(emitted_calls) + len(out)}")
+                raw_cid = str(c.get("id") or "").strip()
+                if raw_cid:
+                    cid = raw_cid
+                else:
+                    while f"call_tws_{synth_seq}" in reserved_ids:
+                        synth_seq += 1
+                    cid = f"call_tws_{synth_seq}"
+                    synth_seq += 1
+                    reserved_ids.add(cid)
                 if cid in local_seen:
                     continue
                 local_seen.add(cid)
@@ -924,6 +1057,7 @@ class TwsTurnEngine:
                         piece: StreamPiece = val
                         if piece.usage:
                             usage_last = piece.usage
+                            usage_acc.record("answer", piece.usage)
                         add_t = _piece_text_tokens(piece)
                         if add_t > 0:
                             toks_acc += add_t
@@ -1019,7 +1153,7 @@ class TwsTurnEngine:
                 usage=usage_last,
                 metrics=self._build_metrics(
                     t0, ttft_think_ms, first_emit_at, first_substantive_at, think_closed_at,
-                    0, None, opening_chars, calls_log, said_check_log,
+                    0, None, opening_chars, calls_log,
                     think=False,
                     opener_attempted=opener_attempted,
                     opener_emitted=opener_emitted,
@@ -1033,6 +1167,8 @@ class TwsTurnEngine:
                     early_stopped_calls=early_stopped_calls,
                     speech_segments=len(emitted_clauses),
                     cancel_cleanup_timed_out=cleanup_state["timed_out"],
+                    kv_cache_usage=usage_acc.summary(a_model_calls=a_model_calls),
+                    rebuffering=monitor.rebuffer_metrics(),
                 ),
             )
 
@@ -1055,6 +1191,7 @@ class TwsTurnEngine:
         f_stream_entered = False
         f_stream_active = False
         f_stream_completed = False
+        f_closing = False
         f_stream_cancelled_counted = False
         f_progress = asyncio.Event()
         f_think_done = asyncio.Event()
@@ -1160,14 +1297,28 @@ class TwsTurnEngine:
             )
             return False
 
+        def _notify_f_closed(ts: float) -> None:
+            cb = getattr(self.backend, "on_formulation_closed", None)
+            if callable(cb):
+                cb(ctx, ts)
+
         async def _run_formulation() -> None:
             nonlocal f_tokens, f_char_len, f_closed_by, f_error, f_stream_entered, f_stream_active
-            nonlocal f_stream_completed, f_stream_cancelled_counted, cancelled_model_calls
+            nonlocal f_stream_completed, f_closing, f_stream_cancelled_counted, cancelled_model_calls
             nonlocal ttft_think_ms, think_closed_at, usage_last, think_overshoot_tokens, f_last_progress_at
             f_max_toks = self.cfg.max_think_tokens + _direct_cont_cap()
             awaiting_closure_at_limit = False
             closure_lookahead_frames = 0
             max_closure_lookahead = max(4, len(self.cfg.think_close))
+
+            def _close_f_state(reason: str) -> None:
+                nonlocal f_closed_by, think_closed_at
+                f_closed_by = reason
+                think_closed_at = self.clock()
+                pace.finalize()
+                _notify_f_closed(think_closed_at)
+                f_think_done.set()
+                f_progress.set()
             try:
                 f_stream_entered = True
                 f_stream_active = True
@@ -1180,38 +1331,97 @@ class TwsTurnEngine:
                     timeout_s=abort_s,
                     cleanup_state=cleanup_state,
                 ) as stream:
-                    async for piece in stream:
-                        if cancelled.is_set():
-                            return
-                        if piece.usage:
-                            usage_last = piece.usage
-                        if f_closed_by is None:
-                            r_toks = _piece_reasoning_tokens(piece)
-                            t_toks = (
-                                max(0, int(piece.text_tokens))
-                                if piece.text_tokens is not None
-                                else (
-                                    piece.tokens
-                                    if (piece.text and not piece.reasoning)
-                                    else (estimate_tokens(piece.text) if piece.text else 0)
+                    try:
+                        async for piece in stream:
+                            if cancelled.is_set():
+                                return
+                            if piece.usage:
+                                usage_last = piece.usage
+                                usage_acc.record("formulation", piece.usage)
+                            if f_closed_by is None:
+                                r_toks = _piece_reasoning_tokens(piece)
+                                t_toks = (
+                                    max(0, int(piece.text_tokens))
+                                    if piece.text_tokens is not None
+                                    else (
+                                        piece.tokens
+                                        if (piece.text and not piece.reasoning)
+                                        else (estimate_tokens(piece.text) if piece.text else 0)
+                                    )
                                 )
-                            )
-                            if awaiting_closure_at_limit:
-                                # Bounded closure lookahead at exact max_think_tokens:
-                                # accept zero-token decoder flushes (already counted IDs) and immediately arriving </think>,
-                                # while rejecting ANY additional reasoning tokens beyond budget!
-                                if r_toks > 0:
-                                    think_overshoot_tokens += r_toks
-                                    f_closed_by = "limit"
-                                    think_closed_at = self.clock()
-                                    pace.finalize()
-                                    f_think_done.set()
-                                    f_progress.set()
-                                    return
-                                if piece.reasoning:
-                                    f_thought_parts.append(piece.reasoning)
-                                    f_char_len += len(piece.reasoning)
+                                if awaiting_closure_at_limit:
+                                    # Bounded closure lookahead at exact max_think_tokens:
+                                    # accept zero-token decoder flushes (already counted IDs) and immediately arriving </think>,
+                                    # while rejecting ANY additional reasoning tokens beyond budget!
+                                    if r_toks > 0:
+                                        think_overshoot_tokens += r_toks
+                                        _close_f_state("limit")
+                                        return
+                                    if piece.reasoning:
+                                        f_thought_parts.append(piece.reasoning)
+                                        f_char_len += len(piece.reasoning)
+                                        _record_f_map()
+                                        pace.observe(
+                                            piece.reasoning,
+                                            f_tokens,
+                                            boundary_token_offset=piece.boundary_token_offset,
+                                            pending_dot_token_offset=piece.pending_dot_token_offset,
+                                        )
+                                        f_progress.set()
+                                    if piece.think_closed:
+                                        if piece.finish_reason:
+                                            f_stream_completed = True
+                                        _close_f_state("model")
+                                        if speculative_emitted:
+                                            return
+                                        if piece.text or piece.tool_calls or piece.finish_reason or piece.usage:
+                                            if _enqueue_direct_piece(piece, t_toks):
+                                                return
+                                        continue
+                                    if piece.finish_reason in ("stop", "length"):
+                                        f_stream_completed = True
+                                        _close_f_state("limit")
+                                        return
+                                    closure_lookahead_frames += 1
+                                    if closure_lookahead_frames > max_closure_lookahead:
+                                        _close_f_state("limit")
+                                        return
+                                    continue
+                                if piece.reasoning or r_toks > 0:
+                                    if piece.reasoning and ttft_think_ms is None:
+                                        ttft_think_ms = (self.clock() - t0) * 1000.0
+                                        await on_event("tws_think_start", {"ms": round(ttft_think_ms, 1)})
+                                        if cancelled.is_set():
+                                            return
+                                    remaining_think = self.cfg.max_think_tokens - f_tokens
+                                    if r_toks > remaining_think:
+                                        # Bound coalesced crossing reasoning piece BEFORE appending (R5-P2-08 / R10-P1-09)
+                                        kept_r = ""
+                                        kept_t = 0
+                                        if piece.reasoning and remaining_think > 0:
+                                            kept_r, _ = _truncate_text_to_tokens(piece.reasoning, remaining_think)
+                                            kept_t = estimate_tokens(kept_r) if kept_r else 0
+                                            if kept_t > remaining_think:
+                                                kept_r, kept_t = "", 0
+                                        if kept_r and kept_t > 0:
+                                            f_thought_parts.append(kept_r)
+                                            f_char_len += len(kept_r)
+                                            f_tokens += kept_t
+                                            f_last_progress_at = self.clock()
+                                            _record_f_map()
+                                            pace.observe(kept_r, f_tokens)
+                                            think_overshoot_tokens += max(0, r_toks - kept_t)
+                                        else:
+                                            think_overshoot_tokens += r_toks
+                                        _close_f_state("limit")
+                                        return
+                                    if piece.reasoning:
+                                        f_thought_parts.append(piece.reasoning)
+                                        f_char_len += len(piece.reasoning)
+                                    f_tokens += r_toks
+                                    f_last_progress_at = self.clock()
                                     _record_f_map()
+                                    # Advance Pace on EVERY reasoning-token increment, including empty UTF-8 decoder frames (R6-P2-03, R7-P2-06)
                                     pace.observe(
                                         piece.reasoning,
                                         f_tokens,
@@ -1220,133 +1430,42 @@ class TwsTurnEngine:
                                     )
                                     f_progress.set()
                                 if piece.think_closed:
+                                    # Same-frame natural closure is preserved even when f_tokens == max_think_tokens!
                                     if piece.finish_reason:
                                         f_stream_completed = True
-                                    f_closed_by = "model"
-                                    think_closed_at = self.clock()
-                                    pace.finalize()
-                                    f_think_done.set()
-                                    f_progress.set()
+                                    _close_f_state("model")
                                     if speculative_emitted:
                                         return
                                     if piece.text or piece.tool_calls or piece.finish_reason or piece.usage:
                                         if _enqueue_direct_piece(piece, t_toks):
                                             return
                                     continue
-                                if piece.finish_reason in ("stop", "length"):
-                                    f_stream_completed = True
-                                    f_closed_by = "limit"
-                                    think_closed_at = self.clock()
-                                    pace.finalize()
-                                    f_think_done.set()
-                                    f_progress.set()
-                                    return
-                                closure_lookahead_frames += 1
-                                if closure_lookahead_frames > max_closure_lookahead:
-                                    f_closed_by = "limit"
-                                    think_closed_at = self.clock()
-                                    pace.finalize()
-                                    f_think_done.set()
-                                    f_progress.set()
-                                    return
-                                continue
-                            if piece.reasoning or r_toks > 0:
-                                if piece.reasoning and ttft_think_ms is None:
-                                    ttft_think_ms = (self.clock() - t0) * 1000.0
-                                    await on_event("tws_think_start", {"ms": round(ttft_think_ms, 1)})
-                                    if cancelled.is_set():
+                                if f_tokens >= self.cfg.max_think_tokens:
+                                    if piece.finish_reason in ("stop", "length"):
+                                        f_stream_completed = True
+                                        _close_f_state("limit")
                                         return
-                                remaining_think = self.cfg.max_think_tokens - f_tokens
-                                if r_toks > remaining_think:
-                                    # Bound coalesced crossing reasoning piece BEFORE appending (R5-P2-08 / R10-P1-09)
-                                    kept_r = ""
-                                    kept_t = 0
-                                    if piece.reasoning and remaining_think > 0:
-                                        kept_r, _ = _truncate_text_to_tokens(piece.reasoning, remaining_think)
-                                        kept_t = estimate_tokens(kept_r) if kept_r else 0
-                                        if kept_t > remaining_think:
-                                            kept_r, kept_t = "", 0
-                                    if kept_r and kept_t > 0:
-                                        f_thought_parts.append(kept_r)
-                                        f_char_len += len(kept_r)
-                                        f_tokens += kept_t
-                                        f_last_progress_at = self.clock()
-                                        _record_f_map()
-                                        pace.observe(kept_r, f_tokens)
-                                        think_overshoot_tokens += max(0, r_toks - kept_t)
-                                    else:
-                                        think_overshoot_tokens += r_toks
-                                    f_closed_by = "limit"
-                                    think_closed_at = self.clock()
-                                    pace.finalize()
-                                    f_think_done.set()
-                                    f_progress.set()
+                                    # Allow bounded lookahead for immediately following </think> or zero-token decoder flush
+                                    awaiting_closure_at_limit = True
+                                    continue
+                                if piece.finish_reason in ("stop", "length") and not piece.think_closed:
+                                    f_stream_completed = True
+                                    _close_f_state("limit")
                                     return
-                                if piece.reasoning:
-                                    f_thought_parts.append(piece.reasoning)
-                                    f_char_len += len(piece.reasoning)
-                                f_tokens += r_toks
-                                f_last_progress_at = self.clock()
-                                _record_f_map()
-                                # Advance Pace on EVERY reasoning-token increment, including empty UTF-8 decoder frames (R6-P2-03, R7-P2-06)
-                                pace.observe(
-                                    piece.reasoning,
-                                    f_tokens,
-                                    boundary_token_offset=piece.boundary_token_offset,
-                                    pending_dot_token_offset=piece.pending_dot_token_offset,
-                                )
-                                f_progress.set()
-                            if piece.think_closed:
-                                # Same-frame natural closure is preserved even when f_tokens == max_think_tokens!
+                            else:
                                 if piece.finish_reason:
                                     f_stream_completed = True
-                                f_closed_by = "model"
-                                think_closed_at = self.clock()
-                                pace.finalize()
-                                f_think_done.set()
-                                f_progress.set()
                                 if speculative_emitted:
                                     return
-                                if piece.text or piece.tool_calls or piece.finish_reason or piece.usage:
-                                    if _enqueue_direct_piece(piece, t_toks):
-                                        return
-                                continue
-                            if f_tokens >= self.cfg.max_think_tokens:
-                                if piece.finish_reason in ("stop", "length"):
-                                    f_stream_completed = True
-                                    f_closed_by = "limit"
-                                    think_closed_at = self.clock()
-                                    pace.finalize()
-                                    f_think_done.set()
-                                    f_progress.set()
+                                t_toks = _piece_text_tokens(piece)
+                                if _enqueue_direct_piece(piece, t_toks):
                                     return
-                                # Allow bounded lookahead for immediately following </think> or zero-token decoder flush
-                                awaiting_closure_at_limit = True
-                                continue
-                            if piece.finish_reason in ("stop", "length") and not piece.think_closed:
-                                f_stream_completed = True
-                                f_closed_by = "limit"
-                                think_closed_at = self.clock()
-                                pace.finalize()
-                                f_think_done.set()
-                                f_progress.set()
-                                return
-                        else:
-                            if piece.finish_reason:
-                                f_stream_completed = True
-                            if speculative_emitted:
-                                return
-                            t_toks = _piece_text_tokens(piece)
-                            if _enqueue_direct_piece(piece, t_toks):
-                                return
+                    finally:
+                        f_closing = True
                 # Stream ended cleanly
                 f_stream_completed = True
                 if f_closed_by is None and not cancelled.is_set():
-                    f_closed_by = "limit"
-                    think_closed_at = self.clock()
-                    pace.finalize()
-                    f_think_done.set()
-                    f_progress.set()
+                    _close_f_state("limit")
             except asyncio.CancelledError:
                 if not f_cancel_expected and not cancelled.is_set() and f_error is None:
                     f_error = RuntimeError("formulation task was cancelled unexpectedly")
@@ -1363,6 +1482,7 @@ class TwsTurnEngine:
                 ):
                     f_stream_cancelled_counted = True
                     cancelled_model_calls += 1
+                _notify_f_closed(self.clock())
                 f_think_done.set()
                 f_progress.set()
                 _close_direct_queue()
@@ -1420,135 +1540,6 @@ class TwsTurnEngine:
                     ok = False
                     break
             return ok, "/".join(verdicts), self.clock() - gb, "ok"
-
-        async def _maybe_correct(thought_full: str) -> None:
-            nonlocal said_check_log, sent_pos, a_model_calls, probe_calls, cancelled_model_calls, public_tokens_used
-            if not self.cfg.correct_said or f_closed_by != "model" or not (_has_substantive() or opening_was_model):
-                return
-            if cancelled.is_set():
-                return
-            # Audit ONLY authoritative audible speech the user actually heard
-            said_so_far = _emitted_text().strip()
-            if not said_so_far:
-                return
-            cb = self.clock()
-            q_tpl, want = CONFLICT_CHECK[lang]
-            probe_calls += 1
-            st, val = await _await_cancelable(
-                self.backend.probe_once(ctx, thought=thought_full, question=q_tpl.format(said=said_so_far)),
-                cancelled=cancelled,
-                timeout_s=abort_s,
-                cleanup_state=cleanup_state,
-            )
-            if st == "cancelled":
-                cancelled_model_calls += 1
-                return
-            if st == "child_cancelled":
-                raise RuntimeError("conflict probe was cancelled unexpectedly")
-            if st == "error":
-                raise val
-            verdict = str(val or "")
-            got_v = parse_probe_verdict(verdict, lang)
-            want_v = parse_probe_verdict(want, lang)
-            conflict = got_v is not None and got_v == want_v
-            rec: dict[str, Any] = {
-                "verdict": verdict,
-                "check_s": round(self.clock() - cb, 3),
-                "conflict": conflict,
-            }
-            said_check_log = rec
-            if not conflict or cancelled.is_set():
-                return
-            # Enforce turn-level max_output_tokens on correction generation (RT-P1-11).
-            corr_cap = _cap_public_tokens(CORRECTION_MAX_TOKENS)
-            if corr_cap <= 0:
-                rec["correction_skipped"] = "budget_exhausted"
-                return
-            ab = self.clock()
-            a_model_calls += 1
-            corr_pub_filter = _new_public_filter()
-            corr_chunks: list[str] = []
-            corr_tokens = 0
-            async with _cancel_preserving_aclosing(
-                self.backend.stream_speak(
-                    ctx,
-                    kind="correction",
-                    thought=thought_full,
-                    spoken="",
-                    prompt_note=CORRECTION_ASK[lang].format(said=said_so_far),
-                    max_tokens=corr_cap,
-                    temperature=0.0,
-                ),
-                timeout_s=abort_s,
-                cleanup_state=cleanup_state,
-            ) as stream:
-                ait = stream.__aiter__()
-                while True:
-                    st2, val2 = await _read_next(
-                        ait, cancelled=cancelled, timeout_s=abort_s, cleanup_state=cleanup_state
-                    )
-                    if st2 == "cancelled":
-                        cancelled_model_calls += 1
-                        break
-                    if st2 == "eof":
-                        break
-                    if st2 == "child_cancelled":
-                        raise RuntimeError("correction stream was cancelled unexpectedly")
-                    if st2 == "error":
-                        raise val2
-                    piece: StreamPiece = val2
-                    corr_tokens += _piece_text_tokens(piece)
-                    if piece.text:
-                        clean = corr_pub_filter.push(piece.text)
-                        if clean:
-                            corr_chunks.append(clean)
-                        if corr_pub_filter.in_call or corr_pub_filter.tool_rejected:
-                            break
-                    if corr_tokens >= corr_cap or piece.finish_reason:
-                        break
-            if cancelled.is_set():
-                return
-            tail_cp = corr_pub_filter.flush(drop_partial_tool=True)
-            if tail_cp:
-                corr_chunks.append(tail_cp)
-            corr_text = "".join(corr_chunks).strip()
-            rec["correction_s"] = round(self.clock() - ab, 3)
-            rec["correction"] = corr_text
-            if not corr_text or not speakable(corr_text):
-                return
-            # Discard any unheard retained lexical suffix (e.g. truncated `"inter"` from a prior
-            # mid-call) when a conflict correction supersedes it so the user never hears a dangling
-            # incomplete word fragment in isolation before the correction (R8-P2-05).
-            pipeline.adopt_prefix(_emitted_text())
-            sent_pos = len(pipeline.committed)
-            tail = _emitted_text().rstrip()
-            at_end = bool(tail) and first_sentence_end(tail[-1:], tail[:-1]) >= 0
-            sep = "" if at_end else (" — " if lang == "en" else "——")
-            pipeline.push_downstream(sep + corr_text)
-            pipeline.seal()
-            em_corr = await _release_pipeline(pipeline, drain=True, tokens=max(1, corr_tokens))
-            if em_corr is not None:
-                public_tokens_used += corr_tokens
-            corr_emitted_parts = [em_corr] if em_corr else []
-            calls_log.append({
-                "call": len(calls_log) + 1,
-                "kind": "correction",
-                "reason": "conflict_correction",
-                "think_tokens": f_tokens,
-                "new_tokens": 0,
-                "tokens": corr_tokens,
-                "f_prefix_text": thought_full,
-                "said_prefix": said_so_far,
-                "raw_text": sep + corr_text,
-                "raw_deltas": [sep + corr_text],
-                "ended_by": "cancelled" if cancelled.is_set() else "stop",
-                "started_s": round(ab - t0, 4),
-                "f_prefix_ready_s": round((think_closed_at or f_last_progress_at) - t0, 4),
-                "made_s": round(self.clock() - t0, 4),
-                "seconds": round(self.clock() - ab, 3),
-                "text": _join_emitted_clauses(corr_emitted_parts),
-                "emitted": bool(corr_emitted_parts),
-            })
 
         async def _run_mid_call(reason: str) -> None:
             nonlocal pipeline, sent_pos, a_model_calls, f_preempted_calls, cancelled_model_calls, early_stopped_calls, public_tokens_used
@@ -1632,6 +1623,9 @@ class TwsTurnEngine:
                     if st == "eof":
                         break
                     piece: StreamPiece = val
+                    if piece.usage:
+                        usage_last = piece.usage
+                        usage_acc.record("think", piece.usage)
                     prev_call_tokens = call_tokens
                     add_t = _piece_text_tokens(piece)
                     if add_t > 0:
@@ -2047,15 +2041,18 @@ class TwsTurnEngine:
         f_task.add_done_callback(_on_f_done)
 
         async def _cancel_f_task() -> None:
-            nonlocal f_cancel_expected, f_stream_cancelled_counted, cancelled_model_calls
-            if not f_task.done():
+            nonlocal f_cancel_expected, f_stream_cancelled_counted, cancelled_model_calls, f_error
+            should_cancel = not f_task.done() and (cancelled.is_set() or (not f_stream_completed and not f_closing))
+            if should_cancel:
                 f_cancel_expected = True
-            await _bounded_await_task(
+            settled, _res, f_exc = await _bounded_await_task(
                 f_task,
                 timeout_s=abort_s,
-                cancel_first=(not f_task.done() and not f_stream_completed),
+                cancel_first=should_cancel,
                 cleanup_state=cleanup_state,
             )
+            if settled and isinstance(f_exc, Exception) and f_error is None:
+                f_error = f_exc
             if (
                 cancelled.is_set()
                 and f_stream_entered
@@ -2148,6 +2145,9 @@ class TwsTurnEngine:
                                         o_stream_completed = True
                                         break
                                     piece = val
+                                    if piece.usage:
+                                        usage_last = piece.usage
+                                        usage_acc.record("opener", piece.usage)
                                     o_add = _piece_text_tokens(piece)
                                     otoks += o_add
                                     if piece.text:
@@ -2412,7 +2412,11 @@ class TwsTurnEngine:
                 reason = None if requires_tool else pace.reason(f_tokens)
                 buffered_s, pending_segs = monitor.schedule_state()
                 tau = _current_tau()
-                watermark_ok = (buffered_s <= tau or not _has_substantive()) and pending_segs < self.cfg.max_pending_segments
+                if self.cfg.disable_watermark:
+                    # Internal scheduling ablation: bypass playback watermark & pending-segment gate independently of pacing_mode.
+                    watermark_ok = True
+                else:
+                    watermark_ok = (buffered_s <= tau or not _has_substantive()) and pending_segs < self.cfg.max_pending_segments
                 if reason is not None and watermark_ok and _cap_public_tokens(self.cfg.max_segment_tokens) > 0:
                     await _run_mid_call(reason)
                     continue
@@ -2446,7 +2450,7 @@ class TwsTurnEngine:
                     usage=usage_last,
                     metrics=self._build_metrics(
                         t0, ttft_think_ms, first_emit_at, first_substantive_at, think_closed_at,
-                        f_tokens, f_closed_by, opening_chars, calls_log, said_check_log,
+                        f_tokens, f_closed_by, opening_chars, calls_log,
                         think=True,
                         opener_attempted=opener_attempted,
                         opener_emitted=opener_emitted,
@@ -2461,6 +2465,8 @@ class TwsTurnEngine:
                         speech_segments=len(emitted_clauses),
                         f_token_char_map=list(f_token_char_map),
                         cancel_cleanup_timed_out=cleanup_state["timed_out"],
+                        kv_cache_usage=usage_acc.summary(a_model_calls=a_model_calls),
+                        rebuffering=monitor.rebuffer_metrics(),
                     ),
                 )
 
@@ -2563,7 +2569,7 @@ class TwsTurnEngine:
                         usage=usage_last,
                         metrics=self._build_metrics(
                             t0, ttft_think_ms, first_emit_at, first_substantive_at, think_closed_at,
-                            f_tokens, f_closed_by, opening_chars, calls_log, said_check_log,
+                            f_tokens, f_closed_by, opening_chars, calls_log,
                             think=True,
                             opener_attempted=opener_attempted,
                             opener_emitted=opener_emitted,
@@ -2578,6 +2584,8 @@ class TwsTurnEngine:
                             speech_segments=len(emitted_clauses),
                             f_token_char_map=list(f_token_char_map),
                             cancel_cleanup_timed_out=cleanup_state["timed_out"],
+                            kv_cache_usage=usage_acc.summary(a_model_calls=a_model_calls),
+                            rebuffering=monitor.rebuffer_metrics(),
                         ),
                     )
                 if f_error is not None:
@@ -2631,7 +2639,7 @@ class TwsTurnEngine:
                         usage=usage_last,
                         metrics=self._build_metrics(
                             t0, ttft_think_ms, first_emit_at, first_substantive_at, think_closed_at,
-                            f_tokens, f_closed_by, opening_chars, calls_log, said_check_log,
+                            f_tokens, f_closed_by, opening_chars, calls_log,
                             think=True,
                             opener_attempted=opener_attempted,
                             opener_emitted=opener_emitted,
@@ -2646,9 +2654,14 @@ class TwsTurnEngine:
                             speech_segments=len(emitted_clauses),
                             f_token_char_map=list(f_token_char_map),
                             cancel_cleanup_timed_out=cleanup_state["timed_out"],
+                            kv_cache_usage=usage_acc.summary(a_model_calls=a_model_calls),
+                            rebuffering=monitor.rebuffer_metrics(),
                         ),
                     )
                 if direct_emitted_parts or emitted_calls:
+                    await _cancel_f_task()
+                    if not cancelled.is_set() and f_error is not None:
+                        raise f_error
                     _validate_required_tool_choice()
                     is_cancelled = cancelled.is_set()
                     calls_log.append({
@@ -2681,7 +2694,7 @@ class TwsTurnEngine:
                         usage=usage_last,
                         metrics=self._build_metrics(
                             t0, ttft_think_ms, first_emit_at, first_substantive_at, think_closed_at,
-                            f_tokens, f_closed_by, opening_chars, calls_log, said_check_log,
+                            f_tokens, f_closed_by, opening_chars, calls_log,
                             think=True,
                             opener_attempted=opener_attempted,
                             opener_emitted=opener_emitted,
@@ -2696,6 +2709,8 @@ class TwsTurnEngine:
                             speech_segments=len(emitted_clauses),
                             f_token_char_map=list(f_token_char_map),
                             cancel_cleanup_timed_out=cleanup_state["timed_out"],
+                            kv_cache_usage=usage_acc.summary(a_model_calls=a_model_calls),
+                            rebuffering=monitor.rebuffer_metrics(),
                         ),
                     )
                 # Path A yielded no speakable output and no tool calls: reset pipeline, budget & finish_reason before Path B (RT-P1-12)
@@ -2706,9 +2721,10 @@ class TwsTurnEngine:
 
             # Path B: F closed after speculative speech (or hit max_think_tokens / empty Path A)
             await _cancel_f_task()
+            if not cancelled.is_set() and f_error is not None:
+                raise f_error
 
             thought_full = "".join(f_thought_parts)
-            await _maybe_correct(thought_full)
 
             if not cancelled.is_set():
                 finish_reason = None  # Fresh completion reason for independent Path B generation (RT-P1-12)
@@ -2760,6 +2776,7 @@ class TwsTurnEngine:
                             piece = val
                             if piece.usage:
                                 usage_last = piece.usage
+                                usage_acc.record("final", piece.usage)
                             add_t = _piece_text_tokens(piece)
                             if add_t > 0:
                                 toks_acc += add_t
@@ -2919,6 +2936,7 @@ class TwsTurnEngine:
                                     piece = val
                                     if piece.usage:
                                         usage_last = piece.usage
+                                        usage_acc.record("final_rescue", piece.usage)
                                     add_t = _piece_text_tokens(piece)
                                     if add_t > 0:
                                         r_toks_acc += add_t
@@ -3022,7 +3040,7 @@ class TwsTurnEngine:
                 usage=usage_last,
                 metrics=self._build_metrics(
                     t0, ttft_think_ms, first_emit_at, first_substantive_at, think_closed_at,
-                    f_tokens, f_closed_by, opening_chars, calls_log, said_check_log,
+                    f_tokens, f_closed_by, opening_chars, calls_log,
                     think=True,
                     opener_attempted=opener_attempted,
                     opener_emitted=opener_emitted,
@@ -3037,6 +3055,8 @@ class TwsTurnEngine:
                     speech_segments=len(emitted_clauses),
                     f_token_char_map=list(f_token_char_map),
                     cancel_cleanup_timed_out=cleanup_state["timed_out"],
+                    kv_cache_usage=usage_acc.summary(a_model_calls=a_model_calls),
+                    rebuffering=monitor.rebuffer_metrics(),
                 ),
             )
         finally:
@@ -3053,7 +3073,6 @@ class TwsTurnEngine:
         think_closed_by: str | None,
         opening_chars: int,
         calls_log: list[dict[str, Any]],
-        said_check_log: dict[str, Any] | None,
         *,
         think: bool = True,
         opener_attempted: bool = False,
@@ -3069,6 +3088,8 @@ class TwsTurnEngine:
         speech_segments: int = 0,
         f_token_char_map: list[list[int]] | None = None,
         cancel_cleanup_timed_out: bool = False,
+        kv_cache_usage: dict[str, Any] | None = None,
+        rebuffering: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         overlap_s = 0.0
         if first_substantive_at is not None and think_closed_at is not None and think_closed_at > first_substantive_at:
@@ -3111,6 +3132,8 @@ class TwsTurnEngine:
             "f_token_char_map": f_token_char_map if f_token_char_map is not None else [],
             "calls": calls_log,
         }
-        if said_check_log is not None:
-            out["said_check"] = said_check_log
+        if kv_cache_usage is not None:
+            out["kv_cache_usage"] = kv_cache_usage
+        if rebuffering is not None:
+            out["rebuffering"] = rebuffering
         return out

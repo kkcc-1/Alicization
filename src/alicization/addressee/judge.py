@@ -44,6 +44,22 @@ LINES = {
     "heard": "听到的话：{text}",
 }
 
+# Pure-audio zero-ASR 3-way judge prompt (multilingual EN/ZH/JA): reuses an Audio LLM directly on raw
+# input_audio (1-token logprobs, thinking disabled) without any external ASR transcription step.
+AUDIO_3WAY_SYSTEM = (
+    "You are judging an incoming audio clip for a voice assistant{name_clause}. "
+    "Classify the speaker's audio into ONE category and output ONLY a single letter (A, B, or C):\n"
+    "A = Backchannel / brief acknowledgement to the assistant (such as 'uh-huh', 'yeah', 'mm-hmm', 'okay', 'right', "
+    "'I see', '嗯', '对', 'うん', 'はい', or short laughter) that does NOT ask her to stop speaking.\n"
+    "B = Not addressed to the assistant (talking to another person nearby, on a phone call, talking to a child or pet, "
+    "background speech/TV/radio/chatter, self-talk, or mentioning the assistant to someone else).\n"
+    "C = Directly addressed to the assistant and expects her to stop or respond (a question, request, command, "
+    "correction, objection, topic switch, or answer to her question).\n"
+    "Output ONLY one letter: A, B, or C."
+)
+AUDIO_3WAY_TOKENS = ("A", "B", "C")
+AUDIO_3WAY_LABELS = ("backchannel", "not_addressed", "interrupt")
+
 
 @dataclass
 class JudgeConfig:
@@ -64,6 +80,10 @@ class JudgeConfig:
     # English utterances (Latin script only, >= 3 letters) use these examples instead (None = the same examples for
     # every language, as before); Japanese / Chinese prompts are unchanged byte for byte
     examples_en: list[list[Any]] | None = None
+    # Pure-audio zero-ASR mode: cap audio clip passed to the Audio LLM (seconds) and optional custom system prompt
+    audio_max_s: float = 8.0
+    audio_system: str | None = None
+    audio_format: str = "input_audio"        # "input_audio" (RT1/Qwen) | "audio_url" (Bailing/Ming-3.0)
 
     @classmethod
     def from_mapping(cls, m: dict[str, Any] | None) -> "JudgeConfig":
@@ -81,11 +101,12 @@ class JudgeConfig:
 
 @dataclass
 class JudgeInput:
-    text: str
+    text: str = ""
     her_prev: str = ""
     during_her: bool = False
     hist: list[dict[str, str]] = field(default_factory=list)   # [{role: user|assistant, text}]
     name: str = ""
+    audio: Any = None                                          # optional 16 kHz float32 ndarray for zero-ASR audio judge
 
 
 def _user_message(cfg: JudgeConfig, it: JudgeInput, ctx: str) -> str:
@@ -128,6 +149,49 @@ def build_messages(cfg: JudgeConfig, it: JudgeInput) -> list[dict[str, str]]:
     return msgs
 
 
+def build_audio_messages(cfg: JudgeConfig, it: JudgeInput) -> list[dict[str, Any]]:
+    """Multimodal 3-way (A=backchannel, B=not_addressed, C=interrupt) prompt directly on raw 16 kHz audio."""
+    import numpy as np
+    from alicization.brain.chat_messages import audio_part
+
+    arr = np.asarray(it.audio, dtype=np.float32)
+    max_n = int(max(0.5, float(cfg.audio_max_s or 8.0)) * 16000)
+    if len(arr) > max_n:
+        arr = arr[-max_n:]
+    name_clause = f" named {it.name}" if it.name else ""
+    sys_prompt = (cfg.audio_system or AUDIO_3WAY_SYSTEM).format(name_clause=name_clause, name=it.name or "the assistant")
+    lines: list[str] = []
+    if cfg.context in ("prev", "hist2") and it.her_prev:
+        lines.append(f'Assistant was saying: "{it.her_prev}"')
+    lines.append(
+        "The assistant was still speaking when this audio occurred."
+        if it.during_her
+        else "The assistant had finished speaking and was listening when this audio occurred."
+    )
+    lines.append("Listen to the audio above and classify it as A, B, or C.")
+    return [
+        {"role": "system", "content": sys_prompt},
+        {"role": "user", "content": [audio_part(arr, audio_format=cfg.audio_format), {"type": "text", "text": "\n".join(lines)}]},
+    ]
+
+
+def parse_audio_3way(resp: dict) -> dict[str, float] | None:
+    """{backchannel, not_addressed, interrupt} renormalised over A / B / C from first-token top logprobs."""
+    try:
+        first = resp["choices"][0]["logprobs"]["content"][0]
+    except Exception:
+        return None
+    acc = dict.fromkeys(AUDIO_3WAY_TOKENS, 0.0)
+    for t in first.get("top_logprobs") or [{"token": first.get("token"), "logprob": first.get("logprob")}]:
+        tok = (t.get("token") or "").strip().upper()
+        if tok in acc and t.get("logprob") is not None:
+            acc[tok] += math.exp(t["logprob"])
+    s = sum(acc.values())
+    if s <= 0:
+        return None
+    return {lab: acc[tok] / s for lab, tok in zip(AUDIO_3WAY_LABELS, AUDIO_3WAY_TOKENS)}
+
+
 def parse_p(resp: dict) -> float | None:
     """P(Y) renormalised over Y / N from the first token's top logprobs; 0.5 when neither is among them (params v2);
     None when the response has no logprobs at all."""
@@ -165,18 +229,31 @@ class ContentJudge:
         return self._client
 
     async def judge(self, it: JudgeInput) -> tuple[float | None, dict[str, Any]]:
-        """(P(addressed to her) or None, info {ms, error?})."""
+        """(P(addressed to her) or None, info {ms, error?, mode?, audio_probs?})."""
         t0 = time.perf_counter()
-        if not (it.text or "").strip():
+        has_text = bool((it.text or "").strip())
+        has_audio = it.audio is not None and len(it.audio) > 0
+        if not has_text and not has_audio:
             return None, {"ms": 0.0, "error": "empty"}
-        body = self.cfg.endpoint.body(build_messages(self.cfg, it), max_tokens=1, temperature=0, logprobs=True,
+        use_audio = not has_text and has_audio
+        msgs = build_audio_messages(self.cfg, it) if use_audio else build_messages(self.cfg, it)
+        body = self.cfg.endpoint.body(msgs, max_tokens=1, temperature=0, logprobs=True,
                                       top_logprobs=self.cfg.top_logprobs)
         try:
             r = await llm.post_async(self.cfg.endpoint, body, client=self._http())
         except Exception as e:  # noqa: BLE001 - no verdict
             return None, {"ms": round((time.perf_counter() - t0) * 1000, 1), "error": str(e)[:200]}
+        ms = round((time.perf_counter() - t0) * 1000, 1)
+        if use_audio:
+            probs = parse_audio_3way(r)
+            info: dict[str, Any] = {"ms": ms, "mode": "audio_3way"}
+            if probs is None:
+                info["error"] = "no usable logprobs"
+                return None, info
+            info["audio_probs"] = {k: round(v, 5) for k, v in probs.items()}
+            return max(0.0, min(1.0, 1.0 - probs["not_addressed"])), info
         p = parse_p(r)
-        info: dict[str, Any] = {"ms": round((time.perf_counter() - t0) * 1000, 1)}
+        info = {"ms": ms}
         if p is None:
             info["error"] = "no usable logprobs"
         return p, info

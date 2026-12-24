@@ -250,9 +250,11 @@ class OverlapJudge:
 
     def latin_eligible(self, norm: str, asr_language: str | None, input_language: str,
                        session_language: str | None = None) -> bool:
-        """latin_language: is this (normalized) transcript judged with the Latin-script half?"""
+        """latin_language: is this (normalized) transcript judged with the Latin-script half (or English rules when no model is loaded)?"""
         lat = self.latin_language
-        if not lat or self.model is None or lat not in self.model.langs or not norm or _CJK.search(norm):
+        if not lat or not norm or _CJK.search(norm):
+            return False
+        if self.model is not None and lat not in self.model.langs:
             return False
         min_letters = 1 if input_language == lat else self.latin_min_letters
         if len(_LATIN_LETTER.findall(norm)) < min_letters:
