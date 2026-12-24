@@ -7246,6 +7246,61 @@ class TestTwsSpeakFirst(unittest.IsolatedAsyncioTestCase):
                         on_event=lambda *_a: asyncio.sleep(0),
                     )
 
+            # Option-A R3 P1-2: clean [DONE] yields _SSE_DONE_SENTINEL BEFORE delayed async HTTP cleanup!
+            import contextlib
+            import time
+            from alicization.brain.tws.backends import _SSE_DONE_SENTINEL
+
+            class _SlowCloseSseStream(httpx.AsyncByteStream):
+                def __init__(self, payloads: list[bytes], close_delay_s: float = 0.05) -> None:
+                    self._payloads = payloads
+                    self._close_delay_s = close_delay_s
+                    self.closed_at: float | None = None
+
+                async def __aiter__(self):
+                    for p in self._payloads:
+                        yield p
+
+                async def aclose(self) -> None:
+                    await asyncio.sleep(self._close_delay_s)
+                    self.closed_at = time.monotonic()
+
+            for proto_done in ("vllm_omni_chat", "vllm_completions"):
+                if proto_done == "vllm_omni_chat":
+                    st_ref = _SlowCloseSseStream([
+                        _sse_json({"choices": [{"index": 0, "delta": {"content": "Hi!"}, "finish_reason": None}]}),
+                        b"data: [DONE]\n\n",
+                    ])
+                else:
+                    st_ref = _SlowCloseSseStream([
+                        _sse_json({"choices": [{"index": 0, "text": "Hi!", "finish_reason": None}]}),
+                        b"data: [DONE]\n\n",
+                    ])
+                async with httpx.AsyncClient(
+                    base_url="http://mock-vllm/v1",
+                    transport=httpx.MockTransport(lambda _r, s=st_ref: httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=s)),
+                ) as cl_d:
+                    done_seen_at = None
+                    if proto_done == "vllm_omni_chat":
+                        be_d = VllmOmniAudioBackend(BackendOptions(base_url="http://mock-vllm/v1", model="rt1"), TwsConfig(enabled=True, protocol=proto_done).validate(), client=cl_d)
+                        async with contextlib.aclosing(be_d._stream_chat({"model": "rt1", "messages": [], "stream": True}, emit_done_sentinel=True)) as it_d:
+                            async for _r, _c, _tcs, fr_d, _u in it_d:
+                                if fr_d == _SSE_DONE_SENTINEL:
+                                    done_seen_at = time.monotonic()
+                                    self.assertIsNone(st_ref.closed_at)
+                                    break
+                    else:
+                        be_d = VllmCompletionBackend(BackendOptions(base_url="http://mock-vllm/v1", model="q38"), TwsConfig(enabled=True, protocol=proto_done).validate(), client=cl_d)
+                        async with contextlib.aclosing(be_d._stream_completion({"model": "q38", "prompt": "hi", "stream": True}, emit_done_sentinel=True)) as it_d:
+                            async for _t, fr_d, _u in it_d:
+                                if fr_d == _SSE_DONE_SENTINEL:
+                                    done_seen_at = time.monotonic()
+                                    self.assertIsNone(st_ref.closed_at)
+                                    break
+                    self.assertIsNotNone(done_seen_at)
+                    self.assertIsNotNone(st_ref.closed_at)
+                    self.assertGreater(st_ref.closed_at - done_seen_at, 0.03)
+
 
 if __name__ == "__main__":
     unittest.main()

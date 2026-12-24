@@ -40,6 +40,7 @@ from alicization.brain.tws.spoken import PublicTextFilter, all_json_values_finit
 log = logging.getLogger("tws.backends")
 
 VALID_TERMINAL_FINISH_REASONS = frozenset({"stop", "length", "tool_calls", "function_call"})
+_SSE_DONE_SENTINEL = "__sse_done__"
 _OMNI_CONTROL_TOKENS: tuple[str, ...] = (
     "<|im_start|>",
     "<|im_end|>",
@@ -692,7 +693,12 @@ class VllmCompletionBackend:
                 body[k] = sampling[k]
         return body
 
-    async def _stream_completion(self, body: dict[str, Any]) -> AsyncIterator[tuple[str, str | None, dict[str, Any] | None]]:
+    async def _stream_completion(
+        self,
+        body: dict[str, Any],
+        *,
+        emit_done_sentinel: bool = False,
+    ) -> AsyncIterator[tuple[str, str | None, dict[str, Any] | None]]:
         saw_terminal = False
         gen_active = False
         recorded_terminal = False
@@ -758,6 +764,8 @@ class VllmCompletionBackend:
                             saw_terminal = True
                             _mark_gen_inactive()
                             _record_ok()
+                            if emit_done_sentinel and not saw_choice_finish:
+                                yield "", _SSE_DONE_SENTINEL, None
                             return
                         try:
                             obj = json.loads(data)
@@ -1191,6 +1199,8 @@ class VllmOmniAudioBackend:
     async def _stream_chat(
         self,
         body: dict[str, Any],
+        *,
+        emit_done_sentinel: bool = False,
     ) -> AsyncIterator[tuple[str, str, list[ToolCallDelta], str | None, dict[str, Any] | None]]:
         saw_terminal = False
         gen_active = False
@@ -1257,6 +1267,8 @@ class VllmOmniAudioBackend:
                             saw_terminal = True
                             _mark_gen_inactive()
                             _record_ok()
+                            if emit_done_sentinel and not saw_choice_finish:
+                                yield "", "", [], _SSE_DONE_SENTINEL, None
                             return
                         try:
                             obj = json.loads(data)
