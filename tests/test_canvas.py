@@ -28,7 +28,7 @@ def test_config_defaults_are_off_and_strict():
     assert c["progress"]["min_gap_s"] == 25.0 and c["progress"]["quiet_ms"] == 3000.0
     assert c["steer"] == {"mode": "boundary", "boundary_wait_s": 12.0}
     assert c["progress"]["absent_after_s"] == 180.0 and c["commands"] == {"enabled": True, "write_hold_ms": 1200.0}
-    assert c["runner"] == {"enabled": False, "llm": None, "concurrency": 3, "extra_body": {"enable_thinking": False}}
+    assert c["runner"] == {"enabled": False, "llm": None, "concurrency": 3, "extra_body": None}
     for bad in ({"progress": {"visible_gap_factor": 0}}, {"runner": {"concurrency": 0}}, {"runner": {"nope": 1}},
                 {"runner": {"llm": {"base_url": "http://x", "model": "m", "api_key": "sk-inline"}}},
                 {"commands": {"write_hold_ms": -1}}):

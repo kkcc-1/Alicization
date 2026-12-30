@@ -791,7 +791,11 @@ def test_what_the_browser_said_before_it_was_sent_elsewhere_moves_nothing(tmp_pa
         def said(page, **kw):
             return cs.on_state({"canvas_id": cid, "page": page, "visible": True, "seq": next(seqs), **kw})
 
-        cs.control("present", 1)
+        assert said(2, view=0) is True and cs.state["page"] == 2          # the browser was on page 3, sent nowhere yet
+        cs.control("present", 1)                                          # the first view of the session
+        # what it said before that view reached it ("none yet") is not where the user is, nor a page turn
+        assert cs._view_seq == 1 and said(2, interacted=True, turned=True, view=0) is False
+        assert lec.cur.index == 0 and cs.state["page"] == 0
         for _ in range(2):
             _settle(rt, _speaking(rt, cs.lecture_tick()))
         floor.t += 2.0
@@ -822,6 +826,36 @@ def test_what_the_browser_said_before_it_was_sent_elsewhere_moves_nothing(tmp_pa
         assert cs._view_seq > view["seq"]
         cs.reset()
         assert cs.on_state({"canvas_id": cid, "page": 0, "visible": True, "seq": 1, "view": 1}) is True
+        await host.shutdown()
+
+    asyncio.run(run())
+
+
+def test_a_stop_the_reply_acted_on_before_its_words_were_known_is_the_walkthroughs(tmp_path):
+    async def run():
+        rt, host, hub, be, floor, cid = await _deck(tmp_path, ready=2, done=False, origin_turn="t1", harness=STOPPABLE)
+        cs, ctl = rt.canvas_session, _Ctl(rt)
+        cs.control("present", 1)
+        _speaking(rt, cs.lecture_tick())
+        floor.user_speaks()
+        # the reply model heard the user and held the walkthrough through the tool; the words come afterwards
+        assert cs.tool_control("t3", "pause")["status"] == "ok" and cs.lecture.state == "paused"
+        ctl._harness_check_stop("t3", "停", "transcript")
+        assert rt.stop_of("t3") is None and cs.lecture.state == "paused"
+        assert host.get_task(rt.user_id, cid).status == "running" and not be.cancels     # the pages go on
+        ctl._harness_check_stop("t3", "停", "transcript")                                 # (asked twice, as it is)
+        assert rt.stop_of("t3") is None and not be.cancels
+        # the same when what the reply did ended the walkthrough altogether (it put the canvas away)
+        cs.control("resume")
+        assert cs.lecture.active() and cs.tool_control("t4", "hide")["status"] == "ok" and not cs.lecture.active()
+        ctl._harness_check_stop("t4", "停，把它关掉", "transcript")
+        assert rt.stop_of("t4") is None and not be.cancels
+        # a tool call of a turn in which no walkthrough was on takes no stop: those words mean the work itself
+        cs.control("show")
+        assert cs.tool_control("t5", "next")["status"] == "ok"
+        ctl._harness_check_stop("t5", "停", "transcript")
+        await until(lambda: host.get_task(rt.user_id, cid).status in ("stopping", "cancelled"))
+        assert rt.stop_of("t5") is not None and be.cancels
         await host.shutdown()
 
     asyncio.run(run())

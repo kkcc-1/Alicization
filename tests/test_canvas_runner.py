@@ -130,7 +130,9 @@ def test_the_page_list_first_then_pages_side_by_side_the_first_page_first(tmp_pa
         assert _files(tmp_path) == ["manifest.json"] + [f"page-{i}.html" for i in range(1, 5)]
 
         # thinking is switched off in every request; a page gets room that a chat answer does not need
-        assert all(b["enable_thinking"] is False and b["model"] == "pagewriter" for _, b in ep.calls)
+        # (in the words a local vLLM endpoint knows: it takes no notice of a bare ``enable_thinking``)
+        assert all(b["chat_template_kwargs"] == {"enable_thinking": False} and "enable_thinking" not in b
+                   and b["model"] == "pagewriter" for _, b in ep.calls)
         assert ep.calls[0][1]["response_format"] == {"type": "json_object"} and ep.calls[1][1]["max_tokens"] == 8000
         page = ep.asked("page-2")
         assert "光合作用入门" in page and "deep green" in page and "1. 光反应之一\n2. 光反应之二" in page
@@ -253,6 +255,20 @@ def test_a_change_request_is_read_before_the_next_page_is_begun(tmp_path):
         _, evs = await _turn(be, sess, wish)
         assert ep.kinds() == ["replan"] and evs[-1].type == "turn_complete" and "had to change" in evs[-1].summary
         assert {n: _read(tmp_path, n) for n in _files(tmp_path)}.pop("page-1.html") == before["page-1.html"]
+
+        # ... and one that only puts the pages in another order says so: the list was changed, no page written
+        ep.calls.clear()
+        order = [p["file"] for p in read_manifest(str(tmp_path))["pages"]]
+        written = {n: _read(tmp_path, n) for n in order}
+        ep.replan = lambda deck: {**deck, "pages": deck["pages"][::-1]}
+        _, evs = await _turn(be, sess, "[Canvas] What the user asked: 把顺序倒过来")
+        assert ep.kinds() == ["replan"] and "had to change" not in evs[-1].summary
+        assert evs[-1].summary.endswith("was written. The pages were put in a new order.")
+        assert [p["file"] for p in read_manifest(str(tmp_path))["pages"]] == order[::-1] != order
+        assert {n: _read(tmp_path, n) for n in order} == written                          # no page was touched
+        _, evs = await _turn(be, sess, "[Canvas] What the user asked: 再倒回来")
+        assert [p["file"] for p in read_manifest(str(tmp_path))["pages"]] == order
+        ep.calls.clear()
 
         # ... and one that only takes a page out says so (it is what the user is told was done)
         ep.calls.clear()
@@ -630,3 +646,30 @@ def test_without_a_model_endpoint_there_is_no_such_backend(tmp_path, caplog):
                 {"llm": "no-such-preset"}, {"concurrency": 0}, {"extra_body": []}, {"speed": 2}):
         with pytest.raises(ValueError, match="canvas.runner|api_key_env"):
             canvas_config({"enabled": True, "runner": bad})
+
+
+def test_a_model_that_says_how_its_thinking_is_switched_off_is_sent_that_and_nothing_more(tmp_path):
+    async def run():
+        ep = Endpoint(titles=["只有一页"])
+        # the model's own configuration has its way of saying it (as the presets for hosted models do)
+        be = _runner(ep, llm={**LLM, "extra_body": {"thinking": {"type": "disabled"}}})
+        os.makedirs(tmp_path / "a")
+        _, evs = await _turn(be, await be.create_session(str(tmp_path / "a")), "一页就好")
+        assert evs[-1].type == "turn_complete"
+        assert ep.calls and all(b["thinking"] == {"type": "disabled"} for _, b in ep.calls)
+        assert not any("enable_thinking" in b or "chat_template_kwargs" in b for _, b in ep.calls)
+        await be.close()
+        # ``extra_body`` given, empty too, is what is sent with the model's own: nothing is put in by default
+        ep = Endpoint(titles=["只有一页"])
+        be = _runner(ep, extra_body={})
+        os.makedirs(tmp_path / "b")
+        _, evs = await _turn(be, await be.create_session(str(tmp_path / "b")), "一页就好")
+        assert evs[-1].type == "turn_complete"
+        assert ep.calls and not any("enable_thinking" in b or "chat_template_kwargs" in b for _, b in ep.calls)
+        await be.close()
+
+    asyncio.run(run())
+    c = canvas_config({"enabled": True, "runner": {"extra_body": None}})
+    assert c["runner"]["extra_body"] is None
+    pre = CanvasRunnerBackend({**c["runner"], "llm": "deepseek-flash"}, transport=httpx.MockTransport(lambda r: None))
+    assert pre.client.cfg.extra_body == {"thinking": {"type": "disabled"}}

@@ -3,7 +3,8 @@
 A coding agent behind ACP (Claude Code, Codex) takes a while before its first page: it starts a process, plans,
 reads, thinks. "Make me a few pages about photosynthesis" needs none of that. This backend asks a chat model
 directly: one call for the list of pages, then one call per page, several at a time, with thinking switched off
-(``extra_body``, default ``enable_thinking: false``). The first page's request is the first one sent.
+(``extra_body``: unless the model's own configuration says how, in the form a local vLLM endpoint takes). The
+first page's request is the first one sent.
 
 It is a backend like the others to ``AgentTaskHost`` (sessions, ``prompt``, events, ``cancel``) and it produces
 what an agent produces: ``manifest.json`` and one file per page in the canvas directory. Whether a page is
@@ -39,6 +40,7 @@ from typing import Any
 
 from alicization.harness.backends.types import (BackendCapabilities, BackendEvent, BackendSession, PermissionDetails,
                                                  Receipt)
+from alicization.harness.canvas import THINKING_OFF
 from alicization.harness.canvas.artifacts import MANIFEST, MANIFEST_BYTES, _safe_name, read_plain
 from alicization.harness.canvas.board import normalize_notes
 from alicization.harness.llm import ChatClient, LLMConfig, parse_json
@@ -195,7 +197,10 @@ class CanvasRunnerBackend:
         self.max_pages = max(1, min(MAX_PAGES, int(max_pages)))
         raw = runner_cfg["llm"]
         base = LLMConfig.from_dict(raw)
-        cfg = dataclasses.replace(base, extra_body={**(base.extra_body or {}), **(runner_cfg.get("extra_body") or {})})
+        more = runner_cfg.get("extra_body")
+        if more is None:                 # not set: the model's own way of saying it; the default if it has none
+            more = {} if base.extra_body else THINKING_OFF
+        cfg = dataclasses.replace(base, extra_body={**(base.extra_body or {}), **more})
         self.client = ChatClient(cfg, transport=transport, background=True)
         self.concurrency = max(1, int(runner_cfg.get("concurrency", 3)))
         given = raw if isinstance(raw, dict) else {}
@@ -331,10 +336,14 @@ class CanvasRunnerBackend:
             made = [f for f in made if f in listed]  # (a page written and then taken out of the deck is not one made)
             gone = len([f for f in before if f not in listed])
             titles = [p["title"] for p in deck["pages"] if p["file"] in made and p["title"]]
+            moved = [f for f in before if f in listed] != [f for f in listed if f in before]
             summary = f'{len(made)} page(s) of "{deck["title"]}" written: ' + "; ".join(titles[:8]) + "." if made \
-                else f'Nothing in "{deck["title"]}" was written.' if gone else f'Nothing in "{deck["title"]}" had to change.'
+                else f'Nothing in "{deck["title"]}" was written.' if gone or moved \
+                else f'Nothing in "{deck["title"]}" had to change.'
             if gone:
                 summary += f" {gone} taken out of the deck."     # (what the user is told must not say "no change")
+            if moved:
+                summary += " The pages were put in a new order."
             if s.job is job:
                 s.job = None
                 self._emit(s, "turn_complete", job, stop_reason="end_turn", summary=summary)

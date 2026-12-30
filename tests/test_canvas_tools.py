@@ -6,6 +6,8 @@ import asyncio
 import json
 import os
 
+from types import SimpleNamespace
+
 from alicization.core.tool_gate import ToolsConfig, tool_class
 from alicization.harness.agent_host import AgentTaskHost
 from alicization.harness.canvas.tools import ASKED_FIRST, CANVAS_RULES
@@ -238,6 +240,21 @@ def test_a_canvas_asked_for_on_a_task_that_is_not_one_is_refused(tmp_path):
         assert len(be.prompts) == 1 and host.canvas_boards(rt.user_id) == []
         # the same task without the word "canvas": a follow-up as always
         assert host.submit_handoff(rt.user_id, "also add a test", task_id=plain["task_id"])["status"] in ("accepted", "queued")
+        await host.shutdown()
+
+    asyncio.run(run())
+
+
+def test_a_canvas_of_an_owner_without_a_name_is_found_where_it_is_looked_for(tmp_path):
+    async def run():
+        rt, host, hub, be, _ = canvas_stack(tmp_path)
+        seen = []
+        host.attach("", SimpleNamespace(on_host_canvas=seen.append, _changed=lambda kind: None))
+        r = host.submit_handoff("", "讲讲光合作用", title="光合作用", deliverable="canvas")
+        cid = r["canvas_id"]
+        # made for the same owner the reads, the page deletions and the notices are about
+        assert [b.canvas_id for b in host.canvas_boards("")] == [cid] and host.canvas_board("", cid) is not None
+        assert hub.get("", cid) is None and cid in seen
         await host.shutdown()
 
     asyncio.run(run())

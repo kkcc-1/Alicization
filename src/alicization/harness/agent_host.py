@@ -655,6 +655,7 @@ class AgentTaskHost:
         finished unless ``replace`` (harness/canvas/steer.py). ``screen``: what the user was looking at then.
         """
         st = self._owner(owner_id)
+        owner_id = st.owner_id                       # (the name the owner is kept under: the canvas is read by it)
         if deliverable not in (None, "canvas"):
             return {"status": "rejected", "error": f"unknown deliverable {deliverable!r}"}
         if deliverable == "canvas" and self.canvas is None:

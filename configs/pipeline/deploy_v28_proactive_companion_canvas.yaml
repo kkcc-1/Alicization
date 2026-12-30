@@ -65,7 +65,9 @@ controller:
       #     llm: {base_url: "http://127.0.0.1:18882/v1", model: "<served model name>"}
       # Under background_agents.require_subscription (on in the parent config) an endpoint that needs an API key
       # (llm.api_key_env) is not offered.
+      # Thinking is switched off in the way `llm` itself says (its own extra_body, as the presets for hosted
+      # models have); if it says nothing, with {chat_template_kwargs: {enable_thinking: false}}, which is what a
+      # local vLLM endpoint takes. Set runner.extra_body only for an endpoint that wants something else.
       runner:
         enabled: false
         concurrency: 3
-        extra_body: {enable_thinking: false}

@@ -97,7 +97,6 @@ For plain pages the server can ask a chat model directly instead. With
         enabled: true
         llm: {base_url: "http://127.0.0.1:18882/v1", model: "<served model name>"}
         concurrency: 3
-        extra_body: {enable_thinking: false}
 ```
 
 a backend named `canvas_runner` is added. It makes one call for the list of pages, then one call per page,
@@ -143,7 +142,7 @@ All keys live under `controller.harness.canvas`. The values shown are the defaul
 | `runner.enabled` | `false` | The built-in page builder. |
 | `runner.llm` | none | Preset name or `{base_url, model, api_key_env, ...}`. An inline `api_key` is rejected. |
 | `runner.concurrency` | `3` | Pages requested at the same time. |
-| `runner.extra_body` | `{enable_thinking: false}` | Sent with every request. |
+| `runner.extra_body` | not set | Sent with every request, on top of the `extra_body` of `llm`. When it is not set and `llm` has no `extra_body` of its own, `{chat_template_kwargs: {enable_thinking: false}}` is sent, which is how a local vLLM endpoint is told not to think. Set it for an endpoint that wants something else; `{}` sends nothing extra. |
 
 A chart library can be offered to pages by putting `NAME.min.js` into `web/vendor/canvas-libs/`. A page asks
 for it with `<script data-alice-lib="NAME"></script>` and the server inlines it. None ships with the repository.
@@ -158,7 +157,7 @@ The canvas adds six event types to the existing `/ws` connection. There is no HT
 | page → server | `canvas.fetch` | `canvas_id, page, rev, id` |
 | server → page | `canvas.page` | `canvas_id, page, rev, id, html`, or `canvas_id, page, rev, id, missing: true` |
 | server → page | `canvas.view` | `canvas_id, page?, step?, visible?, reason, seq`. `reason` is `lecture`, `tool` or `command`. `seq` counts the views of a session. |
-| page → server | `canvas.state` | `canvas_id, page, rev, title, headings, selection, focus, mode, visible, view, interacted, turned, seq`. `view` is the `seq` of the newest `canvas.view` the page had received; a report made before the newest one arrived is not taken for where the user is. `turned` is set only when the user turned the page with the panel's own buttons. |
+| page → server | `canvas.state` | `canvas_id, page, rev, title, headings, selection, focus, mode, visible, view, interacted, turned, seq`. `view` is the `seq` of the newest `canvas.view` the page had received in this session, `0` before the first; a report made before the newest one arrived is not taken for where the user is. `turned` is set only when the user turned the page with the panel's own buttons. |
 | page → server | `canvas.action` | `action, canvas_id, page?`. Sent by the panel's own buttons. |
 
 `page` is a position (0-based) and changes when pages are removed or reordered. `id` names the page itself and

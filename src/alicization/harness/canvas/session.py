@@ -69,6 +69,8 @@ class CanvasSession:
         self.lecture = Lecture(cfg["lecture"])       # the walkthrough of a canvas's pages and where it stands
         self._beat: str | None = None                # the notification that carries the walkthrough's beat now out
         self._stops: OrderedDict[str, tuple[str, str, bool]] = OrderedDict()   # turns whose stop held the walkthrough
+        # turns in which the reply model held or ended the walkthrough through the tool (their words may come later)
+        self._tool_holds: OrderedDict[str, None] = OrderedDict()
         self.events: list[dict[str, Any]] = []       # what commands did (newest last, bounded): for the session log
         self.announcer = ProgressAnnouncer(cfg["progress"])
 
@@ -79,7 +81,7 @@ class CanvasSession:
         # than a view its browser cannot have got)
         self._view_seq = 0
         self._views.clear(), self._turns.clear(), self._pending.clear(), self._after.clear(), self.events.clear()
-        self._stops.clear()
+        self._stops.clear(), self._tool_holds.clear()
         self.lecture.reset()
         self._beat = None
         self.announcer.reset()
@@ -244,9 +246,16 @@ class CanvasSession:
         if hit is not None and hit["note"] not in UNDONE and action in DONE_BY.get(hit["action"], ()):
             # (only the same kind of thing: 「停，翻到第三页」 held the walkthrough, turning the page is still to do)
             return {"status": "ok", "already_done": True, "note": "this was already done at the user's word; do not repeat it"}
+        was_on = self.lecture.active()
         r = self.control(action, page, reason="tool")
         if turn_id and r["status"] == "ok":
             self._turns.setdefault(turn_id, None)
+            if was_on and not self.lecture.active():
+                # a reply written before the words of its turn were known: a "stop" among them was said while
+                # the walkthrough was on, and is about it (``_hold_lecture``)
+                self._tool_holds[turn_id] = None
+                while len(self._tool_holds) > _TURNS_KEPT:
+                    self._tool_holds.popitem(last=False)
         return r
 
     def on_command(self, turn_id: str, text: str) -> dict[str, Any] | None:
@@ -401,7 +410,8 @@ class CanvasSession:
         ``stop_word`` has it, ``remind``: the reply may say how to have it go on; None: this turn held nothing."""
         if turn_id in self._stops:
             return self._stops[turn_id]
-        stop = stop_word(text) if self.lecture.active() else None
+        # (on when the words were said: also when this turn's reply has held or ended it through the tool since)
+        stop = stop_word(text) if self.lecture.active() or turn_id in self._tool_holds else None
         if stop is None:
             return None
         r = self.lecture.pause(tell=stop[0] == "bare")

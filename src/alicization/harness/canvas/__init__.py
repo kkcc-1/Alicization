@@ -38,8 +38,13 @@ RUNNER_DEFAULTS: dict[str, Any] = {
     "enabled": False,             # the built-in page builder (backend "canvas_runner"); needs `llm`
     "llm": None,                  # harness LLM config (a preset name or {base_url, model, api_key_env, ...})
     "concurrency": 3,             # pages generated at the same time
-    "extra_body": {"enable_thinking": False},   # sent with every request: first page speed over deliberation
+    # Sent with every request, over the ``extra_body`` of ``llm`` itself. None: what ``llm`` brings (a preset for a
+    # hosted model says in its own words that thinking is off); if it brings nothing, THINKING_OFF below.
+    "extra_body": None,
 }
+# first page speed over deliberation, in the words of a local vLLM endpoint (a bare ``enable_thinking`` is not
+# among its request fields)
+THINKING_OFF: dict[str, Any] = {"chat_template_kwargs": {"enable_thinking": False}}
 STEER_DEFAULTS: dict[str, Any] = {
     "mode": "boundary",           # boundary = apply when the page being written is finished; now = replace at once
     "boundary_wait_s": 12.0,      # no page boundary by then: replace anyway
@@ -126,9 +131,9 @@ def _runner(raw: Any) -> dict[str, Any]:
     r["enabled"] = bool(r["enabled"])
     if isinstance(r["concurrency"], bool) or not isinstance(r["concurrency"], int) or r["concurrency"] < 1:
         raise ValueError(f"controller.harness.canvas.runner.concurrency must be an integer >= 1, got {r['concurrency']!r}")
-    if not isinstance(r["extra_body"], dict):
+    if r["extra_body"] is not None and not isinstance(r["extra_body"], dict):
         raise ValueError("controller.harness.canvas.runner.extra_body must be a mapping")
-    r["extra_body"] = dict(r["extra_body"])
+    r["extra_body"] = None if r["extra_body"] is None else dict(r["extra_body"])
     if r["llm"] is not None and not isinstance(r["llm"], (str, dict)):
         raise ValueError("controller.harness.canvas.runner.llm must be a preset name or a mapping")
     if r["llm"] is not None:
