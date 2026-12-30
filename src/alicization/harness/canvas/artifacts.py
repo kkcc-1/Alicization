@@ -217,6 +217,13 @@ class CanvasWatcher:
         return out
 
 
+def path_part(s: str) -> str:
+    """One path component made of ``s``: nothing in it leads out of the directory it is put in. A name of dots
+    alone ("." and ".." are the directory itself and the one above it) is none."""
+    p = re.sub(r"[^A-Za-z0-9._-]", "_", s or "")[:120]
+    return (p if p.strip(".") else p.replace(".", "_")) or "_"
+
+
 class CanvasStore:
     """Snapshots of finished pages, content-addressed: ``<root>/<owner>/<canvas_id>/<sha256>``. Written once."""
 
@@ -225,12 +232,8 @@ class CanvasStore:
     def __init__(self, root: str):
         self.root = os.path.realpath(root)
 
-    @staticmethod
-    def _part(s: str) -> str:
-        return re.sub(r"[^A-Za-z0-9._-]", "_", s)[:120] or "_"
-
     def _path(self, owner: str, canvas_id: str, digest: str) -> str:
-        return os.path.join(self.root, self._part(owner), self._part(canvas_id), self._part(digest))
+        return os.path.join(self.root, path_part(owner), path_part(canvas_id), path_part(digest))
 
     def put(self, owner: str, canvas_id: str, digest: str, data: bytes) -> str:
         path = self._path(owner, canvas_id, digest)
@@ -295,4 +298,4 @@ def scoped_write(details: Any, directory: str) -> bool:
 
 
 __all__ = ["CONTRACT", "CanvasStore", "CanvasWatcher", "MANIFEST", "MANIFEST_BYTES", "PAGE_EXTS", "PageFile", "Scan",
-           "contract", "read_plain", "scoped_write"]
+           "contract", "path_part", "read_plain", "scoped_write"]

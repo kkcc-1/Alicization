@@ -215,6 +215,18 @@ async function runSelftest() {
     R.viewShowsAgain = !root.hidden && panel.snapshot().page === 1;
     await until(() => frame() && frame().ready);
 
+    // what the server is told of a page turn: one it asked for is none of the user's, and the report names the
+    // view it was made after; the user's own (the button) says so
+    await sleep(450);
+    const s0 = states().length;
+    panel.onEvent('view', { canvas_id: CID, page: 0, reason: 'lecture', seq: 7 });
+    const byServer = await until(() => states().slice(s0).find((m) => m.page === 0));
+    $('.cv-next').click();
+    const byUser = await until(() => states().slice(s0).find((m) => m.page === 1));
+    info.turns = { byServer: [byServer.turned, byServer.view, byServer.interacted], byUser: [byUser.turned, byUser.view, byUser.interacted] };
+    R.turnsAreToldApart = byServer.turned === false && byServer.view === 7 && byUser.turned === true && byUser.view === 7
+      && byUser.interacted === true && states()[0].view === null && states()[0].turned === false;
+
     // a report that could not be sent is not remembered as sent; a new session gets the whole state again
     await sleep(450);
     net.down = true;

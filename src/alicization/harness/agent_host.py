@@ -663,6 +663,10 @@ class AgentTaskHost:
             existing = st.ledger.get(task_id)
             if existing is None:
                 return {"status": "not_found", "error": f"unknown task_id {task_id!r}"}
+            if deliverable == "canvas" and not existing.meta.get("canvas_id"):
+                # (harness/canvas: a follow-up never turns a task into a canvas, and saying "accepted" would promise one)
+                return {"status": "rejected",
+                        "error": f"task {task_id} is not a canvas: leave task_id out to start a new canvas"}
             target_backend = backend_name or existing.meta.get("backend") or None
             if backend_name and existing.meta.get("backend") and backend_name != existing.meta["backend"]:
                 return {

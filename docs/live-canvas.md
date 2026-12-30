@@ -157,8 +157,8 @@ The canvas adds six event types to the existing `/ws` connection. There is no HT
 | server → page | `canvas.boards` | `boards: [{canvas_id, revision, status, title, pages: [{index, id, title, rev, ready}], plan, steers, ...}]`. Sent whenever a board changes. |
 | page → server | `canvas.fetch` | `canvas_id, page, rev, id` |
 | server → page | `canvas.page` | `canvas_id, page, rev, id, html`, or `canvas_id, page, rev, id, missing: true` |
-| server → page | `canvas.view` | `canvas_id, page?, step?, visible?, reason`. `reason` is `lecture`, `tool` or `command`. |
-| page → server | `canvas.state` | `canvas_id, page, rev, title, headings, selection, focus, mode, visible, interacted, seq` |
+| server → page | `canvas.view` | `canvas_id, page?, step?, visible?, reason, seq`. `reason` is `lecture`, `tool` or `command`. `seq` counts the views of a session. |
+| page → server | `canvas.state` | `canvas_id, page, rev, title, headings, selection, focus, mode, visible, view, interacted, turned, seq`. `view` is the `seq` of the newest `canvas.view` the page had received; a report made before the newest one arrived is not taken for where the user is. `turned` is set only when the user turned the page with the panel's own buttons. |
 | page → server | `canvas.action` | `action, canvas_id, page?`. Sent by the panel's own buttons. |
 
 `page` is a position (0-based) and changes when pages are removed or reordered. `id` names the page itself and

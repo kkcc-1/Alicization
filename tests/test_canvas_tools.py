@@ -12,7 +12,7 @@ from alicization.harness.canvas.tools import ASKED_FIRST, CANVAS_RULES
 from alicization.harness.runtime import HarnessRuntime
 from alicization.harness.tools import Receipt
 
-from canvas_fakes import FakeBackend, FakeRegistry, canvas_stack, make_canvas, until
+from canvas_fakes import canvas_stack, FakeBackend, FakeRegistry, make_canvas, until, views
 
 
 def _ctx(rt, turn="t1", real=True, said="", heard="スライドを作って"):
@@ -148,7 +148,7 @@ def test_canvas_control_shows_hides_turns_pages_and_runs_the_walkthrough(tmp_pat
 
         _, r = await call(action="show")
         assert r.status == "ok" and r.data == {"canvas_id": cid, "page": 1, "total": 3, "title": "是什么", "ready": True}
-        assert cs.drain_views() == [{"canvas_id": cid, "reason": "tool", "page": 0, "visible": True}]
+        assert views(cs) == [{"canvas_id": cid, "reason": "tool", "page": 0, "visible": True}]
         assert "canvas_view" in changes                                                 # the controller sends them
         _, r = await call(action="goto", page=3)
         assert r.status == "ok" and r.data["page"] == 3 and r.data["ready"] is False    # shown as "being made"
@@ -174,7 +174,7 @@ def test_canvas_control_shows_hides_turns_pages_and_runs_the_walkthrough(tmp_pat
 
         cs.drain_views()
         _, r = await call(action="hide")
-        assert r.status == "ok" and cs.drain_views() == [{"canvas_id": cid, "reason": "tool", "visible": False}]
+        assert r.status == "ok" and views(cs) == [{"canvas_id": cid, "reason": "tool", "visible": False}]
         assert cs.shown() is None
         await host.shutdown()
 
@@ -218,6 +218,26 @@ def test_a_change_reaches_the_agent_whole_whatever_the_tool_put_before_it(tmp_pa
         # a board stored before requests kept their whole text
         old = Steer(1, "色を青に", 0.0)
         assert old.instruction == "" and "色を青に" in wrap_instruction(b, [old])
+        await host.shutdown()
+
+    asyncio.run(run())
+
+
+def test_a_canvas_asked_for_on_a_task_that_is_not_one_is_refused(tmp_path):
+    async def run():
+        rt, host, hub, be, _ = canvas_stack(tmp_path)
+        plain = host.submit_handoff(rt.user_id, "fix the bug", title="Bug")
+        assert plain["status"] == "accepted" and "canvas_id" not in plain
+        await until(lambda: be.prompts)
+        # "make slides of it" with that task's id: there is no canvas to change, and none would be made
+        r = host.submit_handoff(rt.user_id, "make slides of it", task_id=plain["task_id"], deliverable="canvas")
+        assert r["status"] == "rejected" and "task_id" in r["error"] and "canvas" in r["error"]
+        _, res = await rt.registry.call("handoff", {"instruction": "スライドにして", "task_id": plain["task_id"],
+                                                    "deliverable": "canvas"}, _ctx(rt, "t2"))
+        assert res.status == "rejected" and "task_id" in (res.error or "")
+        assert len(be.prompts) == 1 and host.canvas_boards(rt.user_id) == []
+        # the same task without the word "canvas": a follow-up as always
+        assert host.submit_handoff(rt.user_id, "also add a test", task_id=plain["task_id"])["status"] in ("accepted", "queued")
         await host.shutdown()
 
     asyncio.run(run())

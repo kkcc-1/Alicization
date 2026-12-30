@@ -17,7 +17,7 @@ from collections.abc import Callable
 from typing import Any
 
 from alicization.harness.canvas import canvas_config
-from alicization.harness.canvas.artifacts import CanvasStore, CanvasWatcher, Scan, contract, scoped_write
+from alicization.harness.canvas.artifacts import CanvasStore, CanvasWatcher, Scan, contract, path_part, scoped_write
 from alicization.harness.canvas.board import Board, Page
 from alicization.harness.canvas.render import render_page
 
@@ -25,10 +25,6 @@ log = logging.getLogger("harness.canvas")
 
 _LIB_NAME = re.compile(r"^[A-Za-z0-9._-]{1,40}$")
 _PLAN_LINE = re.compile(r"^\[(pending|in_progress|completed)\]\s*(.*)$")
-
-
-def _part(s: str) -> str:
-    return re.sub(r"[^A-Za-z0-9._-]", "_", s or "")[:120] or "_"
 
 
 def plan_entries(text: str) -> list[tuple[str, str]]:
@@ -106,7 +102,7 @@ class CanvasHub:
         return sorted((b for (o, _), b in self._boards.items() if o == owner), key=lambda b: -b.updated_at)
 
     def directory(self, owner: str, canvas_id: str) -> str:
-        return os.path.join(self.root, _part(owner), _part(canvas_id))
+        return os.path.join(self.root, path_part(owner), path_part(canvas_id))
 
     def create(self, owner: str, canvas_id: str, title: str) -> tuple[Board, str]:
         """A new canvas and its (empty) working directory."""

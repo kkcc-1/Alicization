@@ -251,3 +251,8 @@ async def make_canvas(rt, host, be, titles: list[str], ready: int | None = None,
     b = host.canvas_board(rt.user_id, cid)
     await until(lambda: len(b.pages) == len(titles) and sum(p.ready for p in b.pages) == n)
     return cid
+
+
+def views(cs) -> list[dict[str, Any]]:
+    """The ``canvas.view`` events a canvas session has queued, without their running numbers."""
+    return [{k: v for k, v in ev.items() if k != "seq"} for ev in cs.drain_views()]

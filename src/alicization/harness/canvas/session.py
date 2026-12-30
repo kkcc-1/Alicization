@@ -62,6 +62,7 @@ class CanvasSession:
         self.state: dict[str, Any] | None = None     # the newest canvas.state, sanitized
         self._seq = -1
         self._views: list[dict[str, Any]] = []       # canvas.view events waiting to be sent
+        self._view_seq = 0                           # the number of the newest of them (they are counted)
         self._turns: OrderedDict[str, dict[str, Any] | None] = OrderedDict()   # turn id -> what its command did
         self._pending: list[dict[str, Any]] = []     # page deletions waiting for the user to be clearly done
         self._after: list[dict[str, Any]] = []       # what became of them: told to the reply model on the next turn
@@ -74,6 +75,9 @@ class CanvasSession:
     def reset(self) -> None:
         """Another user from here on: nothing known about the previous one's screen or requests may stay."""
         self.state, self._seq = None, -1
+        # (views that were counted and are now never sent: counted anew, so that no report is held to be older
+        # than a view its browser cannot have got)
+        self._view_seq = 0
         self._views.clear(), self._turns.clear(), self._pending.clear(), self._after.clear(), self.events.clear()
         self._stops.clear()
         self.lecture.reset()
@@ -119,13 +123,18 @@ class CanvasSession:
         self._seq = max(self._seq, s["seq"])
         if s["canvas_id"] and self._board(s["canvas_id"]) is None:
             s["canvas_id"], s["visible"] = None, False          # not this user's canvas: nothing is "shown"
-        touched = s.pop("interacted")
-        self.state = s
+        touched, turned, seen = s.pop("interacted"), s.pop("turned"), s.pop("view")
         if touched:
             self._touched()
-            if s["canvas_id"] and s["canvas_id"] == self.lecture.canvas_id and isinstance(s.get("page"), int):
-                if self.lecture.jump(self._board(s["canvas_id"]), s["page"]):   # they turned the page themselves
-                    self._drop_beat(detach=True)
+        if seen is not None and seen < self._view_seq:
+            # made before the browser got the newest view sent to it: it tells of a screen that is gone by now (the
+            # browser goes where it was sent and reports again). Only that the user is there counts.
+            return False
+        self.state = s
+        if turned and s["canvas_id"] and s["canvas_id"] == self.lecture.canvas_id and isinstance(s.get("page"), int):
+            # they turned the page themselves (a click on a page, or a page the panel opened at, is no turn)
+            if self.lecture.jump(self._board(s["canvas_id"]), s["page"]):
+                self._drop_beat(detach=True)
         return True
 
     def on_action(self, raw: Any) -> dict[str, Any]:
@@ -147,7 +156,9 @@ class CanvasSession:
     # ------------------------------------------------------------------ to the browser
     def _view(self, b: Board, *, page: int | None = None, reason: str, step: int | None = None,
               visible: bool | None = None) -> None:
-        ev: dict[str, Any] = {"canvas_id": b.canvas_id, "reason": reason}
+        # counted, and the browser says in each report which one it had got by then (``on_state``)
+        self._view_seq += 1
+        ev: dict[str, Any] = {"canvas_id": b.canvas_id, "reason": reason, "seq": self._view_seq}
         if page is not None:
             ev["page"] = page
         if step:
@@ -463,8 +474,10 @@ class CanvasSession:
         hit = self.on_command(turn_id, user_text) if turn_id and user_text else self._turns.get(turn_id or "")
         notes = [note_text(lang, a["key"], **a["vars"]) for a in self._outcomes(turn_id)]
         lec = self.lecture
-        if lec.canvas_id and (hit is None or hit["action"] not in LECTURE_ACTIONS):
-            # where the walkthrough stands, so the reply neither goes on with it by itself nor forgets it
+        if turn_id and lec.canvas_id and (hit is None or hit["action"] not in LECTURE_ACTIONS):
+            # where the walkthrough stands, so the reply neither goes on with it by itself nor forgets it. For a
+            # turn of the user's only: a turn the system begins (a point of the walkthrough itself, a result, a
+            # word on progress) has its own instruction, and "answer and stop" would contradict it
             notes.append(note_text(lang, "lecture_held" if lec.state == "paused" else "lecturing",
                                    page=lec.page_no(self._board(lec.canvas_id))))
         if hit is not None:

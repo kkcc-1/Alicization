@@ -220,6 +220,18 @@ def _hub(tmp_path, **cfg) -> CanvasHub:
     return CanvasHub({"enabled": True, **cfg}, root=str(tmp_path / "ws" / "canvas"), store_dir=str(tmp_path / "store"))
 
 
+def test_no_name_of_an_owner_or_a_canvas_leads_out_of_the_roots(tmp_path):
+    hub = _hub(tmp_path)
+    for owner, cid in (("..", "c1"), (".", "c1"), ("u1", ".."), ("u1", "."), ("../..", "c1"), ("", "")):
+        d = os.path.realpath(hub.directory(owner, cid))
+        assert os.path.dirname(os.path.dirname(d)) == hub.root, (owner, cid, d)        # <root>/<owner>/<canvas>
+        f = os.path.realpath(hub.store.put(owner, cid, "d" * 64, b"x"))
+        assert os.path.dirname(os.path.dirname(os.path.dirname(f))) == hub.store.root, (owner, cid, f)
+    for digest in ("..", "."):
+        f = os.path.realpath(hub.store.put("u1", "c1", digest, b"x"))
+        assert os.path.isfile(f) and os.path.dirname(os.path.dirname(os.path.dirname(f))) == hub.store.root, digest
+
+
 def test_hub_policy_only_inside_a_canvas_directory_and_only_when_enabled(tmp_path):
     hub = _hub(tmp_path, auto_allow_scoped_writes=True)
     _b, d = hub.create("u1", "atask-1-aa", "Deck")

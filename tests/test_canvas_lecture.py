@@ -11,7 +11,7 @@ from alicization.core.harness_hooks import HarnessHooks
 from alicization.core.proactive_scheduler import ProactiveScheduler
 from alicization.harness.canvas.lecture import INSTRUCTION
 
-from canvas_fakes import PAGE, canvas_stack, make_canvas, until, write
+from canvas_fakes import PAGE, canvas_stack, make_canvas, until, views, write
 
 TITLES = ["是什么", "光反应", "暗反应"]
 POINTS = [["叶绿体在哪里", "光从哪里来"], ["光反应做了什么"], ["暗反应做了什么", "最后得到什么"]]
@@ -83,7 +83,7 @@ def test_one_point_at_a_time_on_a_free_floor_with_the_page_following(tmp_path):
         cs = rt.canvas_session
         r = cs.control("present", 1)
         assert r["status"] == "ok" and r["lecture"] == "playing" and cs.lecture.active()
-        assert cs.drain_views() == [{"canvas_id": cid, "reason": "tool", "page": 0, "visible": True}]
+        assert views(cs) == [{"canvas_id": cid, "reason": "tool", "page": 0, "visible": True}]
 
         floor.is_free = False                                            # someone is speaking: no beat begins
         assert cs.lecture_tick() is None and not rt.notifications.pending()
@@ -94,21 +94,21 @@ def test_one_point_at_a_time_on_a_free_floor_with_the_page_following(tmp_path):
         assert env["payload"] == {"canvas": "光合作用入门", "page": 1, "pages": 3, "page_title": "是什么", "point": 1,
                                   "points": 2, "say": "叶绿体在哪里"}
         assert env["instruction"] == INSTRUCTION["narrate"]["zh"] and env["output_language"] == "zh"
-        assert cs.drain_views() == [{"canvas_id": cid, "reason": "lecture", "page": 0, "step": 1, "visible": True}]
+        assert views(cs) == [{"canvas_id": cid, "reason": "lecture", "page": 0, "step": 1, "visible": True}]
         assert rt.next_ready() is n and cs.lecture_tick() is None        # one beat is out: not a second one
 
         told = [_at(n)]
         _settle(rt, n)
         n = cs.lecture_tick()                                            # the next point of the page: no wait
         told.append(_at(n))
-        assert cs.drain_views() == [{"canvas_id": cid, "reason": "lecture", "page": 0, "step": 2, "visible": True}]
+        assert views(cs) == [{"canvas_id": cid, "reason": "lecture", "page": 0, "step": 2, "visible": True}]
         _settle(rt, n)
         floor.t += 0.5
         assert cs.lecture_tick() is None                                 # page_gap_ms before the next page
         floor.t += 1.0
         n = cs.lecture_tick()
         told.append(_at(n))
-        assert cs.drain_views() == [{"canvas_id": cid, "reason": "lecture", "page": 1, "step": 1, "visible": True}]
+        assert views(cs) == [{"canvas_id": cid, "reason": "lecture", "page": 1, "step": 1, "visible": True}]
         assert "last" not in n.envelope["payload"]
         while True:
             _settle(rt, n)
@@ -327,7 +327,8 @@ def test_the_walkthrough_follows_the_user_and_yields_where_it_must(tmp_path):
         _answered(floor, 3.0)
         n = cs.lecture_tick()
         assert _at(n) == (3, 1) and "said" not in n.envelope["payload"]
-        assert rt.on_canvas_state({"canvas_id": cid, "page": 1, "visible": True, "seq": 9, "interacted": True}) is not False
+        assert rt.on_canvas_state({"canvas_id": cid, "page": 1, "visible": True, "seq": 9, "interacted": True,
+                                   "turned": True}) is not False
         assert cs.lecture.cur.index == 1
 
         # a beat taken out of the queue without being spoken is not lost: the same point again
@@ -443,7 +444,7 @@ def test_a_beat_about_a_page_the_cursor_left_changes_nothing_any_more(tmp_path):
             cs.control("present", 1)
             n = _speaking(rt, cs.lecture_tick())                         # she is telling page 1
             seq = cs._seq + 1
-            rt.on_canvas_state({"canvas_id": cid, "page": 2, "visible": True, "seq": seq, "interacted": True})
+            rt.on_canvas_state({"canvas_id": cid, "page": 2, "visible": True, "seq": seq, "interacted": True, "turned": True})
             cs.control("pause")                                          # the user clicks page 3, then holds it
             _settle(rt, n, completed=completed, spoken="叶绿体就在叶子的细胞里。")
             cur = cs.lecture.cur
@@ -756,6 +757,71 @@ def test_go_on_is_go_on_whenever_it_is_said(tmp_path):
         _settle(rt, n, completed=False, spoken=HEARD)
         _answered(floor, 3.0)
         picked_up(cs)
+        await host.shutdown()
+
+    asyncio.run(run())
+
+
+def test_the_note_for_a_turn_of_the_users_is_not_put_on_a_turn_she_begins(tmp_path):
+    async def run():
+        rt, host, hub, be, floor, cid = await _deck(tmp_path)
+        cs = rt.canvas_session
+        cs.control("present", 1)
+        cs.lecture_tick()
+        # the turn that says the point, and any other turn the system begins (a result, a word on progress): the
+        # screen as it is, and nothing about answering the user and stopping there
+        for line in (cs.reminder("zh"), rt.reminder("zh", None)):
+            assert line and "第 1/3 页" in line and "讲到第" not in line and "不要自己往下讲" not in line
+        # a turn of the user's: where the walkthrough stands, and that it is not for the reply to go on with
+        line = cs.reminder("zh", "t1", "这个词是什么意思")
+        assert "讲到第 1 页" in line and "不要自己往下讲" in line
+        cs.control("pause")
+        assert "讲解停在第 1 页" in cs.reminder("zh", "t2", "嗯") and "讲解停在" not in cs.reminder("zh")
+        await host.shutdown()
+
+    asyncio.run(run())
+
+
+def test_what_the_browser_said_before_it_was_sent_elsewhere_moves_nothing(tmp_path):
+    async def run():
+        rt, host, hub, be, floor, cid = await _deck(tmp_path)
+        cs, lec = rt.canvas_session, rt.canvas_session.lecture
+        seqs = iter(range(100, 200))
+
+        def said(page, **kw):
+            return cs.on_state({"canvas_id": cid, "page": page, "visible": True, "seq": next(seqs), **kw})
+
+        cs.control("present", 1)
+        for _ in range(2):
+            _settle(rt, _speaking(rt, cs.lecture_tick()))
+        floor.t += 2.0
+        cs.drain_views()
+        n = cs.lecture_tick()                                 # on to page 2: the browser is sent there
+        (view,) = cs.drain_views()
+        assert _at(n) == (2, 1) and view["page"] == 1 and view["seq"] >= 2
+
+        # a report made before that view reached the browser (the user had clicked on page 1, or turned to it):
+        # it is about a screen that is gone by now; only that the user is there counts
+        assert said(0, interacted=True, view=view["seq"] - 1) is False
+        assert said(0, interacted=True, turned=True, view=view["seq"] - 1) is False
+        assert lec.cur.index == 1 and cs._beat == n.notification_id and cs.state["page"] == 1
+        # its next report, from where it was sent
+        assert said(1, view=view["seq"]) is True and cs.state["page"] == 1
+        # the user clicks on the page while the browser shows another one than is being told (it opened there by
+        # itself): they are here, and they turned nothing
+        assert said(0, interacted=True, view=view["seq"]) is True
+        assert lec.cur.index == 1 and cs._beat == n.notification_id and cs.state["page"] == 0
+        # a browser that says nothing of views is believed as it always was, and a click is still no page turn
+        assert said(2, interacted=True) is True and lec.cur.index == 1 and cs.state["page"] == 2
+        # the user turns the page themselves: the walkthrough goes there, the point queued for page 2 is taken back
+        assert said(2, interacted=True, turned=True, view=view["seq"]) is True
+        assert lec.cur.index == 2 and cs._beat is None and n.state != "queued"
+        # another user from here on: views are counted anew, so a report is never held against views that were
+        # counted for the user before and will not be sent to anybody
+        cs.control("goto", 1)
+        assert cs._view_seq > view["seq"]
+        cs.reset()
+        assert cs.on_state({"canvas_id": cid, "page": 0, "visible": True, "seq": 1, "view": 1}) is True
         await host.shutdown()
 
     asyncio.run(run())

@@ -193,6 +193,10 @@ def sanitize_state(raw: Any) -> dict[str, Any] | None:
         "mode": raw.get("mode") if raw.get("mode") in LAYOUTS else "main",
         "visible": raw.get("visible") is True,
         "interacted": raw.get("interacted") is True,
+        # the user turned the page themselves (the panel's own buttons), as opposed to having touched anything
+        "turned": raw.get("turned") is True,
+        # the newest ``canvas.view`` the browser had got when it made this report (None: it does not say)
+        "view": _int(raw.get("view"), 0, 10 ** 12),
         "seq": _int(raw.get("seq"), 0, 10 ** 12) or 0,
     }
     if isinstance(focus, dict):

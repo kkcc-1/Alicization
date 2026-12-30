@@ -3,9 +3,10 @@
 // Protocol (plain JSON on the conversation socket, see src/alicization/core/canvas_hooks.py):
 //   server -> page   canvas.boards {boards: [{canvas_id, revision, status, title, pages: [{index, title, rev, ready}], ...}]}
 //                    canvas.page   {canvas_id, page, rev, html} | {canvas_id, page, missing: true}
-//                    canvas.view   {canvas_id, page, step?, reason}
+//                    canvas.view   {canvas_id, page, step?, reason, seq}
 //   page -> server   canvas.fetch  {canvas_id, page, rev}
-//                    canvas.state  {canvas_id, page, rev, title, headings, selection, focus, mode, visible, interacted, seq}
+//                    canvas.state  {canvas_id, page, rev, title, headings, selection, focus, mode, visible, view,
+//                                   interacted, turned, seq}   (view: the `seq` of the newest canvas.view received)
 //                    canvas.action {action, canvas_id, page?}
 //
 // A page is untrusted (an agent wrote it, possibly from text it found on the web). It is shown in
@@ -18,8 +19,8 @@
 //   * so every shown frame is pinged; one that stops answering is rebuilt from the copy kept here, and a page that
 //     keeps leaving is replaced by a notice.
 // Everything a frame reports (title, headings, selection, what was clicked) is data for display and for the server
-// to quote; it is never trusted as a sign that the user did something. `interacted` comes only from events this
-// document saw itself.
+// to quote; it is never trusted as a sign that the user did something. `interacted` (the user touched the panel)
+// and `turned` (they turned the page with the panel's own buttons) come only from events this document saw itself.
 
 export const CANVAS_LAYOUTS = Object.freeze(['main', 'float', 'solo']);
 export const CANVAS_PAGE_W = 1280;
@@ -159,6 +160,8 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
     pending: new Set(),       // `${canvas_id}:${page id}:${rev}` fetches on their way
     cues: new Map(),          // frame key -> step to mark once the frame is ready
     interacted: false,
+    turned: false,            // the user turned the page themselves since the last report
+    viewSeq: null,            // the number of the newest canvas.view this session's server sent
     seq: 0,
     lastState: '',
     live: false,              // this session's server has spoken of the canvas (it is on there)
@@ -370,14 +373,16 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
       focus: rep ? rep.focus : null,
       mode: S.layout,
       visible: !root.hidden && !doc.hidden,
+      view: S.viewSeq,        // (so the server can tell a report made before its newest view arrived here)
     };
     const sig = JSON.stringify(msg);
     if (sig === S.lastState && !S.interacted) return;
     S.seq += 1;
     // not sent (the socket is down): nothing is remembered, so the next report goes out in full
-    if (!send({ ...msg, interacted: S.interacted, seq: S.seq })) return;
+    if (!send({ ...msg, interacted: S.interacted, turned: S.turned, seq: S.seq })) return;
     S.lastState = sig;
     S.interacted = false;
+    S.turned = false;
   }
   doc.addEventListener('visibilitychange', scheduleState);
 
@@ -505,6 +510,8 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
     render();
   }
   function onView(d) {
+    // (received counts, followed or not: what is reported from here on was made knowing of this view)
+    if (d && Number.isInteger(d.seq)) { S.viewSeq = d.seq; scheduleState(); }
     if (!d || typeof d.canvas_id !== 'string' || !S.boards.has(d.canvas_id)) return;
     if (d.visible === false) {
       if (S.current === d.canvas_id) { S.hidden = true; render(); scheduleState(); }
@@ -519,9 +526,10 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
     if (S.cues.has(k)) cue(k);
     else tell(S.frames.get(k), { type: 'alice-canvas:cue', step: 0 });
   }
-  function goto(index, _why) {
+  function goto(index, why) {
     const b = board();
     if (!b || !Number.isInteger(index) || index < 0 || index >= b.pages.length) return false;
+    if (why === 'user' && index !== S.page) S.turned = true;
     S.page = index;
     render();
     scheduleState();
@@ -572,12 +580,13 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
       for (const k of [...S.frames.keys()]) dropFrame(k);
       S.boards.clear(); S.order = []; S.pending.clear(); S.cues.clear(); S.seenReady.clear(); S.dismissed.clear();
       S.current = null; S.page = 0; S.lastState = ''; S.hidden = false; S.interacted = false; S.live = false;
+      S.turned = false; S.viewSeq = null;
       captionEl.textContent = ''; captionEl.hidden = true;
       render();
     },
     /** A new session is up: its server has not heard what is on this screen. It is told once it has sent the
      *  boards (which a server with the canvas on does when a session begins), and not before. */
-    resendState() { S.lastState = ''; S.live = false; },
+    resendState() { S.lastState = ''; S.live = false; S.viewSeq = null; },
     snapshot() {
       const fr = curFrame();
       return { current: S.current, page: S.page, layout: S.layout, shown: !root.hidden, frames: S.frames.size,
