@@ -48,6 +48,7 @@ LECTURE_DEFAULTS: dict[str, Any] = {
     "page_gap_ms": 1200.0,        # free floor between two pages of a walkthrough
     "resume_quiet_ms": 2500.0,    # quiet after the follow-up's answer before the walkthrough goes on
     "auto_resume": True,          # False = ask once whether to go on instead
+    "revision_wait_s": 20.0,      # after a change request: how long the page being told is waited for to change
 }
 CANVAS_DEFAULTS: dict[str, Any] = {
     "enabled": False,

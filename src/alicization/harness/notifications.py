@@ -36,10 +36,11 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-KINDS = frozenset({"search_result", "task_result", "permission", "memory", "task_progress"})
+KINDS = frozenset({"search_result", "task_result", "permission", "memory", "task_progress", "canvas_narration"})
 RESULT_KINDS = frozenset({"search_result", "task_result"})     # what stale_results may hold back or withdraw
-# said only when nothing else is waiting (harness/canvas: a word about a canvas task that is still running)
-BACKGROUND_KINDS = frozenset({"task_progress"})
+# said only when nothing else is waiting (harness/canvas: a word about a canvas task that is still running, the next
+# point of a walkthrough of its pages)
+BACKGROUND_KINDS = frozenset({"task_progress", "canvas_narration"})
 STATES = ("queued", "waiting", "held", "speaking", "delivered", "undelivered")
 MAX_PAYLOAD_CHARS = 600
 _CTRL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")

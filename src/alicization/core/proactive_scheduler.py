@@ -488,6 +488,10 @@ class ProactiveScheduler:
             if hasattr(h, "next_ready") and h.next_ready() is not None:
                 return False, "pending_notification"
 
+            cs = getattr(h, "canvas_session", None) if getattr(h, "canvas_on", False) else None
+            if cs is not None and cs.lecture.active():
+                return False, "canvas_walkthrough"      # (the pauses between its points are not an idle floor)
+
             notif = getattr(h, "notifications", None)
             if notif is not None:
                 has_active = getattr(notif, "has_active", None)

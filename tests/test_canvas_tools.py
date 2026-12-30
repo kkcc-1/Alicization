@@ -161,11 +161,11 @@ def test_canvas_control_shows_hides_turns_pages_and_runs_the_walkthrough(tmp_pat
         _, r = await call(action="pause")
         assert r.status == "not_active"                                                 # no walkthrough to pause
         _, r = await call(action="present", page=1)
-        assert r.status == "ok" and r.data["lecture"] == "playing" and cs.lecture_canvas == cid
+        assert r.status == "ok" and r.data["lecture"] == "playing" and cs.lecture.canvas_id == cid
         _, r = await call(action="pause")
-        assert r.status == "ok" and cs.lecture == "paused"
+        assert r.status == "ok" and cs.lecture.state == "paused"
         _, r = await call(action="resume")
-        assert r.status == "ok" and cs.lecture == "playing"
+        assert r.status == "ok" and cs.lecture.state == "playing"
 
         cs.drain_views()
         _, r = await call(action="hide")

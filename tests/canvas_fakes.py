@@ -170,6 +170,7 @@ class FakeFloor:
         self.speech = 0
         self.is_free = True
         self.is_suppressed = False
+        self.is_crisis = False
         self.turn_marks: dict[str, int] = {}      # turn id -> speech count when that turn ended
         self.assistant_end = 0.0                  # when her last reply finished playing
         self.user_seen = 100.0                    # when the user last spoke to her or touched the page
@@ -200,12 +201,15 @@ class FakeFloor:
         self.last_sound = self.t
 
     def suppressed(self) -> bool:
-        return self.is_suppressed
+        return self.is_suppressed or self.is_crisis
+
+    def crisis(self) -> bool:
+        return self.is_crisis
 
 
-def canvas_stack(tmp_path, canvas: dict[str, Any] | None = None, **host_kw: Any):
+def canvas_stack(tmp_path, canvas: dict[str, Any] | None = None, harness: dict[str, Any] | None = None, **host_kw: Any):
     """A real ``HarnessRuntime`` with the canvas on, over a real ``AgentTaskHost`` and a scripted backend.
-    Returns (runtime, host, hub, backend, floor)."""
+    ``harness``: more of ``controller.harness``. Returns (runtime, host, hub, backend, floor)."""
     from alicization.harness.agent_host import AgentTaskHost
     from alicization.harness.canvas.hub import CanvasHub
     from alicization.harness.runtime import HarnessRuntime
@@ -218,25 +222,29 @@ def canvas_stack(tmp_path, canvas: dict[str, Any] | None = None, **host_kw: Any)
                     state_path=str(tmp_path / "agents.sqlite3"))
     host = AgentTaskHost(FakeRegistry(be), state_path=str(tmp_path / "agents.sqlite3"), default_cwd=str(ws),
                          allowed_cwd_roots=[str(ws)], canvas=hub, **host_kw)
-    rt = HarnessRuntime({"enabled": True, "canvas": cv, "background_agents": {"enabled": True}}, agent_host=host)
+    rt = HarnessRuntime({"enabled": True, "canvas": cv, "background_agents": {"enabled": True}, **(harness or {})},
+                        agent_host=host)
     host.attach(rt.user_id, rt)
     floor = FakeFloor()
     rt.canvas_session.floor = floor
     return rt, host, hub, be, floor
 
 
-async def make_canvas(rt, host, be, titles: list[str], ready: int | None = None, notes: Any = None) -> str:
-    """Start a canvas through the host and let its agent write ``titles`` (the first ``ready`` finished)."""
+async def make_canvas(rt, host, be, titles: list[str], ready: int | None = None, notes: Any = None,
+                      page_notes: list[Any] | None = None, origin_turn: str | None = None) -> str:
+    """Start a canvas through the host and let its agent write ``titles`` (the first ``ready`` finished).
+    ``notes``: the same for every page; ``page_notes``: one entry per page."""
     import json
     import os
 
-    r = host.submit_handoff(rt.user_id, "pages", title="Deck", deliverable="canvas")
+    r = host.submit_handoff(rt.user_id, "pages", title="Deck", deliverable="canvas", origin_turn=origin_turn)
     cid = r["canvas_id"]
     await until(lambda: be.prompts)
     d = be.cwd_of(be.prompts[-1]["session"])
     n = len(titles) if ready is None else ready
     write(os.path.join(d, "manifest.json"), json.dumps({"title": "光合作用入门", "pages": [
-        {"file": f"page-{i + 1}.html", "title": t, **({"notes": notes} if notes is not None else {})}
+        {"file": f"page-{i + 1}.html", "title": t,
+         **({"notes": page_notes[i]} if page_notes is not None else {"notes": notes} if notes is not None else {})}
         for i, t in enumerate(titles)]}))
     for i, t in enumerate(titles[:n]):
         write(os.path.join(d, f"page-{i + 1}.html"), PAGE.format(title=t, body="<p>…</p>"))

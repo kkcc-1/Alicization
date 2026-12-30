@@ -64,6 +64,11 @@ class FloorView:
         for cfg in (getattr(sched, "cfg", None), getattr(self._ctl, "_proactive_cfg", None)):
             if bool(getattr(cfg, "dnd", False)):
                 return True
+        return self.crisis()
+
+    def crisis(self) -> bool:
+        """A crisis tier is active: nothing goes on by itself, not even what the user asked for earlier (a
+        walkthrough). "Do not disturb" alone does not hold that back."""
         fn = getattr(self._ctl, "_companion_effective_crisis_tier", None)
         try:
             return bool(callable(fn) and fn() >= 2)
@@ -110,19 +115,42 @@ class CanvasHooks:
         if cs is not None:
             cs.progress_tick()
 
-    def _canvas_settle_progress(self, r: Any, n: Any) -> None:
-        """The reply that carried a progress line settled. Unlike a result it is never queued again: a line
-        nobody heard is withdrawn and written anew from the board at the next quiet window."""
+    def _canvas_lecture(self) -> None:
+        """The floor is free (``maybe_announce``): maybe the next point of a walkthrough of the pages."""
+        cs = getattr(self.harness, "canvas_session", None) if self._canvas_on() else None
+        if cs is not None:
+            cs.lecture_tick()
+
+    def _canvas_lecture_on(self) -> bool:
+        cs = getattr(self.harness, "canvas_session", None) if self._canvas_on() else None
+        return cs is not None and cs.lecture.active()
+
+    def _canvas_lecture_stop(self, turn_id: str, text: str) -> bool:
+        """The user's "stop" while she walks them through the pages is for the walkthrough: it is held, and the
+        work behind it (pages still being made) goes on."""
+        cs = getattr(self.harness, "canvas_session", None) if self._canvas_on() else None
+        return cs is not None and cs.lecture_stop(turn_id, text)
+
+    def _canvas_settle_note(self, r: Any, n: Any) -> None:
+        """The reply that carried one of the canvas's own notifications settled (a progress line, a point of a
+        walkthrough). Unlike a result these are never queued again: what nobody heard is written anew, from the
+        board or the cursor as it is then."""
         ack = r.final_ack or {}
         heard = not (r.first_audio_sent_at is None and r.rendered_samples == 0 and not r.playback_unknown)
+        completed = (r.status == "completed" and ack.get("reason") == "ended" and r.rendered_samples > 0
+                     and not r.playback_unknown)
         q = self.harness.notifications
-        if r.status == "completed" and ack.get("reason") == "ended" and r.rendered_samples > 0 and not r.playback_unknown:
+        if completed:
             q.mark_delivered(n.notification_id)
         else:
             q.mark_undelivered(n.notification_id, "barge_in" if heard else "cancelled_before_audio")
         cs = getattr(self.harness, "canvas_session", None)
-        if cs is not None:
+        if cs is None:
+            return
+        if n.kind == "task_progress":
             cs.progress_settled(n, heard=heard)
+        else:
+            cs.lecture_settled(n, completed=completed, heard=heard, spoken=r.rendered_text()[0])
 
     def _canvas_user_text(self, turn_id: str | None, text: str | None) -> None:
         """A user turn's words at commit: the fallback for a brain whose reply started before they were known."""

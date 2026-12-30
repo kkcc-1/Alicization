@@ -186,17 +186,17 @@ def test_a_spoken_page_command_acts_before_the_reply_and_says_so(tmp_path):
 
         # the walkthrough: pause / continue mean something only while one exists
         line = rt.reminder("zh", None, turn_id="t6", user_text="暂停")
-        assert parse_command("暂停") is not None and "口令" not in line and cs.lecture == "idle"
+        assert parse_command("暂停") is not None and "口令" not in line and cs.lecture.state == "idle"
         cs.control("present", 1)
         cs.drain_views()
-        assert "已经按用户的口令暂停讲解" in rt.reminder("zh", None, turn_id="t7", user_text="暂停") and cs.lecture == "paused"
-        assert "继续讲解" in rt.reminder("zh", None, turn_id="t8", user_text="继续") and cs.lecture == "playing"
+        assert "已经按用户的口令暂停讲解" in rt.reminder("zh", None, turn_id="t7", user_text="暂停") and cs.lecture.state == "paused"
+        assert "继续讲解" in rt.reminder("zh", None, turn_id="t8", user_text="继续") and cs.lecture.state == "playing"
 
         # the panel was closed: page commands no longer act
         assert rt.on_canvas_action({"type": "canvas.action", "action": "close"}) == {"status": "ok", "action": "close"}
-        cs.lecture = "idle"
+        assert cs.lecture.state == "idle"                               # closing the panel ends the walkthrough
         assert rt.reminder("zh", "BASE", turn_id="t9", user_text="上一页") == "BASE" and not cs.drain_views()
-        assert [e["note"] for e in cs.events] == ["moved", "moved", "edge", "range", "paused", "resumed"]
+        assert [e["note"] for e in cs.events] == ["moved", "moved", "edge", "range", "paused_first", "resumed"]
         await host.shutdown()
 
     asyncio.run(run())
@@ -302,7 +302,7 @@ def test_state_from_the_browser_is_ordered_owned_and_counts_as_presence(tmp_path
         changes: list[str] = []
         rt.add_listener(changes.append)
         assert rt.set_user("someone-else")["status"] == "ok"
-        assert cs.state is None and cs.shown() is None and cs.lecture == "idle" and cs.lecture_canvas is None
+        assert cs.state is None and cs.shown() is None and cs.lecture.state == "idle" and cs.lecture.cur is None
         assert not cs.drain_views() and not cs._pending and not cs._after and not cs._turns and not cs.events
         assert "canvas" in changes and rt.canvas_boards() == {"boards": []} and cs.floor is floor
         assert rt.reminder("zh", "BASE", turn_id="t9", user_text="下一页") == "BASE"

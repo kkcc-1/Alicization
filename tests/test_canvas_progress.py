@@ -282,7 +282,7 @@ def test_settlement_never_queues_a_progress_line_again(tmp_path):
             n = rt.next_ready()
             assert n is not None and n.kind == "task_progress", reply
             rt.notifications.mark_speaking(n.notification_id, "r")
-            ctl._canvas_settle_progress(SimpleNamespace(**reply), n)
+            ctl._canvas_settle_note(SimpleNamespace(**reply), n)
             assert n.state == state and not rt.notifications.pending(), reply
             said += heard
             assert cs.announcer._tracks[cid].count == said

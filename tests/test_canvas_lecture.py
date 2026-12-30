@@ -1,0 +1,363 @@
+"""Live Canvas: walking the user through the pages, and going on after an interruption (fake clock, no model)."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+from types import SimpleNamespace
+
+from alicization.core.canvas_hooks import CanvasHooks
+from alicization.core.harness_hooks import HarnessHooks
+from alicization.core.proactive_scheduler import ProactiveScheduler
+from alicization.harness.canvas.lecture import INSTRUCTION
+
+from canvas_fakes import PAGE, canvas_stack, make_canvas, until, write
+
+TITLES = ["是什么", "光反应", "暗反应"]
+POINTS = [["叶绿体在哪里", "光从哪里来"], ["光反应做了什么"], ["暗反应做了什么", "最后得到什么"]]
+
+
+async def _deck(tmp_path, ready=None, done=True, lecture=None, harness=None, origin_turn=None):
+    """A canvas with talking points on every page. ``done``: its task has ended and the result was heard."""
+    rt, host, hub, be, floor = canvas_stack(tmp_path, canvas={"lecture": lecture} if lecture else None, harness=harness)
+    rt.reply_language = "zh"
+    cid = await make_canvas(rt, host, be, TITLES, ready=ready, page_notes=POINTS, origin_turn=origin_turn)
+    if done:
+        be.finish(be.prompts[0]["session"], "done")
+        await until(lambda: host.get_task(rt.user_id, cid).status == "completed")
+        _heard_all(rt)
+    return rt, host, hub, be, floor, cid
+
+
+def _heard_all(rt):
+    for n in list(rt.notifications.pending()):
+        rt.notifications.mark_speaking(n.notification_id, "r")
+        rt.notifications.mark_delivered(n.notification_id)
+
+
+def _settle(rt, n, completed=True, heard=True, spoken=""):
+    """The reply that carried the beat ``n`` is over (what the controller does when it settles)."""
+    q = rt.notifications
+    q.mark_speaking(n.notification_id, "r")
+    q.mark_delivered(n.notification_id) if completed else q.mark_undelivered(n.notification_id, "barge_in")
+    rt.canvas_session.lecture_settled(n, completed=completed, heard=heard, spoken=spoken)
+
+
+def _at(n):
+    p = n.envelope["payload"]
+    return p["page"], p.get("point")
+
+
+def _answered(floor, quiet_s):
+    """The user said something, was answered, and it has been quiet for ``quiet_s`` since."""
+    floor.is_free = True
+    floor.last_sound = floor.assistant_end = floor.t
+    floor.t += quiet_s
+
+
+class _Ctl(HarnessHooks, CanvasHooks):
+    """The controller's side of the hooks, with only what they read."""
+
+    def __init__(self, rt):
+        self.harness, self.closed, self.logs = rt, False, []
+        self.session = SimpleNamespace(log=lambda kind, **kw: self.logs.append((kind, kw)), history=[])
+
+    def _harness_prev_user_turn(self, turn_id):
+        return None
+
+
+def test_one_point_at_a_time_on_a_free_floor_with_the_page_following(tmp_path):
+    async def run():
+        rt, host, hub, be, floor, cid = await _deck(tmp_path)
+        cs = rt.canvas_session
+        r = cs.control("present", 1)
+        assert r["status"] == "ok" and r["lecture"] == "playing" and cs.lecture.active()
+        assert cs.drain_views() == [{"canvas_id": cid, "reason": "tool", "page": 0, "visible": True}]
+
+        floor.is_free = False                                            # someone is speaking: no beat begins
+        assert cs.lecture_tick() is None and not rt.notifications.pending()
+        floor.is_free = True
+        n = cs.lecture_tick()
+        env = n.envelope
+        assert n.kind == "canvas_narration" and env["status"] == "running" and env["task_id"] == cid
+        assert env["payload"] == {"canvas": "光合作用入门", "page": 1, "pages": 3, "page_title": "是什么", "point": 1,
+                                  "points": 2, "say": "叶绿体在哪里"}
+        assert env["instruction"] == INSTRUCTION["narrate"]["zh"] and env["output_language"] == "zh"
+        assert cs.drain_views() == [{"canvas_id": cid, "reason": "lecture", "page": 0, "step": 1, "visible": True}]
+        assert rt.next_ready() is n and cs.lecture_tick() is None        # one beat is out: not a second one
+
+        told = [_at(n)]
+        _settle(rt, n)
+        n = cs.lecture_tick()                                            # the next point of the page: no wait
+        told.append(_at(n))
+        assert cs.drain_views() == [{"canvas_id": cid, "reason": "lecture", "page": 0, "step": 2, "visible": True}]
+        _settle(rt, n)
+        floor.t += 0.5
+        assert cs.lecture_tick() is None                                 # page_gap_ms before the next page
+        floor.t += 1.0
+        n = cs.lecture_tick()
+        told.append(_at(n))
+        assert cs.drain_views() == [{"canvas_id": cid, "reason": "lecture", "page": 1, "step": 1, "visible": True}]
+        assert "last" not in n.envelope["payload"]
+        while True:
+            _settle(rt, n)
+            floor.t += 2.0
+            n = cs.lecture_tick()
+            if n is None:
+                break
+            told.append(_at(n))
+            last = n.envelope["payload"].get("last")
+        # every point once, in order; the model is told when it is the last one; then it is over
+        assert told == [(1, 1), (1, 2), (2, 1), (3, 1), (3, 2)] and last is True
+        assert cs.lecture.state == "done" and not cs.lecture.active() and cs.lecture_tick() is None
+        assert cs.control("resume")["status"] == "not_active"
+        await host.shutdown()
+
+    asyncio.run(run())
+
+
+def test_a_beat_cut_short_is_picked_up_after_the_answer_with_the_words_that_were_heard(tmp_path):
+    async def run():
+        rt, host, hub, be, floor, cid = await _deck(tmp_path)
+        cs = rt.canvas_session
+        cs.control("present", 1)
+        n = cs.lecture_tick()
+        floor.user_speaks()                                              # the user cuts in with a question
+        _settle(rt, n, completed=False, spoken="叶绿体就在叶子的细胞里。")
+        # the reply to their question knows a walkthrough is on, and that it is not hers to go on with
+        assert "你正在给用户讲这张画布，讲到第 1 页" in rt.reminder("zh", None, turn_id="t5", user_text="叶绿体是什么颜色的")
+        floor.is_free = False
+        assert cs.lecture_tick() is None                                 # she is answering
+        _answered(floor, 1.0)
+        assert cs.lecture_tick() is None                                 # answered, but not quiet for resume_quiet_ms
+        floor.t += 2.0
+        n = cs.lecture_tick()
+        p = n.envelope["payload"]
+        assert n.meta["beat"] == "resume" and n.envelope["instruction"] == INSTRUCTION["resume"]["zh"]
+        assert (p["page"], p["point"], p["say"], p["said"]) == (1, 1, "叶绿体在哪里", "叶绿体就在叶子的细胞里。")
+
+        # cut before a sound: nothing more was heard. Cut again after a sentence: both are what was said
+        floor.user_speaks()
+        _settle(rt, n, completed=False, heard=False)
+        _answered(floor, 3.0)
+        n = cs.lecture_tick()
+        assert n.envelope["payload"]["said"] == "叶绿体就在叶子的细胞里。"
+        floor.user_speaks()
+        _settle(rt, n, completed=False, spoken="它像一个小工厂。")
+        _answered(floor, 3.0)
+        n = cs.lecture_tick()
+        assert n.envelope["payload"]["said"] == "叶绿体就在叶子的细胞里。它像一个小工厂。" and _at(n) == (1, 1)
+
+        # heard to its end: over for good. The next point starts fresh, with nothing to pick up
+        _settle(rt, n)
+        n = cs.lecture_tick()
+        assert _at(n) == (1, 2) and "said" not in n.envelope["payload"] and n.meta["beat"] == "narrate"
+        await host.shutdown()
+
+        # auto_resume: false -> she asks once whether to go on, and waits for the answer
+        rt, host, hub, be, floor, cid = await _deck(tmp_path / "ask", lecture={"auto_resume": False})
+        cs = rt.canvas_session
+        cs.control("present", 1)
+        n = cs.lecture_tick()
+        floor.user_speaks()
+        _settle(rt, n, completed=False, spoken="叶绿体就在叶子的细胞里。")
+        _answered(floor, 3.0)
+        n = cs.lecture_tick()
+        assert n.meta["beat"] == "ask" and n.envelope["instruction"] == INSTRUCTION["ask"]["zh"]
+        assert "say" not in n.envelope["payload"]
+        _settle(rt, n)
+        floor.t += 60.0
+        assert cs.lecture.state == "paused" and cs.lecture_tick() is None
+        assert cs.control("resume")["lecture"] == "playing"
+        n = cs.lecture_tick()
+        assert n.meta["beat"] == "resume" and n.envelope["payload"]["said"] == "叶绿体就在叶子的细胞里。"
+        await host.shutdown()
+
+    asyncio.run(run())
+
+
+def test_stop_holds_the_walkthrough_and_not_the_work_behind_it(tmp_path):
+    async def run():
+        rt, host, hub, be, floor, cid = await _deck(
+            tmp_path, ready=2, done=False, origin_turn="t1",
+            harness={"stale_results": {"stop_phrases": True, "stop_agent": "all"}})
+        cs, ctl = rt.canvas_session, _Ctl(rt)
+        cs.control("present", 1)
+        n = cs.lecture_tick()
+
+        # 「停」 while she is telling page 1, with page 3 still being made
+        floor.user_speaks()
+        ctl._harness_check_stop("t3", "停", "early_transcript")
+        assert cs.lecture.state == "paused" and rt.stop_of("t3") is None
+        assert host.get_task(rt.user_id, cid).status == "running" and not be.cancels     # the pages go on
+        _settle(rt, n, completed=False, spoken="叶绿体就在叶子的细胞里。")               # what was heard still counts
+        line = rt.reminder("zh", None, turn_id="t3", user_text="停")
+        assert "已经按用户的口令暂停讲解。简单应一声，再告诉用户想接着听的时候说一声就行" in line     # told how, once
+        floor.t += 120.0
+        assert cs.lecture_tick() is None and cs.lecture.state == "paused"                # held, however quiet it is
+        assert "讲解停在第 1 页" in rt.reminder("zh", None, turn_id="t4", user_text="今天天气怎么样")
+
+        # 「继续」: on from the very point, with what was heard of it
+        assert "已经按用户的口令继续讲解" in rt.reminder("zh", None, turn_id="t5", user_text="继续")
+        n = cs.lecture_tick()
+        assert n.meta["beat"] == "resume" and _at(n) == (1, 1) and n.envelope["payload"]["said"] == "叶绿体就在叶子的细胞里。"
+
+        # held again, in words the page commands do not know: no second lesson in how to go on
+        floor.user_speaks()
+        line = rt.reminder("zh", None, turn_id="t6", user_text="别说了")
+        assert cs.lecture.state == "paused" and "已经按用户的口令暂停讲解，简单应一声" in line and "说一声就行" not in line
+        _settle(rt, n, completed=False, heard=False)
+
+        # a question that begins with "wait" is a question: nothing is held by it
+        cs.control("resume")
+        assert cs.on_command("t7", "等一下，叶绿体是什么颜色的") is None and cs.lecture.active()
+
+        # 「停」 once more while it is on hold is about the work itself: the harness's own stop applies
+        cs.control("pause")
+        ctl._harness_check_stop("t8", "停", "early_transcript")
+        await until(lambda: host.get_task(rt.user_id, cid).status in ("stopping", "cancelled"))
+        assert rt.stop_of("t8") is not None and be.cancels
+        await host.shutdown()
+
+    asyncio.run(run())
+
+
+def test_a_page_is_told_only_when_finished_and_again_when_it_was_changed(tmp_path):
+    async def run():
+        rt, host, hub, be, floor, cid = await _deck(tmp_path, ready=2, done=False, lecture={"revision_wait_s": 5})
+        cs, b = rt.canvas_session, host.canvas_board(rt.user_id, cid)
+        d = be.cwd_of(be.prompts[0]["session"])
+
+        # a page that is not finished is not told, and the view does not turn to it for that
+        r = cs.control("present", 3)
+        assert r["status"] == "not_ready" and cs.lecture.state == "idle" and not cs.drain_views()
+
+        cs.control("present", 2)
+        n = cs.lecture_tick()
+        assert _at(n) == (2, 1)
+        _settle(rt, n)
+        floor.t += 5.0
+        assert cs.lecture_tick() is None and cs.lecture.state == "waiting" and cs.lecture.active()   # page 3 is coming
+        write(os.path.join(d, "page-3.html"), PAGE.format(title="暗反应", body="<p>…</p>"))
+        await until(lambda: b.pages[2].ready)
+        n = cs.lecture_tick()
+        assert _at(n) == (3, 1) and "revised" not in n.envelope["payload"]
+
+        # the user asks for a change while page 3 is being told: the walkthrough waits for what becomes of the page
+        floor.user_speaks()
+        host.submit_handoff(rt.user_id, "这页的标题大一点", task_id=cid)
+        _settle(rt, n, completed=False, spoken="暗反应不需要光。")
+        _answered(floor, 3.0)
+        assert cs.lecture_tick() is None and cs.lecture.state == "waiting"
+        write(os.path.join(d, "page-3.html"), PAGE.format(title="暗反应", body="<h1 style='font-size:3em'>…</h1>"))
+        await until(lambda: b.pages[2].rev == 2)
+        n = cs.lecture_tick()
+        p = n.envelope["payload"]
+        assert _at(n) == (3, 1) and p["revised"] is True and "said" not in p and n.meta["beat"] == "narrate"
+
+        # a change that leaves this page as it was: after revision_wait_s, on from where it stopped
+        floor.user_speaks()
+        host.submit_handoff(rt.user_id, "第一页加一张图", task_id=cid)
+        _settle(rt, n, completed=False, spoken="暗反应不需要光。")
+        _answered(floor, 3.0)
+        assert cs.lecture_tick() is None and cs.lecture.state == "waiting"
+        floor.t += 6.0
+        n = cs.lecture_tick()
+        assert n.meta["beat"] == "resume" and _at(n) == (3, 1) and n.envelope["payload"]["said"] == "暗反应不需要光。"
+        await host.shutdown()
+
+        # no more work is coming and the next page never got finished: the walkthrough ends there
+        rt, host, hub, be, floor, cid = await _deck(tmp_path / "end", ready=2, done=False)
+        cs = rt.canvas_session
+        cs.control("present", 2)
+        n = cs.lecture_tick()
+        be.finish(be.prompts[0]["session"], "done")
+        await until(lambda: host.get_task(rt.user_id, cid).status == "completed")
+        _settle(rt, n)
+        floor.t += 5.0
+        assert cs.lecture_tick() is None and cs.lecture.state == "playing"       # the result is said first
+        _heard_all(rt)
+        assert cs.lecture_tick() is None and cs.lecture.state == "done"
+        await host.shutdown()
+
+    asyncio.run(run())
+
+
+def test_the_walkthrough_follows_the_user_and_yields_where_it_must(tmp_path):
+    async def run():
+        rt, host, hub, be, floor, cid = await _deck(tmp_path)
+        cs, ctl = rt.canvas_session, _Ctl(rt)
+        cs.control("present", 1)
+
+        # a crisis holds it back; "do not disturb" does not (the user asked for this)
+        floor.is_crisis = True
+        assert cs.lecture_tick() is None
+        floor.is_crisis, floor.is_suppressed = False, True
+        n = cs.lecture_tick()
+        assert _at(n) == (1, 1)
+        floor.is_suppressed = False
+
+        # settled through the controller's hook: played to its end -> the next point
+        reply = SimpleNamespace(final_ack={"reason": "ended"}, status="completed", first_audio_sent_at=1.0,
+                                rendered_samples=4800, playback_unknown=False, rendered_text=lambda: ("…", None))
+        rt.notifications.mark_speaking(n.notification_id, "r1")
+        ctl._harness_settle_note(reply, n.notification_id)
+        assert n.state == "delivered" and cs.lecture.state == "playing"
+        ctl._canvas_lecture()
+        n = rt.next_ready()
+        assert n.kind == "canvas_narration" and _at(n) == (1, 2)
+
+        # the user turns the page themselves (by word here; a click on the page strip does the same): it follows
+        floor.user_speaks()
+        assert "已经按用户的口令翻到第 3 页" in rt.reminder("zh", None, turn_id="t4", user_text="翻到第三页")
+        cut = SimpleNamespace(final_ack={"reason": "cancel"}, status="cancelled", first_audio_sent_at=1.0,
+                              rendered_samples=2400, playback_unknown=False, rendered_text=lambda: ("光来自太阳。", None))
+        rt.notifications.mark_speaking(n.notification_id, "r2")
+        ctl._harness_settle_note(cut, n.notification_id)                 # the beat about page 1 no longer counts
+        assert n.state == "undelivered" and cs.lecture.cur.index == 2 and cs.lecture.cur.tail == ""
+        _answered(floor, 3.0)
+        n = cs.lecture_tick()
+        assert _at(n) == (3, 1) and "said" not in n.envelope["payload"]
+        assert rt.on_canvas_state({"canvas_id": cid, "page": 1, "visible": True, "seq": 9, "interacted": True}) is not False
+        assert cs.lecture.cur.index == 1
+
+        # a beat taken out of the queue without being spoken is not lost: the same point again
+        _answered(floor, 3.0)
+        n = cs.lecture_tick()
+        assert _at(n) == (2, 1)
+        rt.notifications.drop(lambda x: x.kind == "canvas_narration", reason="test")
+        _answered(floor, 3.0)
+        n = cs.lecture_tick()
+        assert n is not None and _at(n) == (2, 1)
+
+        # between two points the floor is not idle: no small talk of her own goes in there
+        _settle(rt, n)
+        sched = SimpleNamespace(
+            _closed=False, _disabled_reason=None, _effective_idle_s=lambda now: 999.0,
+            cfg=SimpleNamespace(enabled=True, live_outreach=True, dnd=False, min_idle_s=0.0, norm_persona=lambda p: p),
+            _ctl=SimpleNamespace(closed=False, cfg=None, clock=lambda: floor.t, persona_id="kujira", floor_free=lambda: True,
+                                 harness=rt))
+        assert ProactiveScheduler.can_proactive_now(sched) == (False, "canvas_walkthrough")
+
+        # another user from here on: nothing of it stays, not even the beat that was waiting to be said
+        floor.t += 2.0
+        n = cs.lecture_tick()
+        assert n in rt.notifications.pending()
+        rt.set_user("someone-else")
+        assert cs.lecture.state == "idle" and n.state == "undelivered" and n.reason == "user_switched"
+        assert cs.lecture_tick() is None
+        await host.shutdown()
+
+        # closing the panel, or hiding the canvas, ends it (the next point would only open it again)
+        rt, host, hub, be, floor, cid = await _deck(tmp_path / "close")
+        cs = rt.canvas_session
+        rt.on_canvas_state({"canvas_id": cid, "page": 0, "visible": True, "seq": 1})
+        for end in (lambda: rt.on_canvas_action({"type": "canvas.action", "action": "close"}), lambda: cs.control("hide")):
+            cs.control("present", 1)
+            assert cs.lecture.active()
+            end()
+            assert cs.lecture.state == "idle" and cs.lecture_tick() is None
+            rt.on_canvas_state({"canvas_id": cid, "page": 0, "visible": True, "seq": cs._seq + 1})
+        await host.shutdown()
+
+    asyncio.run(run())

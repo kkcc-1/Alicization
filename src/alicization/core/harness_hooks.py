@@ -1373,8 +1373,8 @@ class HarnessHooks:
         ack = r.final_ack or {}
         q = self.harness.notifications
         note = q.get(nid)
-        if note is not None and note.kind == "task_progress":
-            self._canvas_settle_progress(r, note)   # core/canvas_hooks.py: never queued again
+        if note is not None and note.kind in ("task_progress", "canvas_narration"):
+            self._canvas_settle_note(r, note)       # core/canvas_hooks.py: never queued again
             return
         if (r.status == "completed" and ack.get("reason") == "ended" and r.rendered_samples > 0
                 and not r.playback_unknown):
@@ -1448,6 +1448,8 @@ class HarnessHooks:
             from alicization.harness.presence import classify_presence_reply
             if classify_presence_reply(text) in ("defer", "dismiss"):
                 return
+        if getattr(h, "canvas_on", False) and self._canvas_lecture_stop(turn_id, text):
+            return                                  # core/canvas_hooks.py: the stop was for the walkthrough
         r = h.on_user_stop(turn_id=turn_id, text=text, prev_turn=self._harness_prev_user_turn(turn_id))
         if worker and h.stop_of(turn_id) is not None:
             # the cascade brain acted on the stop itself: the fixed stop_reply line for a bare stop (no LLM call), or
@@ -1802,6 +1804,7 @@ class HarnessHooks:
                 return True
         if getattr(h, "canvas_on", False):
             self._canvas_progress()                 # core/canvas_hooks.py: may queue a word about progress
+            self._canvas_lecture()                  # ... or the next point of a walkthrough
         n = h.next_ready()
         if n is None:
             self._companion_maybe_proactive()

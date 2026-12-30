@@ -226,7 +226,10 @@ NOTES = {
            "edge": "用户想翻页，但已经是{which}一页，画面没有变。如实告诉用户。", "first": "第", "last": "最后",
            "range": "用户想看第 {page} 页，但这张画布只有 {total} 页，画面没有变。如实告诉用户。",
            "paused": "已经按用户的口令暂停讲解，简单应一声，不要接着讲。",
+           "paused_first": "已经按用户的口令暂停讲解。简单应一声，再告诉用户想接着听的时候说一声就行；不要接着讲。",
            "resumed": "已经按用户的口令继续讲解，不用再为此调用工具。",
+           "lecturing": "你正在给用户讲这张画布，讲到第 {page} 页。回答完用户这句话就停下，系统会接着讲，不要自己往下讲。",
+           "lecture_held": "讲解停在第 {page} 页。用户想接着听时，用 canvas_control 的 resume。",
            "delete_pending": "用户要求删除第 {page} 页「{title}」。系统会在确认用户说完之后自动删除。应一声即可，"
                              "不要说已经删了，也不要为此调用工具。",
            "delete_range": "用户想删除第 {page} 页，但这张画布只有 {total} 页，什么都没删。如实告诉用户。",
@@ -237,7 +240,10 @@ NOTES = {
            "first": "最初", "last": "最後",
            "range": "ユーザーは {page} ページ目を見たがったが、このキャンバスは {total} ページしかなく、画面は変わっていない。そのまま伝える。",
            "paused": "ユーザーの一言どおり説明を止めてある。一言だけ返して、説明を続けない。",
+           "paused_first": "ユーザーの一言どおり説明を止めてある。一言だけ返し、続きを聞きたいときは声をかけてと伝える。説明を続けない。",
            "resumed": "ユーザーの一言どおり説明を再開する。このためにツールを呼ばない。",
+           "lecturing": "このキャンバスをユーザーに説明している途中（{page} ページ目）。この一言に答えたら止まる。続きはシステムが進めるので、自分で先へ進めない。",
+           "lecture_held": "説明は {page} ページ目で止めてある。ユーザーが続きを聞きたがったら canvas_control の resume。",
            "delete_pending": "ユーザーは {page} ページ目「{title}」を消すよう頼んだ。言い終わったことを確かめてからシステムが自動で消す。"
                              "一言だけ返す。もう消したとは言わない。このためにツールを呼ばない。",
            "delete_range": "ユーザーは {page} ページ目を消そうとしたが、このキャンバスは {total} ページしかなく、何も消していない。そのまま伝える。",
@@ -248,7 +254,12 @@ NOTES = {
            "first": "first", "last": "last",
            "range": " The user asked for page {page}, but there are only {total} pages; nothing changed. Say so.",
            "paused": " The walkthrough is paused at the user's word: acknowledge briefly, do not go on.",
+           "paused_first": " The walkthrough is paused at the user's word: acknowledge briefly and tell them to just say so "
+                           "when they want it to go on. Do not go on.",
            "resumed": " The walkthrough goes on at the user's word: no tool call for this.",
+           "lecturing": " You are walking the user through this canvas (page {page}). Answer this turn and stop: "
+                        "the system goes on with the walkthrough, not you.",
+           "lecture_held": " The walkthrough is on hold at page {page}. When the user wants it to go on: canvas_control resume.",
            "delete_pending": " Page {page} (\"{title}\") is deleted once the user has clearly stopped speaking. Acknowledge only: "
                              "do not say it is deleted, no tool call.",
            "delete_range": " The user asked to delete page {page}, but there are only {total} pages; nothing was deleted. Say so.",

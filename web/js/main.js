@@ -458,8 +458,10 @@ function renderHarness() {
     if (t.summary) body.append(el('span', 'summary', t.summary));
     // the latest notification about this task (result or permission question) and whether it was heard
     // (an `offer` is a one-line mention of a held result, not the result itself: skipped)
-    // (nor a progress line about a task that is still running: those come and go, a withdrawn one is not a lost result)
-    const note = harnessState.notes.find((n) => n.task_id === t.task_id && !n.offer && n.kind !== 'task_progress');   // snapshots are newest first
+    // (nor a progress line about a task that is still running, nor a point of a walkthrough of its pages: those come
+    // and go, a withdrawn one is not a lost result)
+    const note = harnessState.notes.find((n) => n.task_id === t.task_id && !n.offer
+      && n.kind !== 'task_progress' && n.kind !== 'canvas_narration');   // snapshots are newest first
     // stopped by the user's 「停」「ストップ」 (stale_results.stop_phrases): the withdrawn result is not "没能告知"
     const userStop = t.reason === 'user_stop';
     if (note && NOTE_STATE_JA[note.state] && !userStop) {
