@@ -160,6 +160,11 @@ def read_manifest(directory: str) -> dict[str, Any] | None:
             "next_page": n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else 1, "pages": pages}
 
 
+def _page_rows(d: Any) -> list[dict[str, Any]]:
+    """The pages in a model's answer; empty when the answer is not what was asked for."""
+    return [p for p in (d.get("pages") if isinstance(d, dict) else None) or [] if isinstance(p, dict)]
+
+
 def page_html(text: str, finish_reason: str | None = None) -> str:
     """The document in a model's answer, without what a model may put around it (a Markdown fence, a remark).
     Raises when there is no whole page in it."""
@@ -192,9 +197,7 @@ class CanvasRunnerBackend:
         self.client = ChatClient(cfg, transport=transport, background=True)
         self.concurrency = max(1, int(runner_cfg.get("concurrency", 3)))
         given = raw if isinstance(raw, dict) else {}
-        self._page_kw: dict[str, Any] = {}
-        if "max_tokens" not in given:
-            self._page_kw["max_tokens"] = PAGE_TOKENS
+        self._page_kw: dict[str, Any] = {} if "max_tokens" in given else {"max_tokens": PAGE_TOKENS}
         self._page_timeout = None if "timeout_s" in given else PAGE_TIMEOUT_S
         self.libs = ", ".join(libs) if libs else "none"
         self.permission_policy: Any = None
@@ -342,8 +345,7 @@ class CanvasRunnerBackend:
         r = await self.client.achat([{"role": "system", "content": PLAN_SYSTEM.format(max_pages=self.max_pages)},
                                      {"role": "user", "content": brief}], json_mode=True)
         d = parse_json(r.text)
-        rows = [p for p in (d.get("pages") if isinstance(d, dict) else None) or [] if isinstance(p, dict)]
-        rows = rows[:self.max_pages]
+        rows = _page_rows(d)[:self.max_pages]
         if not rows:
             raise ValueError("the page list came back empty")
         first = next_page_no(directory)              # (1, unless the directory holds pages no deck tells of)
@@ -367,7 +369,7 @@ class CanvasRunnerBackend:
         r = await self.client.achat([{"role": "system", "content": REPLAN_SYSTEM.format(max_pages=self.max_pages)},
                                      {"role": "user", "content": ask}], json_mode=True)
         d = parse_json(r.text)
-        rows = [p for p in (d.get("pages") if isinstance(d, dict) else None) or [] if isinstance(p, dict)]
+        rows = _page_rows(d)
         if not rows:
             raise ValueError("the changed page list came back empty")
         number = next_page_no(directory, deck)       # new pages are numbered from here: no name is given twice
@@ -474,7 +476,6 @@ class CanvasRunnerBackend:
         try:
             with open(tmp, "wb") as f:
                 f.write(data)
-                f.flush()
             os.replace(tmp, final)
         finally:
             with contextlib.suppress(OSError):
