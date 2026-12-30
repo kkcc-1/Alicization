@@ -177,6 +177,14 @@ async function runSelftest() {
     await until(() => frame() && frame().blocked, 30000);
     info.escape = { ...panel.snapshot().stats };
     R.leavingPageRebuiltThenOff = panel.snapshot().stats.rebuilds === 2 && panel.snapshot().stats.blocked === 1 && !$('.cv-card').hidden;
+    // its frame was taken out of the document: a view of that page (a point to mark, or none) has nothing to tell
+    let threw = null;
+    try {
+      panel.onEvent('view', { canvas_id: CID, page: 3, step: 2, reason: 'lecture' });
+      panel.onEvent('view', { canvas_id: CID, page: 3, reason: 'tool' });
+    } catch (e) { threw = String(e); }
+    info.viewOfPageSwitchedOff = threw;
+    R.viewOfPageSwitchedOffIsHarmless = threw === null && panel.snapshot().page === 3 && !$('.cv-card').hidden;
 
     panel.goto(0);
     await until(() => frame() && frame().ready);

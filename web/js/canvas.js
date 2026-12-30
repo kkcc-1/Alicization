@@ -291,10 +291,14 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
     S.pending.delete(`${curKey()}:${p.rev}`);
     render();
   }
+  // a message to the page in a frame; a frame that is not up yet, or was switched off and taken out of the
+  // document (it has no window any more), is told nothing
+  function tell(fr, msg) {
+    const w = fr && fr.ready && !fr.blocked ? fr.el.contentWindow : null;
+    if (w) w.postMessage(msg, '*');
+  }
   function cue(k) {
-    const fr = S.frames.get(k);
-    if (!fr || !fr.ready || !S.cues.has(k)) return;
-    fr.el.contentWindow.postMessage({ type: 'alice-canvas:cue', step: S.cues.get(k) }, '*');
+    if (S.cues.has(k)) tell(S.frames.get(k), { type: 'alice-canvas:cue', step: S.cues.get(k) });
   }
 
   function onMessage(ev) {
@@ -498,7 +502,7 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
     if (Number.isInteger(d.step) && d.step > 0) S.cues.set(k, d.step); else S.cues.delete(k);
     goto(Number.isInteger(d.page) ? d.page : S.page, d.reason || 'server');
     if (S.cues.has(k)) cue(k);
-    else { const fr = S.frames.get(k); if (fr && fr.ready) fr.el.contentWindow.postMessage({ type: 'alice-canvas:cue', step: 0 }, '*'); }
+    else tell(S.frames.get(k), { type: 'alice-canvas:cue', step: 0 });
   }
   function goto(index, _why) {
     const b = board();
