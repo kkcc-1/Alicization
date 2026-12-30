@@ -228,6 +228,17 @@ async function runSelftest() {
     info.turns = { byServer: [byServer.turned, byServer.view, byServer.interacted], byUser: [byUser.turned, byUser.view, byUser.interacted] };
     R.turnsAreToldApart = byServer.turned === false && byServer.view === 7 && byUser.turned === true && byUser.view === 7
       && byUser.interacted === true && states()[0].view === 0 && states()[0].turned === false;
+    // the user turns a page and, before that is reported, the server sends the panel elsewhere: what is
+    // reported then is where the server sent it, and no page turn of the user's
+    await sleep(450);
+    const s2 = states().length;
+    $('.cv-prev').click();
+    panel.onEvent('view', { canvas_id: CID, page: 1, reason: 'lecture', seq: 8 });
+    const sentThere = await until(() => states().slice(s2).find((m) => m.view === 8));
+    info.turnThenView = [sentThere.page, sentThere.turned];
+    R.turnOvertakenByAViewIsNoTurn = sentThere.page === 1 && sentThere.turned === false
+      && !states().slice(s2).some((m) => m.turned);
+
     // a new session's views are counted from the start: until its first one is here, the reports say "none yet"
     // (which is not the same as saying nothing: a report that crossed view 1 on the way must be told from it)
     const s1 = states().length;

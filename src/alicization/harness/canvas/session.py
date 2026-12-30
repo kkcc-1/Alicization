@@ -347,10 +347,14 @@ class CanvasSession:
     # ------------------------------------------------------------------ progress (announcer.py)
     def progress_tick(self) -> Any:
         """The floor is free and the next notification is about to be picked: maybe queue a word about progress."""
-        if self.floor is None or self.lecture.telling():
-            return None                              # (a walkthrough has the floor; the page strip shows what gets done)
-        if self.floor.now() < self._retry_at:
-            return None                              # (the last announcement was lost to a fault: not at every look)
+        if self.floor is None:
+            return None
+        if self.lecture.telling() or self.floor.now() < self._retry_at:
+            # a walkthrough has the floor (the page strip shows what gets done), or the last announcement was lost
+            # to a fault (not at every look). A line that still waits from before is old news here as well, and
+            # would be said in place of the walkthrough's next point
+            self.announcer.withdraw(self.rt.notifications)
+            return None
         s = self.state
         visible = s["canvas_id"] if s and s.get("visible") else None
         return self.announcer.poll(self._host.canvas_boards(self.rt.user_id), self.floor, visible=visible,
@@ -425,7 +429,7 @@ class CanvasSession:
         self._beat = None
         self._settled(heard, faulty)
         lec.settled(self._board(lec.cur.canvas_id), completed=completed, heard=heard, spoken=spoken,
-                    now=self.floor.now())
+                    now=self.floor.now(), faulty=faulty and not heard)
 
     def lecture_stop(self, turn_id: str, text: str) -> bool:
         """Was this turn's "stop" taken by the walkthrough? Then it is held and nothing else is stopped: the

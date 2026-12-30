@@ -2637,15 +2637,16 @@ class HarnessRuntime:
         t = self.ledger.get(task_id)
         if t is None and self.agent_host is not None:
             r = await self.agent_host.stop_task(self.user_id, task_id, source)
+            tid = r.get("task_id") or task_id        # (a canvas named by its id: the task the host took it for)
             if r.get("status") in ("already_finished", "dismissed") and (
                 self.stale_cfg["explicit_cancel"] or self.presence_gate.enabled
 ):
                 dropped = self.notifications.drop(
-                    lambda n: n.envelope.get("task_id") == task_id and n.kind in RESULT_KINDS, reason="dismissed"
+                    lambda n: n.envelope.get("task_id") == tid and n.kind in RESULT_KINDS, reason="dismissed"
 )
                 if dropped:
                     if hasattr(self.agent_host, "mark_task_announced"):
-                        self.agent_host.mark_task_announced(self.user_id, task_id)
+                        self.agent_host.mark_task_announced(self.user_id, tid)
                     r = {**r, "status": "dismissed"}
             return r
         if t is None:

@@ -1040,3 +1040,48 @@ def test_a_point_lost_to_a_fault_is_not_said_again_at_every_look(tmp_path):
         await host.shutdown()
 
     asyncio.run(run())
+
+
+def test_a_point_lost_to_a_fault_is_said_again_and_not_asked_about(tmp_path):
+    async def run():
+        # she does not go on by herself after the user cut her short: she asks. A fault is not the user
+        rt, host, hub, be, floor, cid = await _deck(tmp_path, lecture={"auto_resume": False})
+        cs, q = rt.canvas_session, rt.notifications
+        cs.control("present", 1)
+        n = _speaking(rt, cs.lecture_tick())
+        q.mark_undelivered(n.notification_id, "cancelled_before_audio")
+        cs.lecture_settled(n, completed=False, heard=False, spoken="", faulty=True)
+        assert not cs.lecture.cur.cut
+        floor.t += 6.0
+        n2 = cs.lecture_tick()
+        assert n2.meta["beat"] == "narrate" and _at(n2) == (1, 1)
+        # cut short by the user, it is a question, as before
+        _speaking(rt, n2)
+        floor.user_speaks()
+        _settle(rt, n2, completed=False, spoken="光来自太阳。")
+        _answered(floor, 10.0)
+        assert cs.lecture_tick().meta["beat"] == "ask"
+        await host.shutdown()
+
+    asyncio.run(run())
+
+
+def test_a_progress_line_that_still_waits_does_not_stand_before_the_walkthrough(tmp_path):
+    from alicization.harness.canvas.announcer import KIND
+    from alicization.harness.notifications import make_envelope
+
+    async def run():
+        rt, host, hub, be, floor, cid = await _deck(tmp_path, ready=2, done=False)
+        cs, q = rt.canvas_session, rt.notifications
+        # a word about progress was queued and never got to play (the floor was taken, a reply was stopped)
+        old = q.push(make_envelope(KIND, cid, "running", {"task": "Deck", "done": 1, "total": 3, "new": []}),
+                     canvas_id=cid, milestone_ids=[], stall=False)
+        assert q.pending() and old.state == "queued"
+        # the walkthrough begins: the page strip shows what gets done, and that line is old news
+        cs.control("present", 1)
+        assert cs.progress_tick() is None and not q.pending()
+        n = cs.lecture_tick()
+        assert n is not None and n.kind != KIND and _at(n) == (1, 1)
+        await host.shutdown()
+
+    asyncio.run(run())

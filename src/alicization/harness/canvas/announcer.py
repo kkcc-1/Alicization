@@ -92,6 +92,11 @@ class ProgressAnnouncer:
                 t.news_at = now
 
     # ------------------------------------------------------------------ deciding
+    @staticmethod
+    def withdraw(queue: NotificationQueue) -> None:
+        """A line that was queued but did not get to play is not kept: it would be old news by the time it does."""
+        queue.drop(lambda n: n.kind == KIND, reason="superseded")
+
     def poll(self, boards: list[Board], floor: Any, *, visible: str | None, queue: NotificationQueue,
              lang: str | None) -> Notification | None:
         """Called when the floor is free, right before the next notification is picked. Queues at most one
@@ -99,8 +104,7 @@ class ProgressAnnouncer:
         now = floor.now()
         self.observe(boards, now)
         active = [b for b in boards if b.status in ACTIVE]
-        # a line that was queued but did not get to play is not kept: it would be old news by the time it does
-        queue.drop(lambda n: n.kind == KIND, reason="superseded")
+        self.withdraw(queue)
         c = self.cfg
         if not c["enabled"] or not active or not floor.free() or floor.suppressed():
             return None

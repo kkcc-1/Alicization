@@ -475,13 +475,15 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
       S.seenReady.delete(cid);
     }
     S.order = ids;
-    if (S.current && !S.boards.has(S.current)) S.current = null;   // (before the next step: a canvas that is gone holds no place)
+    // (before the next step: a canvas that is gone holds no place)
+    if (S.current && !S.boards.has(S.current)) { S.current = null; S.turned = false; }
     // a canvas whose first page just finished comes to the front (unless the user closed it)
     for (const cid of S.order) {
       const b = S.boards.get(cid);
       if (!b || !b.pages.some((p) => p.ready) || S.seenReady.has(cid)) continue;
       S.seenReady.add(cid);
       if (!S.dismissed.has(cid) && (!S.current || S.order.indexOf(cid) <= S.order.indexOf(S.current))) {
+        if (S.current !== cid) S.turned = false;
         S.current = cid;
         S.hidden = false;
         S.page = b.pages.findIndex((p) => p.ready);
@@ -522,7 +524,7 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
     }
     S.hidden = false;
     S.dismissed.delete(d.canvas_id);
-    if (S.current !== d.canvas_id) { S.current = d.canvas_id; S.page = 0; }
+    if (S.current !== d.canvas_id) { S.current = d.canvas_id; S.page = 0; S.turned = false; }
     const k = keyAt(d.canvas_id, Number.isInteger(d.page) ? d.page : S.page);
     if (Number.isInteger(d.step) && d.step > 0) S.cues.set(k, d.step); else S.cues.delete(k);
     goto(Number.isInteger(d.page) ? d.page : S.page, d.reason || 'server');
@@ -532,7 +534,10 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
   function goto(index, why) {
     const b = board();
     if (!b || !Number.isInteger(index) || index < 0 || index >= b.pages.length) return false;
-    if (why === 'user' && index !== S.page) S.turned = true;
+    // (a page turn of the user's is reported once, with the page it led to. Sent elsewhere before that went out,
+    // what is reported is where the panel was sent: of the turn nothing is left to tell)
+    if (why !== 'user') S.turned = false;
+    else if (index !== S.page) S.turned = true;
     S.page = index;
     render();
     scheduleState();
@@ -545,6 +550,7 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
     }
     S.current = null;
     S.hidden = false;
+    S.turned = false;
     render();
     scheduleState();
   }
@@ -552,6 +558,7 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
     if (!S.boards.has(cid)) return false;
     S.hidden = false;
     S.dismissed.delete(cid);
+    if (S.current !== cid) S.turned = false;
     S.current = cid;
     const b = S.boards.get(cid);
     S.page = Math.max(0, b.pages.findIndex((p) => p.ready));
@@ -591,7 +598,7 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
      *  boards (which a server with the canvas on does once the session has named its user), and not before. Its
      *  views are counted from the start, and what was asked of the session before it gets no answer any more: a
      *  page that was on its way is asked for again when the boards come. */
-    resendState() { S.lastState = ''; S.live = false; S.viewSeq = 0; S.pending.clear(); },
+    resendState() { S.lastState = ''; S.live = false; S.viewSeq = 0; S.turned = false; S.pending.clear(); },
     snapshot() {
       const fr = curFrame();
       return { current: S.current, page: S.page, layout: S.layout, shown: !root.hidden, frames: S.frames.size,

@@ -294,9 +294,11 @@ class Lecture:
         return True
 
     # ------------------------------------------------------------------ what became of a beat
-    def settled(self, board: Board | None, *, completed: bool, heard: bool, spoken: str, now: float) -> None:
+    def settled(self, board: Board | None, *, completed: bool, heard: bool, spoken: str, now: float,
+                faulty: bool = False) -> None:
         """The reply that carried the last beat is over. ``completed``: it played to its end. ``heard``: any of
-        it reached the user. ``spoken``: the sentences that played in full."""
+        it reached the user. ``spoken``: the sentences that played in full. ``faulty``: nobody heard it and nobody
+        cut it short (its reply failed, or came without a sound): the point is said again, as if never begun."""
         cur = self.cur
         if cur is None or self.state in ("idle", "done"):
             return
@@ -322,7 +324,8 @@ class Lecture:
                     self.state = "done"
                     return
         else:
-            cur.cut = True
+            if not faulty:
+                cur.cut = True                        # (cut short, which a walkthrough may have to ask about)
             if heard and spoken.strip():
                 cur.tail = (cur.tail + spoken.strip())[-TAIL_CHARS:]
         self.state = "paused" if held else "playing"

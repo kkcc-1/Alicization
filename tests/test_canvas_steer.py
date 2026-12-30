@@ -606,3 +606,51 @@ def test_a_replaced_turn_that_breaks_off_by_itself_announces_nothing_either(tmp_
         await host.shutdown()
 
     asyncio.run(run())
+
+
+def test_a_replaced_turn_stays_replaced_whoever_stops_it_once_more(tmp_path):
+    async def run():
+        rt, host, hub, be, _ = canvas_stack(tmp_path, backend=QueueingBackend())
+        cid = await make_canvas(rt, host, be, TITLES, ready=1)
+        b, sid = host.canvas_board(rt.user_id, cid), be.prompts[0]["session"]
+        task = lambda tid: host.get_task(rt.user_id, tid)                           # noqa: E731
+        follow = host.submit_handoff(rt.user_id, "标题改成蓝色", task_id=cid, replace=True)["task_id"]
+        await until(lambda: task(follow).meta.get("job_ref"))
+        host.submit_handoff(rt.user_id, "再加一页总结", task_id=cid)                 # waits on the turn that follows
+        assert b.steers[1].state == "pending" and not task(cid).done
+        # the first turn's row in the panel still shows it at work; the user stops that row
+        await host.stop_task(rt.user_id, cid, "panel")
+        assert task(cid).meta["stop_requested"] == "replace"
+        # ... and the turn ends by itself before the agent gets to stopping it. It was replaced: its end says
+        # nothing, and what waits for the turn after it is not started on the strength of it
+        be.ended(sid, "three pages")
+        await until(lambda: task(cid).done and task(follow).status == "running")
+        await asyncio.sleep(0.1)
+        assert _results(rt) == [] and b.steers[1].state == "pending" and len(be.prompts) == 2
+        await host.shutdown()
+
+    asyncio.run(run())
+
+
+def test_stopping_a_canvas_whose_last_turn_has_just_ended_takes_back_what_it_was_about_to_say(tmp_path):
+    async def run():
+        rt, host, hub, be, _ = canvas_stack(tmp_path, harness={"stale_results": {"explicit_cancel": True}})
+        cid = await make_canvas(rt, host, be, TITLES)
+        sid = be.prompts[0]["session"]
+        be.finish(sid, "done")
+        await until(lambda: host.get_task(rt.user_id, cid).status == "completed")
+        for n in list(rt.notifications.pending()):                       # the first turn's result was heard
+            rt.notifications.mark_speaking(n.notification_id, "r1")
+            rt.notifications.mark_delivered(n.notification_id)
+        follow = host.submit_handoff(rt.user_id, "第二页加一张图", task_id=cid)["task_id"]
+        await until(lambda: len(be.prompts) == 2)
+        be.finish(sid, "改好了")
+        await until(lambda: host.get_task(rt.user_id, follow).status == "completed")
+        assert _results(rt) == [("completed", follow)]                   # ... waits to be said
+        # "never mind that canvas", by the only id the reply model has for it
+        r = await rt.stop_task(cid, source="voice")
+        assert r["status"] == "dismissed" and r["task_id"] == follow and r["canvas_id"] == cid
+        assert _results(rt) == []
+        await host.shutdown()
+
+    asyncio.run(run())

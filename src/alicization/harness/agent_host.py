@@ -1359,12 +1359,16 @@ class AgentTaskHost:
         ended) while another task is at work on that canvas. "Stop it" is said of the canvas: the reply model and
         the user know it by the id of its first task, or by the id a change was accepted under, and the task that
         writes it now is one whose id they were never shown. (The panel names tasks one by one: there a row is a
-        row.)"""
+        row.) With nothing at work on the canvas any more it is the newest of its tasks: what that one was about
+        to say is all a stop can still take back."""
         cid = t.meta.get("canvas_id")
         if self.canvas is None or source == "panel" or not cid or not (t.done or t.meta.get("stop_requested")):
             return None
-        live = self._canvas_live(owner_id, cid)
-        return live if live is not None and live.task_id != t.task_id else None
+        st = self._owners.get(owner_id)
+        now = self._canvas_live(owner_id, cid)
+        if now is None and t.done and st is not None and not self._canvas_running(owner_id, cid):
+            now = [x for x in st.ledger.tasks() if x.meta.get("canvas_id") == cid][-1]
+        return now if now is not None and now.task_id != t.task_id else None
 
     def _canvas_replaced_jobs(self, owner_id: str, t: Task, queued_only: bool) -> list[Task]:
         cid = t.meta.get("canvas_id") if self.canvas is not None else None
@@ -1650,7 +1654,8 @@ class AgentTaskHost:
                 self.mark_task_announced(owner_id, task_id)
                 return {"status": "dismissed", "task_id": task_id, "task_status": t.status}
             return {"status": "already_finished", "task_id": task_id, "task_status": t.status}
-        st.ledger.update(task_id, stop_requested=source)
+        if not self._canvas_replaced(t):             # (replaced already: it stays that, whoever stops it once more)
+            st.ledger.update(task_id, stop_requested=source)
         self._canvas_drop_steers(owner_id, t)        # (whichever way the stop goes from here)
         job_ref = t.meta.get("job_ref")
         sid = t.meta.get("session_id")
