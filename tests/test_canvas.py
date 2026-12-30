@@ -290,6 +290,26 @@ def test_a_new_deployment_has_no_data_directory_yet(tmp_path):
     asyncio.run(run())
 
 
+def test_snapshots_of_a_state_kept_in_memory_go_under_the_canvas_root(tmp_path, monkeypatch):
+    from alicization.harness.runtime import build_agent_host
+
+    monkeypatch.chdir(tmp_path)                    # (where a path made of ":memory:" would end up)
+
+    async def run():
+        ws = tmp_path / "ws"
+        host, shutdown = build_agent_host({
+            "enabled": True, "canvas": {"enabled": True},
+            "background_agents": {"enabled": True, "default_cwd": str(ws), "allowed_cwd_roots": [str(ws)],
+                                  "state_path": ":memory:",
+                                  "config": {"log_dir": str(tmp_path / "logs"),
+                                             "backends": [{"name": "claude", "argv": ["/bin/false"]}]}}})
+        assert host.canvas.store.root == os.path.realpath(ws / "canvas" / ".store")
+        assert not (tmp_path / "canvas").exists() and not (tmp_path / ":memory:").exists()
+        await shutdown()
+
+    asyncio.run(run())
+
+
 def test_two_writers_of_one_snapshot_do_not_trip_over_each_other(tmp_path, monkeypatch):
     store = CanvasStore(str(tmp_path / "store"))
     real, about_to, go, errors = os.replace, threading.Event(), threading.Event(), []

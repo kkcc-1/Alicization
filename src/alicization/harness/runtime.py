@@ -3086,8 +3086,8 @@ def build_agent_host(cfg: HarnessConfig | dict[str, Any] | None) -> tuple[Any, A
                 _os.path.commonpath([root, _os.path.realpath(r)]) == _os.path.realpath(r) for r in eff_allowed_roots):
             raise ValueError(f"controller.harness.canvas.root {root!r} is outside background_agents.allowed_cwd_roots")
         sp = bg.get("state_path")
-        store = cv["store"] or (_os.path.join(_os.path.dirname(_os.path.abspath(sp)), "canvas") if sp
-                                else _os.path.join(root, ".store"))
+        store = cv["store"] or (_os.path.join(_os.path.dirname(_os.path.abspath(sp)), "canvas")
+                                if sp and sp != ":memory:" else _os.path.join(root, ".store"))
         libs_dir = None
         try:                       # the vendored chart libraries ship with the web client (web/vendor/canvas-libs)
             from alicization.serving.static import web_dir

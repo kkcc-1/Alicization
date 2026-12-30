@@ -320,6 +320,60 @@ def test_state_from_the_browser_is_ordered_owned_and_counts_as_presence(tmp_path
     asyncio.run(run())
 
 
+def test_a_command_after_a_stop_word_acts_whichever_way_the_turn_is_read_first(tmp_path):
+    async def run():
+        rt, host, hub, be, floor = canvas_stack(tmp_path)
+        cs = rt.canvas_session
+        cid = await make_canvas(rt, host, be, ["是什么", "光反应", "暗反应"])
+        _see(rt, cid)
+        # the stop check reads the whole utterance first (no walkthrough is on: the stop is not the canvas's) ...
+        assert cs.lecture_stop("t1", "停，翻到第三页") is False
+        assert cs.drain_views() == [{"canvas_id": cid, "reason": "command", "page": 2, "visible": True}]
+        # ... and the reminder is then written for what follows the stop word: the same command, done once
+        line = rt.reminder("zh", None, turn_id="t1", user_text="翻到第三页")
+        assert "已经按用户的口令翻到第 3 页" in line and not cs.drain_views()
+        # the other way round: what follows the stop word first, the whole utterance after it
+        assert "已经按用户的口令翻到第 1 页" in rt.reminder("zh", None, turn_id="t2", user_text="翻到第一页")
+        assert cs.drain_views()[0]["page"] == 0
+        assert cs.lecture_stop("t2", "停，翻到第一页") is False and not cs.drain_views()
+        # a stop and nothing else, or a stop and a question, is no command of the canvas's
+        for turn, said in (("t3", "停"), ("t4", "停，这页讲的是什么")):
+            assert cs.lecture_stop(turn, said) is False and not cs.drain_views()
+            assert "口令" not in rt.reminder("zh", None, turn_id=turn, user_text=said)
+        await host.shutdown()
+
+    asyncio.run(run())
+
+
+def test_a_spoken_command_that_changed_nothing_does_not_stand_in_for_the_tool(tmp_path):
+    async def run():
+        rt, host, hub, be, floor = canvas_stack(tmp_path)
+        cs = rt.canvas_session
+        cid = await make_canvas(rt, host, be, ["是什么", "光反应", "暗反应"])
+        _see(rt, cid)
+
+        async def tool(turn, **args):
+            ctx = rt.make_context(turn_id=turn, real_user_turn=True, turn_started_at=0.0)
+            return (await rt.registry.call("canvas_control", args, ctx))[1]
+
+        # no page 9: the view stays; the reply model, told so, turns to the last page there is
+        assert "只有 3 页" in rt.reminder("zh", None, turn_id="t1", user_text="第九页") and not cs.drain_views()
+        r = await tool("t1", action="goto", page=3)
+        assert r.status == "ok" and "already_done" not in r.data and r.data["page"] == 3
+        assert cs.drain_views() == [{"canvas_id": cid, "reason": "tool", "page": 2, "visible": True}]
+        # already on the last page: "next" changed nothing, so going back to the first is not "done already"
+        assert "已经是最后一页" in rt.reminder("zh", None, turn_id="t2", user_text="下一页") and not cs.drain_views()
+        r = await tool("t2", action="goto", page=1)
+        assert r.status == "ok" and "already_done" not in r.data and cs.drain_views()[0]["page"] == 0
+        # a command that did move the view still counts for the turn
+        assert "翻到第 2 页" in rt.reminder("zh", None, turn_id="t3", user_text="下一页") and len(cs.drain_views()) == 1
+        r = await tool("t3", action="next")
+        assert r.status == "ok" and r.data["already_done"] is True and not cs.drain_views()
+        await host.shutdown()
+
+    asyncio.run(run())
+
+
 # ---------------------------------------------------------------------------------------------- controller hooks
 class _Ctl(CanvasHooks):
     """The part of ``DuplexController`` the canvas hooks use."""

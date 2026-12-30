@@ -35,6 +35,7 @@ CANVAS_KINDS = (PROGRESS_KIND, LECTURE_KIND)    # the notification kinds that ar
 MOVES = ("goto", "next", "prev", "first", "last")
 # canvas_control actions that a spoken command of the same turn has already done (keyed by what the command did)
 DONE_BY = {**{a: (*MOVES, "show") for a in MOVES}, "pause": ("pause",), "resume": ("resume", "present")}
+UNDONE = ("edge", "range")          # what a spoken page command is noted as when the view stayed where it was
 TOOL_ACTIONS = ("show", "hide", "goto", "next", "prev", "present", "pause", "resume")   # what the reply model may ask
 CONTROL_ACTIONS = (*TOOL_ACTIONS, "first", "last")                                      # + what a spoken command may
 _TURNS_KEPT = 64
@@ -228,7 +229,8 @@ class CanvasSession:
         (a spoken command), or may still be about to (a reply written before they were known): one turn moves
         the view once, whoever comes first."""
         hit = self._turns.get(turn_id) if turn_id else None
-        if hit is not None and action in DONE_BY.get(hit["action"], ()):
+        # (a command that changed nothing, there being no such page, has done nothing the tool could repeat)
+        if hit is not None and hit["note"] not in UNDONE and action in DONE_BY.get(hit["action"], ()):
             # (only the same kind of thing: 「停，翻到第三页」 held the walkthrough, turning the page is still to do)
             return {"status": "ok", "already_done": True, "note": "this was already done at the user's word; do not repeat it"}
         r = self.control(action, page, reason="tool")
@@ -249,7 +251,14 @@ class CanvasSession:
         if held is None:
             if not on:
                 return None
-            out = self._run_command(turn_id, parse_command(text))
+            cmd = parse_command(text)
+            if cmd is None:
+                # 「停，翻到第三页」 with no walkthrough to hold: the command is what follows the stop word. (The
+                # controller hands over the whole utterance when it checks for a stop, and may hand over only
+                # what follows the stop word afterwards: the turn is settled by whichever comes first.)
+                said = stop_word(text)
+                cmd = parse_command(said[1]) if said is not None and said[0] == "redirect" else None
+            out = self._run_command(turn_id, cmd)
         elif held[0] == "bare":
             out = {"action": "pause", "canvas_id": self.lecture.canvas_id, "vars": {},
                    "note": "paused_first" if held[2] else "paused"}
