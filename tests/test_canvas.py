@@ -220,6 +220,16 @@ def _hub(tmp_path, **cfg) -> CanvasHub:
     return CanvasHub({"enabled": True, **cfg}, root=str(tmp_path / "ws" / "canvas"), store_dir=str(tmp_path / "store"))
 
 
+def test_the_snapshots_are_no_canvas_directory_wherever_they_are_kept(tmp_path):
+    root = str(tmp_path / "ws" / "canvas")
+    hub = CanvasHub({"enabled": True}, root=root, store_dir=os.path.join(root, ".store"))    # the default without a state file
+    _b, d = hub.create("u1", "c1", "Deck")
+    hub.store.put("u1", "c1", "d" * 64, b"<html></html>")
+    assert hub.owns_directory(d)
+    for inside in ("u1", os.path.join("u1", "c1"), ""):
+        assert not hub.owns_directory(os.path.join(hub.store.root, inside)), inside
+
+
 def test_notes_changed_and_nothing_else_are_kept_over_a_restart(tmp_path):
     kw = {"root": str(tmp_path / "ws" / "canvas"), "store_dir": str(tmp_path / "store"), "state_path": str(tmp_path / "s.sqlite3")}
     hub = CanvasHub({"enabled": True}, **kw)

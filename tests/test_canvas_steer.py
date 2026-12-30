@@ -487,3 +487,48 @@ def test_a_change_waiting_for_an_owner_without_a_name_is_dropped_with_the_task_t
         await host.shutdown()
 
     asyncio.run(run())
+
+
+def test_a_change_stopped_before_it_reached_the_agent_stops_the_turn_it_was_to_replace(tmp_path):
+    async def run():
+        rt, host, hub, be, _ = canvas_stack(tmp_path)
+        cid = await make_canvas(rt, host, be, TITLES, ready=1)
+        b, sid = host.canvas_board(rt.user_id, cid), be.prompts[0]["session"]
+        # "do it all again", at once: the turn that is on is to be replaced by a new one ...
+        follow = host.submit_handoff(rt.user_id, "全部重做", task_id=cid, replace=True)["task_id"]
+        assert follow != cid and host.get_task(rt.user_id, cid).meta["stop_requested"] == "replace"
+        assert len(be.prompts) == 1 and not be.cancels                    # ... which has not reached the agent yet
+        # "stop it", just then. The new turn never starts; the one it was to replace must not go on writing
+        s = await host.stop_task(rt.user_id, cid, "voice")
+        assert s["task_id"] == follow and s["status"] == "stopped"
+        assert be.cancels == [(sid, be.prompts[0]["job"])]
+        await until(lambda: host.get_task(rt.user_id, cid).done)
+        await asyncio.sleep(0.1)
+        assert len(be.prompts) == 1 and host.get_task(rt.user_id, follow).status == "cancelled"
+        assert host.get_task(rt.user_id, cid).status == "cancelled" and b.status == "cancelled"
+        assert [st for st, _ in _results(rt)] in ([], ["cancelled"])        # nothing claims the work was done
+        await host.shutdown()
+
+    asyncio.run(run())
+
+
+def test_a_replaced_turn_that_ends_by_itself_announces_nothing(tmp_path):
+    async def run():
+        rt, host, hub, be, _ = canvas_stack(tmp_path)
+        cid = await make_canvas(rt, host, be, TITLES, ready=2)
+        b, sid = host.canvas_board(rt.user_id, cid), be.prompts[0]["session"]
+        # a change replaces the turn that is on, and that turn ends by itself before the agent hears of it
+        follow = host.submit_handoff(rt.user_id, "标题改成蓝色", task_id=cid, replace=True)["task_id"]
+        _page(be, 3, "暗反应")
+        be.finish(sid, "three pages")
+        await until(lambda: host.get_task(rt.user_id, cid).done and len(be.prompts) == 2)
+        await asyncio.sleep(0.1)
+        # the work is not over: the turn that carries out the change is on. No "done" for the canvas yet
+        assert host.get_task(rt.user_id, follow).status == "running" and b.status == "running"
+        assert _results(rt) == []
+        be.finish(sid, "改好了")
+        await until(lambda: host.get_task(rt.user_id, follow).status == "completed")
+        assert _results(rt) == [("completed", follow)]
+        await host.shutdown()
+
+    asyncio.run(run())

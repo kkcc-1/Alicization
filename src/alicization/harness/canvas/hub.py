@@ -121,8 +121,9 @@ class CanvasHub:
         if not path:
             return False
         full = os.path.realpath(path)
+        store = os.path.realpath(self.store.root)    # (kept under the root when no other place is configured)
         try:
-            if os.path.commonpath([full, self.root]) != self.root:
+            if os.path.commonpath([full, self.root]) != self.root or os.path.commonpath([full, store]) == store:
                 return False
         except ValueError:
             return False

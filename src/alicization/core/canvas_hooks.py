@@ -36,7 +36,14 @@ class FloorView:
         return float(self._ctl.clock())
 
     def free(self) -> bool:
-        return bool(self._ctl.floor_free())
+        """Nobody is speaking or about to, and nothing forbids her to begin."""
+        return bool(self._ctl.floor_free()) and not self.stopped()
+
+    def stopped(self) -> bool:
+        """The user pressed "stop the reply" and has not begun a new turn since: the controller lets nothing
+        speak that was not asked for (``_stop_blocks``; only with the keys that turn it on)."""
+        blocks = getattr(self._ctl, "_stop_blocks", None)
+        return bool(blocks(None, injected=True)) if blocks is not None else False
 
     def quiet_s(self) -> float:
         """Since the user last made a sound."""

@@ -367,8 +367,10 @@ class CanvasSession:
         """The floor is free and the next notification is about to be picked: maybe the walkthrough's next beat.
         Queues it as a notification of its own kind, moves the page view to what it is about, returns it."""
         lec, q = self.lecture, self.rt.notifications
-        if self._beat and lec.state != "speaking":
-            # (a backstop: whatever holds, moves or ends the walkthrough takes its unspoken beat back itself)
+        if self._beat and (lec.state != "speaking" or (self.floor is not None and self.floor.stopped())):
+            # a backstop: whatever holds, moves or ends the walkthrough takes its unspoken beat back itself. And
+            # "stop the reply": a point that was queued and has not begun would be said the moment the user
+            # speaks again. Taken back, it counts as cut short (below), to be taken up when it is quiet again.
             self._drop_beat(detach=lec.cur is None)
         if self.floor is None or lec.cur is None:
             return None

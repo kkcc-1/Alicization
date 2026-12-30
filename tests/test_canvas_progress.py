@@ -378,3 +378,28 @@ def test_switching_the_user_takes_the_waiting_progress_line_out(tmp_path):
         await host.shutdown()
 
     asyncio.run(run())
+
+
+def test_after_stop_reply_no_progress_line_is_made_at_every_look(tmp_path):
+    async def run():
+        rt, host, hub, be, floor, cid = await _start(tmp_path)
+        cs, b, q = rt.canvas_session, host.canvas_board(rt.user_id, cid), rt.notifications
+        t0 = floor.t
+        _finish_page(be, 1, "是什么")
+        await until(lambda: sum(p.ready for p in b.pages) == 1)
+        _quiet(floor, t0 + 20.0)
+        n = cs.progress_tick()
+        assert n is not None and n.state == "queued"                    # a line waits to be said
+        # "stop the reply": the line is taken back, and no new one is written while that holds
+        floor.halted = True
+        made = []
+        for _ in range(4):
+            made.append(cs.progress_tick())
+            floor.t += 0.2
+        assert made == [None] * 4 and not q.pending() and q.get(n.notification_id).state != "queued"
+        floor.halted = False
+        _quiet(floor)
+        assert cs.progress_tick() is not None                           # the news is still to be told
+        await host.shutdown()
+
+    asyncio.run(run())

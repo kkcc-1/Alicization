@@ -968,3 +968,45 @@ def test_naming_the_user_sends_their_boards_also_when_the_server_took_the_sessio
         await host.shutdown()
 
     asyncio.run(run())
+
+
+def test_after_stop_reply_no_point_is_queued_and_none_is_left_waiting_to_be_said(tmp_path):
+    async def run():
+        rt, host, hub, be, floor, cid = await _deck(tmp_path)
+        cs, q = rt.canvas_session, rt.notifications
+        cs.control("present", 1)
+        n = cs.lecture_tick()                                            # the first point is queued, not begun
+        assert n.state == "queued" and cs.lecture.state == "speaking"
+        cs.drain_views()
+        # the user presses "stop the reply": until they begin a new turn the controller lets nothing speak that
+        # was not asked for. The point is taken back (it would be said the moment that ends), nothing new is
+        # queued, and the page is not turned for a point that is not said
+        floor.halted = True
+        for _ in range(4):
+            assert cs.lecture_tick() is None
+            floor.t += 1.0
+        assert not q.pending() and cs._beat is None and not cs.drain_views()
+        assert cs.lecture.state == "playing" and cs.lecture.cur.cut and cs.lecture.cur.beat == 0
+        # they speak again and are answered: only once it has been quiet for a while does she take it up
+        floor.halted = False
+        floor.user_speaks()
+        _answered(floor, 0.5)
+        assert cs.lecture_tick() is None
+        _answered(floor, 10.0)
+        assert _at(cs.lecture_tick()) == (1, 1)
+        await host.shutdown()
+
+    asyncio.run(run())
+
+
+def test_the_floor_is_not_free_for_the_canvas_while_the_stop_button_holds(tmp_path):
+    from alicization.core.canvas_hooks import FloorView
+    held = {"on": True}
+    ctl = SimpleNamespace(clock=lambda: 5.0, floor_free=lambda: True,
+                          _stop_blocks=lambda turn_id, injected=False: held["on"] and injected)
+    floor = FloorView(ctl)
+    assert floor.stopped() and not floor.free()
+    held["on"] = False
+    assert not floor.stopped() and floor.free()
+    plain = FloorView(SimpleNamespace(clock=lambda: 5.0, floor_free=lambda: True))    # a controller without it
+    assert not plain.stopped() and plain.free()

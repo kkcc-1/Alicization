@@ -173,6 +173,7 @@ class FakeFloor:
         self.is_free = True
         self.is_suppressed = False
         self.is_crisis = False
+        self.halted = False                       # the user pressed "stop the reply" and has not spoken since
         self.turn_marks: dict[str, int] = {}      # turn id -> speech count when that turn ended
         self.assistant_end = 0.0                  # when her last reply finished playing
         self.user_seen = 100.0                    # when the user last spoke to her or touched the page
@@ -181,7 +182,10 @@ class FakeFloor:
         return self.t
 
     def free(self) -> bool:
-        return self.is_free
+        return self.is_free and not self.halted
+
+    def stopped(self) -> bool:
+        return self.halted
 
     def quiet_s(self) -> float:
         return self.t - self.last_sound
