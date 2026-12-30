@@ -3095,6 +3095,20 @@ def build_agent_host(cfg: HarnessConfig | dict[str, Any] | None) -> tuple[Any, A
         except Exception:  # noqa: BLE001 - no web client next to the package: pages simply get no library
             pass
         hub = CanvasHub(cv, root=root, store_dir=_os.path.abspath(store), state_path=sp, libs_dir=libs_dir)
+        from alicization.harness.canvas import runner_ready
+        if runner_ready(cv["runner"]):
+            # the page builder inside this server: one more backend, which new canvases get unless an agent is named
+            from alicization.harness.canvas.runner import CanvasRunnerBackend
+            builder = CanvasRunnerBackend(cv["runner"], libs=sorted(hub.libs))
+            if bg["require_subscription"] and builder.is_api_key_billing():
+                log.warning("controller.harness.canvas.runner calls its model with an API key, which "
+                            "background_agents.require_subscription rules out: pages are made by the background "
+                            "agents only")
+            else:
+                reg.register(builder)
+        elif cv["runner"]["enabled"]:
+            log.warning("controller.harness.canvas.runner is enabled but has no model endpoint (llm.base_url and "
+                        "llm.model): pages are made by the background agents only")
     host = AgentTaskHost(
         reg,
         state_path=bg.get("state_path"),

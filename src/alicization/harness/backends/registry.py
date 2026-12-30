@@ -181,6 +181,14 @@ class BackendRegistry:
             data = json.loads(text)
         return cls.from_config(data)
 
+    def register(self, backend: Any) -> None:
+        """Add a backend that lives in this process (no agent process, no config entry), e.g. the canvas page
+        builder. It is never the default."""
+        name = getattr(backend, "name", None)
+        if not isinstance(name, str) or not name or name in self._backends:
+            raise ValueError(f"cannot register backend {name!r}: no name, or the name is taken")
+        self._backends[name] = backend
+
     def names(self) -> list[str]:
         return list(self._backends)
 
@@ -205,6 +213,10 @@ class BackendRegistry:
                  "auth_status": self._backends[n].auth_status,
                  "sessions": self._backends[n].sessions()}
                 for n, c in self.configs.items()
+            ] + [
+                {"name": n, "kind": "builtin", "running": True, "capabilities": b.capabilities().to_dict(),
+                 "sessions": b.sessions()}
+                for n, b in self._backends.items() if n not in self.configs
             ],
             "permissions": self.broker.snapshot(),
         }

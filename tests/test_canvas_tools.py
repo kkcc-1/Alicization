@@ -111,11 +111,16 @@ def test_unknown_deliverable_remote_backend_and_canvas_off_make_nothing(tmp_path
         assert r.status == "error" and "deliverable" in r.error                         # the schema's enum
         assert host.submit_handoff(rt.user_id, "x", deliverable="poster")["status"] == "rejected"
 
-        # a desktop-hosted agent writes on the user's machine: the server could not show its pages
+        # a desktop-hosted agent writes on the user's machine: the server could not show its pages. Named for a
+        # canvas it is refused; when it is merely where the user's tasks go by default, an agent of this server
+        # makes the canvas instead
         host._resolve_backend = lambda owner, name=None, **kw: (be, "remote:desk-1")
-        _, r = await rt.registry.call("handoff", {"instruction": "x", "deliverable": "canvas"}, _ctx(rt))
-        assert r.status == "rejected" and "desktop" in r.error
+        r = host.submit_handoff(rt.user_id, "x", deliverable="canvas", backend_name="desk")
+        assert r["status"] == "rejected" and "desktop" in r["error"]
         assert not _dirs(hub) and not host.canvas_boards(rt.user_id) and not be.prompts
+        _, r = await rt.registry.call("handoff", {"instruction": "x", "deliverable": "canvas"}, _ctx(rt))
+        assert r.status == "accepted"
+        assert host.get_task(rt.user_id, r.task_id).meta["backend_key"] == "local:fake"
 
         ws = tmp_path / "ws"
         plain_host = AgentTaskHost(FakeRegistry(FakeBackend()), state_path=":memory:", default_cwd=str(ws),

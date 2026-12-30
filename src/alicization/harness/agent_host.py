@@ -544,9 +544,23 @@ class AgentTaskHost:
                         names.append(n)
         if self.registry is not None:
             for n in self.registry.names():
-                if n not in names:
+                # (a backend that only makes canvas pages is not one a task can name: canvases get it by default)
+                if n not in names and not getattr(self.registry.get(n), "canvas_only", False):
                     names.append(n)
         return names
+
+    def _canvas_backend(self, name: str | None) -> tuple[Any, str] | None:
+        """The agent that makes a new canvas, which must be one on this server (a desktop-hosted agent writes on
+        the user's computer, where its pages cannot be watched). Unnamed: the page builder inside this server
+        when it is on, else this server's default agent. None: ``name`` is not an agent of this server."""
+        reg = self.registry
+        if reg is None:
+            return None
+        if not name:
+            name = next((n for n in reg.names() if getattr(reg.get(n), "canvas_only", False)), reg.default_name)
+        if name not in reg.names():
+            return None
+        return reg.get(name), f"local:{name}"
 
     def _resolve_backend(self, owner_id: str, name: str | None = None, *, allow_offline_remote: bool = False) -> tuple[Any, str]:
         oid = owner_id or "default"
@@ -744,9 +758,12 @@ class AgentTaskHost:
 ),
                 }
         try:
-            backend, bkey = self._resolve_backend(owner_id, backend_name)
+            picked = self._canvas_backend(backend_name) if deliverable == "canvas" else None
+            backend, bkey = picked or self._resolve_backend(owner_id, backend_name)
         except (KeyError, BackendError) as exc:
             return {"status": "error", "error": str(exc)}
+        if deliverable != "canvas" and getattr(backend, "canvas_only", False):
+            return {"status": "rejected", "error": f"backend {backend.name!r} only makes canvas pages"}
         if self.require_subscription and hasattr(backend, "is_api_key_billing") and backend.is_api_key_billing():
             return {"status": "rejected", "error": f"backend {backend.name!r} is using API-key billing, not subscription"}
         is_remote = bkey.startswith("remote:")
@@ -1363,6 +1380,9 @@ class AgentTaskHost:
         b = self.canvas.get(owner_id, canvas_id)
         if native is None or not sid or b is None or backend.capabilities().steering != "native":
             return False
+        busy = getattr(backend, "is_busy", None)
+        if busy is not None and not busy(sid):
+            return False                             # its turn is over already (the news is on its way): one more turn
         pend = b.pending_steers()
         w = self._canvas_steers.take((owner_id, canvas_id))
         for s in pend:

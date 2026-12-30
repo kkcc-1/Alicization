@@ -133,9 +133,22 @@ def _runner(raw: Any) -> dict[str, Any]:
         raise ValueError("controller.harness.canvas.runner.llm must be a preset name or a mapping")
     if r["llm"] is not None:
         from alicization.harness.llm import LLMConfig
-        LLMConfig.from_dict(r["llm"])            # unknown keys or an inline api key raise here, at start-up
+        try:
+            LLMConfig.from_dict(r["llm"])        # unknown keys or an inline api key raise here, at start-up
+        except (TypeError, KeyError) as exc:
+            raise ValueError(f"controller.harness.canvas.runner.llm needs base_url and model, or a known preset "
+                             f"({exc})") from exc
     return r
 
 
+def runner_ready(runner: dict[str, Any]) -> bool:
+    """Is the built-in page builder to be offered: switched on, and told which model endpoint to call?"""
+    if not runner["enabled"] or runner["llm"] is None:
+        return False
+    from alicization.harness.llm import LLMConfig
+    c = LLMConfig.from_dict(runner["llm"])
+    return bool(c.base_url and c.model)
+
+
 __all__ = ["CANVAS_DEFAULTS", "COMMAND_DEFAULTS", "LECTURE_DEFAULTS", "PROGRESS_DEFAULTS", "RUNNER_DEFAULTS",
-           "STEER_DEFAULTS", "canvas_config"]
+           "STEER_DEFAULTS", "canvas_config", "runner_ready"]
