@@ -212,7 +212,7 @@ def canvas_stack(tmp_path, canvas: dict[str, Any] | None = None, **host_kw: Any)
 
     be = FakeBackend()
     ws = tmp_path / "ws"
-    ws.mkdir(exist_ok=True)
+    ws.mkdir(parents=True, exist_ok=True)
     cv = {"enabled": True, "scan_ms": 50, **(canvas or {})}
     hub = CanvasHub(cv, root=str(ws / "canvas"), store_dir=str(tmp_path / "store"),
                     state_path=str(tmp_path / "agents.sqlite3"))

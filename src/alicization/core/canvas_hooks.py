@@ -104,6 +104,26 @@ class CanvasHooks:
         for done in cs.tick():
             self.session.log("canvas.command", **done)
 
+    def _canvas_progress(self) -> None:
+        """The floor is free and the next notification is about to be picked (``maybe_announce``)."""
+        cs = getattr(self.harness, "canvas_session", None) if self._canvas_on() else None
+        if cs is not None:
+            cs.progress_tick()
+
+    def _canvas_settle_progress(self, r: Any, n: Any) -> None:
+        """The reply that carried a progress line settled. Unlike a result it is never queued again: a line
+        nobody heard is withdrawn and written anew from the board at the next quiet window."""
+        ack = r.final_ack or {}
+        heard = not (r.first_audio_sent_at is None and r.rendered_samples == 0 and not r.playback_unknown)
+        q = self.harness.notifications
+        if r.status == "completed" and ack.get("reason") == "ended" and r.rendered_samples > 0 and not r.playback_unknown:
+            q.mark_delivered(n.notification_id)
+        else:
+            q.mark_undelivered(n.notification_id, "barge_in" if heard else "cancelled_before_audio")
+        cs = getattr(self.harness, "canvas_session", None)
+        if cs is not None:
+            cs.progress_settled(n, heard=heard)
+
     def _canvas_user_text(self, turn_id: str | None, text: str | None) -> None:
         """A user turn's words at commit: the fallback for a brain whose reply started before they were known."""
         cs = getattr(self.harness, "canvas_session", None) if self._canvas_on() else None

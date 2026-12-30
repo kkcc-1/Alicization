@@ -1372,6 +1372,10 @@ class HarnessHooks:
     def _harness_settle_note(self, r: ResponseRecord, nid: str) -> None:
         ack = r.final_ack or {}
         q = self.harness.notifications
+        note = q.get(nid)
+        if note is not None and note.kind == "task_progress":
+            self._canvas_settle_progress(r, note)   # core/canvas_hooks.py: never queued again
+            return
         if (r.status == "completed" and ack.get("reason") == "ended" and r.rendered_samples > 0
                 and not r.playback_unknown):
             q.mark_delivered(nid)
@@ -1796,6 +1800,8 @@ class HarnessHooks:
                     self._generate(f"p-{batch.batch_id}", None, 0, presence_batch=batch)
 )
                 return True
+        if getattr(h, "canvas_on", False):
+            self._canvas_progress()                 # core/canvas_hooks.py: may queue a word about progress
         n = h.next_ready()
         if n is None:
             self._companion_maybe_proactive()

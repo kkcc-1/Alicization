@@ -36,8 +36,10 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-KINDS = frozenset({"search_result", "task_result", "permission", "memory"})
+KINDS = frozenset({"search_result", "task_result", "permission", "memory", "task_progress"})
 RESULT_KINDS = frozenset({"search_result", "task_result"})     # what stale_results may hold back or withdraw
+# said only when nothing else is waiting (harness/canvas: a word about a canvas task that is still running)
+BACKGROUND_KINDS = frozenset({"task_progress"})
 STATES = ("queued", "waiting", "held", "speaking", "delivered", "undelivered")
 MAX_PAYLOAD_CHARS = 600
 _CTRL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
@@ -674,6 +676,8 @@ class NotificationQueue:
         if self.order == "latest_first":
             p.sort(key=lambda n: (0 if n.kind == "permission" else 1, -turn_ordinal(n.meta.get("origin_turn")),
                                   n.created_at))
+        if any(n.kind in BACKGROUND_KINDS for n in p):
+            p.sort(key=lambda n: n.kind in BACKGROUND_KINDS)      # stable: everything else keeps the order above
         return p[0]
 
     def held(self) -> list[Notification]:

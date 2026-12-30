@@ -202,15 +202,10 @@ class CanvasHub:
             self.save(b)
         return gone
 
-    def follow_up_note(self, owner: str, canvas_id: str) -> str:
-        """What a follow-up instruction into a canvas session is given on top of the user's words."""
-        b = self.get(owner, canvas_id)
-        lines = ["[Canvas] This is a change to the pages you built in this directory, shown live to the user. "
-                 "Edit only the pages it affects, keep every other file byte-identical, keep manifest.json in step."]
-        if b is not None and b.deleted_files:
-            lines.append("The user removed these pages. Do not bring them back and take them out of manifest.json: "
-                         + ", ".join(b.deleted_files[-20:]) + ".")
-        return "\n".join(lines)
+    def steer_instruction(self, owner: str, canvas_id: str, steers: list[Any], screen: dict[str, Any] | None) -> str:
+        """The instruction of the turn that carries out the user's change requests (see ``steer``)."""
+        from alicization.harness.canvas.steer import wrap_instruction
+        return wrap_instruction(self.get(owner, canvas_id), steers, screen)
 
     def close(self) -> None:
         with contextlib.suppress(Exception):

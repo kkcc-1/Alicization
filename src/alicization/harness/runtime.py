@@ -2572,6 +2572,8 @@ class HarnessRuntime:
         if hint:
             env["instruction"] = hint
         m = dict(meta or {})
+        if self.canvas_session is not None and kind == "task_result":
+            self.canvas_session.task_ended(m.get("canvas_id"))     # the result is what is said now
         if self.presence_gate.enabled and kind == "task_result" and m.get("is_agent_task"):
             m["max_age_s"] = self.presence_gate.cfg["ttl_s"]
             n = self.notifications.push(env, **m)
@@ -2590,6 +2592,9 @@ class HarnessRuntime:
     def on_host_canvas(self, canvas_id: str) -> None:
         """A canvas board of this user changed (AgentTaskHost): the panel gets a fresh ``canvas.boards``."""
         if self.canvas_on:
+            b = self.agent_host.canvas_board(self.user_id, canvas_id)
+            if b is not None and b.status in ("completed", "failed", "cancelled"):
+                self.canvas_session.task_ended(canvas_id)          # also a stop that announces nothing
             self._changed("canvas")
 
     def on_canvas_state(self, raw: Any) -> None:

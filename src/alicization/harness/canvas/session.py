@@ -21,6 +21,7 @@ import logging
 from collections import OrderedDict
 from typing import Any
 
+from alicization.harness.canvas.announcer import ProgressAnnouncer
 from alicization.harness.canvas.board import Board
 from alicization.harness.canvas.commands import (LECTURE_ACTIONS, WRITE_ACTIONS, CanvasCommand, note_text,
                                                  parse_command, sanitize_state, screen_line)
@@ -46,12 +47,14 @@ class CanvasSession:
         self.lecture = "idle"                        # idle | playing | paused
         self.lecture_canvas: str | None = None
         self.events: list[dict[str, Any]] = []       # what commands did (newest last, bounded): for the session log
+        self.announcer = ProgressAnnouncer(cfg["progress"])
 
     def reset(self) -> None:
         """Another user from here on: nothing known about the previous one's screen or requests may stay."""
         self.state, self._seq = None, -1
         self._views.clear(), self._turns.clear(), self._pending.clear(), self._after.clear(), self.events.clear()
         self.lecture, self.lecture_canvas = "idle", None
+        self.announcer.reset()
 
     # ------------------------------------------------------------------ boards
     @property
@@ -248,8 +251,34 @@ class CanvasSession:
             return {"action": cmd.action, "canvas_id": b.canvas_id, "note": "range", "vars": {"page": r["page"], "total": total}}
         return None
 
+    # ------------------------------------------------------------------ progress (announcer.py)
+    def progress_tick(self) -> Any:
+        """The floor is free and the next notification is about to be picked: maybe queue a word about progress."""
+        if self.floor is None:
+            return None
+        s = self.state
+        visible = s["canvas_id"] if s and s.get("visible") else None
+        return self.announcer.poll(self._host.canvas_boards(self.rt.user_id), self.floor, visible=visible,
+                                   queue=self.rt.notifications, lang=self.rt.reply_language)
+
+    def progress_settled(self, n: Any, *, heard: bool) -> None:
+        if self.floor is not None:
+            self.announcer.on_settled(n, heard=heard, now=self.floor.now())
+
+    def progress_asked(self) -> None:
+        """The reply model just looked up how the background work is going, to tell the user."""
+        if self.floor is not None:
+            self.announcer.on_asked(self._host.canvas_boards(self.rt.user_id), self.floor.now())
+
+    def task_ended(self, canvas_id: str | None) -> None:
+        if canvas_id:
+            self.announcer.on_terminal(canvas_id, self.rt.notifications)
+
     def tick(self) -> list[dict[str, Any]]:
-        """Run the page deletions whose wait is over; forget the ones the user spoke over. Returns what ran."""
+        """Once per harness poll. Runs the page deletions whose wait is over and forgets the ones the user spoke
+        over (returns what ran); lets the announcer see the boards."""
+        if self.floor is not None:
+            self.announcer.observe(self._host.canvas_boards(self.rt.user_id), self.floor.now())
         if not self._pending or self.floor is None:
             return []
         hold_s = self.cfg["commands"]["write_hold_ms"] / 1000.0

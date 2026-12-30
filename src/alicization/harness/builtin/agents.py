@@ -70,6 +70,9 @@ def agent_tools(rt: "HarnessRuntime") -> list[Tool]:
                 origin_session=ctx.session_id,
                 batch_id=batch_id,
                 **({"deliverable": deliverable} if deliverable is not None else {}),
+                # harness/canvas: a change to a canvas takes along what the user was looking at when they asked
+                **({"screen": rt.canvas_session.state} if args.get("task_id")
+                   and getattr(rt, "canvas_session", None) is not None else {}),
 )
             st = r.get("status")
             if st in ("accepted", "queued"):
@@ -84,6 +87,8 @@ def agent_tools(rt: "HarnessRuntime") -> list[Tool]:
         return Receipt(task_id, "accepted", note="the result will arrive later as a notification")
 
     async def task_list(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        if getattr(rt, "canvas_session", None) is not None:
+            rt.canvas_session.progress_asked()       # harness/canvas: the answer to this is a progress report
         if host is not None:
             tid = args.get("task_id")
             inc = bool(args.get("include_finished"))

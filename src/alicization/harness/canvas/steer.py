@@ -1,0 +1,122 @@
+"""Changing a canvas while it is being made.
+
+The user says "bigger titles" or "skip the history part" while pages are still coming. The agent's protocol
+(ACP) has no way to put words into a running turn, so a change is carried out by ending the turn and going on in
+the same session with a new instruction. Done at once, that throws away the page the agent is in the middle of;
+so by default the change waits for the page boundary: the moment the page being written is finished and shown.
+
+What the host does with it (``AgentTaskHost``; this module holds the wording and the waiting):
+
+* no task is working on the canvas: one more turn in its session, right away;
+* a task is working: the request goes onto the board as ``pending`` (the panel shows it); at the next finished
+  page, after ``steer.boundary_wait_s`` at the latest, or at once when the user asked to replace, every pending
+  request is put into one instruction and the turn is replaced with it. The replaced turn announces nothing;
+* the backend takes changes itself (``capabilities().steering == "native"``): it is handed the request and
+  nothing is cancelled.
+
+The instruction tells the agent what it must not redo: the finished pages are listed, and only what the request
+is about may change. Whether a page changed is not taken on the agent's word: the directory watcher publishes a
+new revision only for a file whose bytes differ.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass, field
+from typing import Any
+
+from alicization.harness.canvas.board import Board, Steer
+from alicization.harness.canvas.commands import clean_text
+
+MODES = ("boundary", "now")
+
+
+def _screen_lines(board: Board, screen: dict[str, Any] | None) -> list[str]:
+    """What the user was looking at when they asked (their words often mean "this one")."""
+    if not screen or not screen.get("visible") or screen.get("canvas_id") != board.canvas_id:
+        return []
+    index = screen.get("page")
+    p = board.page(index) if isinstance(index, int) else None
+    if p is None:
+        return []
+    line = f"On the user's screen when they asked: page {p.index + 1} of {len(board.pages)} ({p.file}"
+    line += f', "{clean_text(p.title, 60)}").' if p.title else ")."
+    f = screen.get("focus")
+    if isinstance(f, dict) and (f.get("text") or f.get("id")):
+        where = ", ".join(x for x in (f"step {f['step']}" if f.get("step") else "",
+                                      f"data-alice-id {f['id']}" if f.get("id") else "") if x)
+        line += f' They had just clicked "{clean_text(f.get("text") or f.get("id"), 60)}"' + (f" ({where})." if where else ".")
+    if screen.get("selection"):
+        line += f' Text they had selected: "{clean_text(screen["selection"], 100)}".'
+    return [line]
+
+
+def wrap_instruction(board: Board, steers: list[Steer], screen: dict[str, Any] | None = None) -> str:
+    """The instruction of the turn that carries out ``steers`` (in the order they were asked)."""
+    asked = [s.text for s in steers if s.text]
+    out = ["[Canvas] The user asked for a change to the pages in this directory, which are shown live to them."]
+    if len(asked) == 1:
+        out.append(f"What the user asked: {asked[0]}")
+    else:
+        out.append("What the user asked, in order (a later request wins where two disagree):")
+        out += [f"{i}. {t}" for i, t in enumerate(asked, 1)]
+    out += _screen_lines(board, screen)
+    done = [p for p in board.pages if p.ready]
+    todo = [p for p in board.pages if not p.ready]
+    if done:
+        out.append("Finished pages, already on the user's screen. Keep each of them byte-identical unless the request "
+                   "is about it: " + ", ".join(f'{p.file} "{clean_text(p.title, 40)}"' for p in done) + ".")
+    if todo:
+        out.append("Not finished yet: " + ", ".join(f'{p.file} "{clean_text(p.title, 40)}"' for p in todo) + ".")
+    if board.deleted_files:
+        out.append("The user removed these pages. Do not bring them back and take them out of manifest.json: "
+                   + ", ".join(board.deleted_files[-20:]) + ".")
+    out.append("Apply the request to the pages it is about and to the pages not finished yet, then go on with what is "
+               "not finished. To add, remove or reorder pages, change manifest.json first.")
+    return "\n".join(out)
+
+
+@dataclass
+class _Waiting:
+    """What goes with the pending requests of one canvas until they are carried out."""
+    anchor: str = ""                              # a task of this canvas (its session is where the turn goes)
+    screen: dict[str, Any] | None = None          # the newest: what the user looked at with the last request
+    title: str | None = None
+    origin_turn: str | None = None
+    origin_session: str | None = None
+    batch_id: str | None = None
+    timers: list[Any] = field(default_factory=list)
+
+
+class SteerInbox:
+    """Per canvas: the context of its pending requests and the timers that end the wait for a page boundary."""
+
+    def __init__(self) -> None:
+        self._by: dict[tuple[str, str], _Waiting] = {}
+
+    def note(self, key: tuple[str, str], **ctx: Any) -> _Waiting:
+        w = self._by.setdefault(key, _Waiting())
+        for k, v in ctx.items():
+            if v is not None:
+                setattr(w, k, v)
+        return w
+
+    def take(self, key: tuple[str, str]) -> _Waiting:
+        """The context of the requests being carried out now; their timers are no longer needed."""
+        w = self._by.pop(key, None) or _Waiting()
+        try:
+            me = asyncio.current_task()
+        except RuntimeError:
+            me = None
+        for t in w.timers:
+            if t is not me:                        # (a timer that ran out is the one carrying them out)
+                t.cancel()
+        w.timers = []
+        return w
+
+    def close(self) -> None:
+        for key in list(self._by):
+            self.take(key)
+
+
+__all__ = ["MODES", "SteerInbox", "wrap_instruction"]
