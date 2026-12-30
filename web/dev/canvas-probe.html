@@ -126,6 +126,12 @@ async function runSelftest() {
   try {
     R.hiddenBeforeAnyPage = root.hidden && body.dataset.canvas === undefined;
     R.pageUntouchedBeforeAnyPage = !document.querySelector('meta[http-equiv="Content-Security-Policy"]');
+    // a server that has not spoken of the canvas (it is off there, or older) is told nothing about it: not when a
+    // session begins, not when the tab comes back
+    panel.resendState();
+    document.dispatchEvent(new Event('visibilitychange'));
+    await sleep(450);
+    R.silentUntilTheServerSpeaksOfIt = sent.length === 0;
 
     panel.onEvent('boards', boards(3, [1, 0, 0, 0, 0]));
     R.opensOnFirstPage = !root.hidden && body.dataset.canvas === 'main';
@@ -219,9 +225,13 @@ async function runSelftest() {
     R.unsentStateRetried = !!(await until(() => states().find((m) => m.mode === 'float')));
     panel.setLayout('main');
     await sleep(450);
+    // a new session: once its server has sent the boards, it hears what is on this screen (and not before)
     const nStates = states().length;
     panel.resendState();
-    R.resendsState = !!(await until(() => states().length === nStates + 1)) && states()[nStates].mode === 'main';
+    await sleep(450);
+    const waited = states().length === nStates;
+    panel.onEvent('boards', boards(4, [1, 1, 0, 0, 0]));
+    R.resendsState = waited && !!(await until(() => states().length === nStates + 1)) && states()[nStates].mode === 'main';
 
     // the user removed the first page: the page being looked at keeps its frame, the removed one loses its
     const f1 = panel.frameElement(CID, 1);
@@ -289,6 +299,16 @@ async function runSelftest() {
     info.statusWords = words;
     R.everyStatusHasWords = words.every((t) => !t.includes('canvas.status')) && words.slice(0, 7).every((t) => t.startsWith('1/1 · ') && t.length > 6)
       && new Set(words.slice(0, 7)).size === 7 && words[7] === '1/1';
+    // a canvas leaves the list while one of its pages is being fetched, and comes back as it was: the page is
+    // fetched again (the request that was under way is not remembered as still under way)
+    panel.onEvent('boards', boards(40, [1, 1]));
+    panel.open(CID);
+    panel.onEvent('boards', { boards: [] });
+    await sleep(200);
+    panel.onEvent('boards', boards(41, [1, 1]));
+    panel.open(CID);
+    R.returningCanvasIsFetchedAgain = await until(() => frame() && frame().ready, 2500).then(() => true, () => false);
+
     panel.reset();
     R.resetClears = root.hidden && panel.snapshot().frames === 0 && getComputedStyle($('.cv-caption')).display === 'none'
       && $('.cv-caption').textContent === '';

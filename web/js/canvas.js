@@ -161,6 +161,7 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
     interacted: false,
     seq: 0,
     lastState: '',
+    live: false,              // this session's server has spoken of the canvas (it is on there)
     hidden: false,            // the server asked to put the canvas away (canvas.view visible:false)
     stats: { fetches: 0, mounts: 0, rebuilds: 0, staleBoards: 0, blocked: 0 },
   };
@@ -351,6 +352,9 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
     stateTimer = win.setTimeout(reportState, STATE_DEBOUNCE_MS);
   }
   function reportState() {
+    // a server where the canvas is off (or one from before it existed) never speaks of it and is told nothing
+    // about it: there, the message would only come back as an error
+    if (!S.live) return;
     const b = board();
     const p = pageOf(b, S.page);
     const fr = curFrame();
@@ -459,6 +463,8 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
       if (ids.includes(cid)) continue;
       S.boards.delete(cid);
       for (const k of [...S.frames.keys()]) if (k.startsWith(`${cid}:`)) dropFrame(k);
+      // (a fetch of it that is on its way counts no more: should the canvas come back, its pages are asked for anew)
+      for (const pk of [...S.pending]) if (pk.startsWith(`${cid}:`)) S.pending.delete(pk);
     }
     S.order = ids;
     if (S.current && !S.boards.has(S.current)) S.current = null;   // (before the next step: a canvas that is gone holds no place)
@@ -481,7 +487,8 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
     const b = S.boards.get(d.canvas_id);
     // the answer names the page it is (id); the position it was asked at may belong to another page by now
     const p = b ? b.pages.find((x) => x.id === (typeof d.id === 'string' ? d.id : (pageOf(b, d.page) || {}).id)) || null : null;
-    const k = key(d.canvas_id, p ? p.id : `?${d.page}`);
+    // (the key of the request it answers: by the id it carries, also when that page is not on the board any more)
+    const k = key(d.canvas_id, p ? p.id : (typeof d.id === 'string' ? d.id : `?${d.page}`));
     if (d.missing || typeof d.html !== 'string') {
       // the request this answers is over; one for another revision of the page may still be on its way
       if (Number.isInteger(d.rev)) S.pending.delete(`${k}:${d.rev}`);
@@ -546,6 +553,7 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
 
   return {
     onEvent(kind, data) {
+      S.live = true;
       if (kind === 'boards') onBoards(data);
       else if (kind === 'page') onPage(data);
       else if (kind === 'view') onView(data);
@@ -563,12 +571,13 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
     reset() {
       for (const k of [...S.frames.keys()]) dropFrame(k);
       S.boards.clear(); S.order = []; S.pending.clear(); S.cues.clear(); S.seenReady.clear(); S.dismissed.clear();
-      S.current = null; S.page = 0; S.lastState = ''; S.hidden = false; S.interacted = false;
+      S.current = null; S.page = 0; S.lastState = ''; S.hidden = false; S.interacted = false; S.live = false;
       captionEl.textContent = ''; captionEl.hidden = true;
       render();
     },
-    /** A new session is up: the server has not heard what is on this screen. */
-    resendState() { S.lastState = ''; scheduleState(); },
+    /** A new session is up: its server has not heard what is on this screen. It is told once it has sent the
+     *  boards (which a server with the canvas on does when a session begins), and not before. */
+    resendState() { S.lastState = ''; S.live = false; },
     snapshot() {
       const fr = curFrame();
       return { current: S.current, page: S.page, layout: S.layout, shown: !root.hidden, frames: S.frames.size,
