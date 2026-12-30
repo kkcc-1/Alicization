@@ -96,7 +96,9 @@ class HarnessHooks:
     async def _harness_flush_dirty(self) -> None:
         await asyncio.sleep(0)       # coalesce a burst of changes into one event per panel
         while self._harness_dirty and not self.closed:
-            kind = self._harness_dirty.pop()
+            # (the canvas boards before a view of them: the panel drops a view of a page it has not heard of)
+            kind = "canvas" if "canvas" in self._harness_dirty else next(iter(self._harness_dirty))
+            self._harness_dirty.discard(kind)
             await self._harness_push(kind)
 
     async def _harness_push(self, kind: str) -> None:

@@ -63,8 +63,8 @@ def page_number(token: str | None) -> int | None:
     if "十" not in t:
         return _ZH_DIGIT[t] or None if len(t) == 1 else None
     tens, _, ones = t.partition("十")
-    if len(tens) > 1 or len(ones) > 1:
-        return None
+    if len(tens) > 1 or len(ones) > 1 or ones == "十" or 0 in (_ZH_DIGIT.get(tens), _ZH_DIGIT.get(ones)):
+        return None                              # 「十十」「零十」「十零」: a stutter or a mishearing, not a number
     return (_ZH_DIGIT[tens] if tens else 1) * 10 + (_ZH_DIGIT[ones] if ones else 0)
 
 

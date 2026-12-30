@@ -63,6 +63,12 @@ def test_questions_and_sentences_are_not_commands(text):
 def test_page_numbers():
     got = [page_number(x) for x in ["3", "３", "十", "十二", "二十", "二十三", "两", "third", "3rd", "0", "零", "abc", "一百"]]
     assert got == [3, 3, 10, 12, 20, 23, 2, 3, 3, None, None, None, None]
+    # what a stutter or a mishearing makes of a number is no number, and never an error
+    for junk in ["十十", "十十十", "二十十", "零十", "〇十", "十零", "零零", "十二三", ""]:
+        assert page_number(junk) is None, junk
+    for said in ["第十十页", "翻到第零十页", "十十ページ目", "第十零页"]:
+        assert parse_command(said) is None, said
+    assert parse_command("第十二页").page == 12 and parse_command("十ページ目").page == 10
 
 
 # ---------------------------------------------------------------------------------------------- the screen line
@@ -241,7 +247,8 @@ def test_deleting_a_page_waits_for_the_user_to_be_done(tmp_path):
 
         # the manifest still lists the file: it does not come back, and the agent is told why
         sid = be.prompts[0]["session"]
-        host._canvas_apply(rt.user_id, cid, hub.scan_io(rt.user_id, cid, final=True))
+        hub.scan_io(rt.user_id, cid, final=True)
+        host._canvas_publish(rt.user_id, cid)
         assert [p.file for p in b.pages] == ["page-1.html", "page-3.html"]
         be.finish(sid, "done")
         await until(lambda: host.get_task(rt.user_id, cid).status == "completed")

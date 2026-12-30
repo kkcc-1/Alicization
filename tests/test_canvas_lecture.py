@@ -516,3 +516,72 @@ def test_asking_whether_to_go_on_is_only_for_a_beat_that_is_picked_up(tmp_path):
         await host.shutdown()
 
     asyncio.run(run())
+
+
+def test_points_that_became_fewer_than_were_told_end_the_page(tmp_path):
+    async def run():
+        rt, host, hub, be, floor, cid = await _deck(tmp_path)
+        cs, b = rt.canvas_session, host.canvas_board(rt.user_id, cid)
+
+        def shorten(page):
+            """The agent rewrites the list with one point for ``page`` (the page itself, so its revision, stays)."""
+            rev = page.rev
+            b.sync_pages([{"file": p.file, "title": p.title, "notes": ["只剩这一条"] if p is page else p.notes}
+                          for p in b.pages], floor.now())
+            assert page.notes == ["只剩这一条"] and page.rev == rev
+
+        cs.control("present", 1)
+        _settle(rt, _speaking(rt, cs.lecture_tick()))
+        assert (cs.lecture.cur.index, cs.lecture.cur.beat) == (0, 1) and len(b.pages[0].notes) == 2
+        shorten(b.pages[0])
+        floor.t += 2.0
+        assert cs.lecture_tick() is None                      # nothing of page 1 is left to tell: on to page 2,
+        assert (cs.lecture.cur.index, cs.lecture.cur.beat, cs.lecture.state) == (1, 0, "playing")
+        floor.t += 2.0                                        # after the pause there is between two pages
+        n = cs.lecture_tick()
+        assert n is not None and _at(n) == (2, 1) and cs.lecture.state == "speaking"
+        _settle(rt, _speaking(rt, n))
+
+        # the same on the last page ends the walkthrough
+        last = b.pages[-1]
+        cs.control("goto", len(b.pages))
+        for _ in range(len(last.notes) - 1):
+            floor.t += 2.0
+            _settle(rt, _speaking(rt, cs.lecture_tick()))
+        assert cs.lecture.cur.index == last.index and cs.lecture.cur.beat == len(last.notes) - 1 >= 1
+        shorten(last)
+        floor.t += 2.0
+        assert cs.lecture_tick() is None and cs.lecture.state == "done"
+        await host.shutdown()
+
+    asyncio.run(run())
+
+
+def test_the_boards_go_out_before_a_view_of_them(tmp_path):
+    class _ViewFirst(set):
+        """A set that hands out the view first, whichever way it is asked (a plain set may, on any day)."""
+
+        def pop(self):
+            x = "canvas_view" if "canvas_view" in self else next(iter(self))
+            self.discard(x)
+            return x
+
+        def __iter__(self):
+            return iter(sorted(set.__iter__(self), key=lambda k: k != "canvas_view"))
+
+    async def run():
+        rt, host, hub, be, floor, cid = await _deck(tmp_path)
+        ctl, sent = _Ctl(rt), []
+
+        async def push(kind):
+            sent.append(kind)
+
+        ctl._harness_push = push
+        # a page the walkthrough waited for is finished and told in one go: the board changed and the view moved
+        ctl._harness_dirty = _ViewFirst({"canvas_view", "tasks", "canvas"})
+        await ctl._harness_flush_dirty()
+        assert sorted(sent) == ["canvas", "canvas_view", "tasks"] and sent.index("canvas") < sent.index("canvas_view")
+        await host.shutdown()
+
+    asyncio.run(run())
+

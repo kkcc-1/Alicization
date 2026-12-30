@@ -20,7 +20,9 @@ publishing: the last manifest that parsed is kept, and with none at all the page
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -197,6 +199,8 @@ class CanvasWatcher:
 class CanvasStore:
     """Snapshots of finished pages, content-addressed: ``<root>/<owner>/<canvas_id>/<sha256>``. Written once."""
 
+    _seq = itertools.count(1)                 # (``next`` on it is one step: no two writers get the same number)
+
     def __init__(self, root: str):
         self.root = os.path.realpath(root)
 
@@ -212,10 +216,15 @@ class CanvasStore:
         if os.path.isfile(path):
             return path
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        tmp = f"{path}.{os.getpid()}.tmp"
-        with open(tmp, "wb") as f:
-            f.write(data)
-        os.replace(tmp, path)
+        # (a name of this writer's own: two threads may store the same page at the same time)
+        tmp = f"{path}.{os.getpid()}.{next(self._seq)}.tmp"
+        try:
+            with open(tmp, "wb") as f:
+                f.write(data)
+            os.replace(tmp, path)
+        finally:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
         return path
 
     def get(self, owner: str, canvas_id: str, digest: str) -> bytes | None:
@@ -233,7 +242,10 @@ def scoped_write(details: Any, directory: str) -> bool:
 
     Deliberately narrow: the tool kind must be ``edit``, there is no command, nothing about the request was
     truncated or redacted, at least one path is named, and every path resolves (symlinks followed) inside the
-    directory. Anything else keeps asking the user."""
+    directory. A relative path is the tool's to resolve, against the directory its call runs in, so it is only
+    read here when that is known to be this very directory (``cwd_verified``: the session's own, checked on the
+    file system); a call that names a working directory of its own is asked about. Anything else keeps asking
+    the user."""
     if details is None or getattr(details, "incomplete", True):
         return False
     if getattr(details, "tool_kind", None) != "edit" or getattr(details, "command", None):
@@ -244,8 +256,12 @@ def scoped_write(details: Any, directory: str) -> bool:
     root = os.path.realpath(directory)
     if not os.path.isdir(root):
         return False
+    cwd = getattr(details, "cwd", None)
+    here = bool(getattr(details, "cwd_verified", False)) and isinstance(cwd, str) and os.path.realpath(cwd) == root
     for p in paths:
         if not isinstance(p, str) or not p or "\x00" in p:
+            return False
+        if not os.path.isabs(p) and not here:
             return False
         full = os.path.realpath(p if os.path.isabs(p) else os.path.join(root, p))
         try:

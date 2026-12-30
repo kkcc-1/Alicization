@@ -5,13 +5,14 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import threading
 
 import pytest
 
 from alicization.harness.agent_host import AgentTaskHost
 from alicization.harness.backends.types import BackendEvent, BackendSession, PermissionDetails, PermissionOption
 from alicization.harness.canvas import canvas_config
-from alicization.harness.canvas.artifacts import CanvasWatcher, scoped_write
+from alicization.harness.canvas.artifacts import CanvasStore, CanvasWatcher, scoped_write
 from alicization.harness.canvas.board import Board
 from alicization.harness.canvas.hub import CanvasHub, plan_entries
 from alicization.harness.canvas.render import CSP, render_page
@@ -171,8 +172,16 @@ def test_scoped_write_is_narrow(tmp_path):
     os.symlink(str(tmp_path / "other"), str(d / "link"))
     ok = PermissionDetails(tool_kind="edit", paths=(str(d / "page-1.html"),))
     assert scoped_write(ok, str(d))
-    assert scoped_write(PermissionDetails(tool_kind="edit", paths=("page-2.html",)), str(d))
+    # a relative path is the tool's to resolve, against the directory the call runs in: read here only when that
+    # is known to be this very directory
+    assert scoped_write(PermissionDetails(tool_kind="edit", paths=("page-2.html",), cwd=str(d), cwd_verified=True), str(d))
+    other = str(tmp_path / "other")
     for bad in (
+        PermissionDetails(tool_kind="edit", paths=("page-2.html",)),                               # relative to what?
+        PermissionDetails(tool_kind="edit", paths=("page-2.html",), cwd=other),                    # ... to elsewhere
+        PermissionDetails(tool_kind="edit", paths=("page-2.html",), cwd=other, cwd_verified=True),
+        PermissionDetails(tool_kind="edit", paths=("page-2.html",), cwd=str(d)),                   # said, not checked
+        PermissionDetails(tool_kind="edit", paths=(str(d / "a.html"), "b.html"), cwd=other),
         PermissionDetails(tool_kind="edit", paths=(str(tmp_path / "other" / "x.html"),)),
         PermissionDetails(tool_kind="edit", paths=(str(d / ".." / "x.html"),)),
         PermissionDetails(tool_kind="edit", paths=(str(d / "link" / "x.html"),)),        # symlink out
@@ -185,6 +194,20 @@ def test_scoped_write_is_narrow(tmp_path):
         None,
     ):
         assert not scoped_write(bad, str(d)), bad
+
+    # as the agent's tool call arrives: a file name alone, with a working directory of the call's own
+    from alicization.harness.backends.describe import permission_details
+    call = {"toolCallId": "t1", "kind": "edit", "rawInput": {"file_path": "page-1.html", "content": "<html></html>"}}
+    det = permission_details(call, session_cwd=str(d))
+    assert det.tool_kind == "edit" and det.cwd_verified and scoped_write(det, str(d))
+    for key in ("cwd", "workdir", "working_directory"):
+        det = permission_details({**call, "rawInput": {**call["rawInput"], key: other}}, session_cwd=str(d))
+        assert not det.incomplete and not det.cwd_verified and not scoped_write(det, str(d)), key
+    hub = _hub(tmp_path, auto_allow_scoped_writes=True)
+    _b, cdir = hub.create("u1", "atask-1-aa", "Deck")
+    det = permission_details({**call, "rawInput": {**call["rawInput"], "cwd": other}}, session_cwd=cdir)
+    assert hub.permission_policy(BackendSession("s", "fake", cdir), det) is None      # asked about, as any write is
+    assert hub.permission_policy(BackendSession("s", "fake", cdir), permission_details(call, session_cwd=cdir)) == "allow"
 
 
 def _hub(tmp_path, **cfg) -> CanvasHub:
@@ -233,6 +256,100 @@ def test_acp_backend_answers_a_scoped_write_without_asking(tmp_path):
         assert len(be.broker.pending()) == 1 and not task.done()
         be.broker.withdraw(backend="claude", session_id="s1", reason="test over")
         assert (await task) == {"outcome": {"outcome": "cancelled"}}
+
+    asyncio.run(run())
+
+
+def test_a_new_deployment_has_no_data_directory_yet(tmp_path):
+    from alicization.harness.runtime import build_agent_host
+
+    state = tmp_path / "deploy" / "data" / "agent_sessions.sqlite3"           # nothing of this path exists yet
+    hub = CanvasHub({"enabled": True}, root=str(tmp_path / "ws" / "canvas"), store_dir=str(tmp_path / "store"),
+                    state_path=str(state))
+    assert state.is_file()
+    hub.close()
+
+    async def run():
+        ws = tmp_path / "fresh" / "workspace"
+        host, shutdown = build_agent_host({
+            "enabled": True, "canvas": {"enabled": True},
+            "background_agents": {"enabled": True, "default_cwd": str(ws), "allowed_cwd_roots": [str(ws)],
+                                  "state_path": str(tmp_path / "fresh" / "data" / "agent_sessions.sqlite3"),
+                                  "config": {"log_dir": str(tmp_path / "logs"),
+                                             "backends": [{"name": "claude", "argv": ["/bin/false"]}]}}})
+        assert host is not None and host.canvas is not None
+        assert (tmp_path / "fresh" / "data" / "agent_sessions.sqlite3").is_file()
+        await shutdown()
+
+    asyncio.run(run())
+
+
+def test_two_writers_of_one_snapshot_do_not_trip_over_each_other(tmp_path, monkeypatch):
+    store = CanvasStore(str(tmp_path / "store"))
+    real, about_to, go, errors = os.replace, threading.Event(), threading.Event(), []
+
+    def replace(src, dst):
+        if threading.current_thread().name == "slow":
+            about_to.set()                                   # its file is written; the other writer comes and goes
+            go.wait(5)
+        real(src, dst)
+
+    def put():
+        try:
+            store.put("u1", "c1", "d" * 64, b"<html></html>")
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+
+    monkeypatch.setattr("alicization.harness.canvas.artifacts.os.replace", replace)
+    t = threading.Thread(target=put, name="slow")
+    t.start()
+    assert about_to.wait(5)
+    put()
+    go.set()
+    t.join(5)
+    assert not errors and store.get("u1", "c1", "d" * 64) == b"<html></html>"
+    assert sorted(os.listdir(tmp_path / "store" / "u1" / "c1")) == ["d" * 64]      # no temporary file is left
+
+
+def test_a_scan_under_way_when_the_turn_ends_is_published_before_the_last_one(tmp_path, monkeypatch):
+    async def run():
+        host, hub, be, rt = _host(tmp_path)
+        cid = host.submit_handoff("u1", "pages", title="Deck", deliverable="canvas")["canvas_id"]
+        await until(lambda: be.prompts)
+        sid = be.prompts[0]["session"]
+        d, b = be.cwd_of(sid), host.canvas_board("u1", cid)
+        rows = [{"file": f"page-{i}.html", "title": f"第{i}页"} for i in (1, 2, 3)]
+        write(os.path.join(d, "manifest.json"), json.dumps({"title": "Deck", "pages": rows[:2]}))
+        write(os.path.join(d, "page-1.html"), PAGE.format(title="第1页", body=""))
+        await until(lambda: b.pages and b.pages[0].ready)
+
+        # the watch loop's next look at the directory takes its time (a slow disk): it has read the list of two
+        # pages and is not back yet when the agent adds a third, finishes and ends its turn
+        real, slow, inside, back = CanvasWatcher.scan, {"on": True}, threading.Event(), threading.Event()
+        threads = set()
+
+        def scan(self, final=False):
+            threads.add(threading.current_thread() is threading.main_thread())
+            res = real(self, final=final)
+            if slow["on"] and not final:
+                slow["on"] = False
+                inside.set()
+                back.wait(5)
+            return res
+
+        monkeypatch.setattr(CanvasWatcher, "scan", scan)
+        await until(inside.is_set)
+        write(os.path.join(d, "manifest.json"), json.dumps({"title": "Deck", "pages": rows}))
+        for i in (2, 3):
+            write(os.path.join(d, f"page-{i}.html"), PAGE.format(title=f"第{i}页", body=""))
+        threading.Timer(0.3, back.set).start()
+        be.finish(sid, "three pages")
+        await until(lambda: host.get_task("u1", cid).status == "completed")
+        await asyncio.sleep(0.6)                              # (the slow look is back by now, and was dealt with)
+        assert threads == {True, False}                       # one look was the loop's worker, one the turn's last
+        assert [(p.file, p.ready) for p in b.pages] == [(f"page-{i}.html", True) for i in (1, 2, 3)]
+        assert b.status == "completed" and hub.take_scans("u1", cid) == []
+        await host.shutdown()
 
     asyncio.run(run())
 

@@ -11,6 +11,7 @@ import logging
 import os
 import re
 import sqlite3
+import threading
 import time
 from collections.abc import Callable
 from typing import Any
@@ -49,6 +50,9 @@ class CanvasHub:
         self.clock = clock
         self._boards: dict[tuple[str, str], Board] = {}
         self._watchers: dict[tuple[str, str], CanvasWatcher] = {}
+        # scans of a canvas run one at a time, and what they found is put on the board in the order they ran
+        self._scan_locks: dict[tuple[str, str], threading.Lock] = {}
+        self._scans: dict[tuple[str, str], list[Scan]] = {}
         self._loaded: set[str] = set()
         self.libs: dict[str, str] = {}
         if libs_dir and os.path.isdir(libs_dir):
@@ -57,6 +61,9 @@ class CanvasHub:
                 if stem and _LIB_NAME.match(stem):
                     with contextlib.suppress(OSError), open(os.path.join(libs_dir, name), encoding="utf-8") as f:
                         self.libs[stem] = f.read()
+        if state_path and state_path != ":memory:":
+            # (a new deployment: the hub is built before the task store, which would otherwise have made this)
+            os.makedirs(os.path.dirname(os.path.abspath(state_path)), exist_ok=True)
         self._db = sqlite3.connect(state_path or ":memory:", check_same_thread=False)
         if state_path and state_path != ":memory:":
             self._db.execute("PRAGMA journal_mode=WAL")
@@ -140,18 +147,35 @@ class CanvasHub:
         return contract(sorted(self.libs))
 
     # ------------------------------------------------------------------ pages
+    def _scan_lock(self, key: tuple[str, str]) -> threading.Lock:
+        return self._scan_locks.setdefault(key, threading.Lock())
+
     def scan_io(self, owner: str, canvas_id: str, final: bool = False) -> Scan:
         """The file half of a scan: read the directory, store the bytes of finished pages. Touches no board, so
-        it may run in a worker thread while the event loop keeps serving audio."""
+        it may run in a worker thread while the event loop keeps serving audio.
+
+        One scan of a canvas at a time: the watch loop's runs in a worker thread and the last scan of a turn on
+        the event loop, and a watcher is not made for both at once. What a scan found waits until ``take_scans``
+        hands it to the board, oldest first, so a scan that was under way when a later one was made is put on
+        the board before it and never after (its page list is the older one)."""
         key = (owner, canvas_id)
-        w = self._watchers.get(key)
-        if w is None:
-            w = self._watchers[key] = CanvasWatcher(self.directory(owner, canvas_id), max_pages=self.cfg["max_pages"],
-                                                    max_page_bytes=self.cfg["max_page_bytes"])
-        res = w.scan(final=final)
-        for pf in res.finished:
-            self.store.put(owner, canvas_id, pf.digest, pf.data)
+        with self._scan_lock(key):
+            w = self._watchers.get(key)
+            if w is None:
+                w = self._watchers[key] = CanvasWatcher(self.directory(owner, canvas_id),
+                                                        max_pages=self.cfg["max_pages"],
+                                                        max_page_bytes=self.cfg["max_page_bytes"])
+            res = w.scan(final=final)
+            for pf in res.finished:
+                self.store.put(owner, canvas_id, pf.digest, pf.data)
+            self._scans.setdefault(key, []).append(res)
         return res
+
+    def take_scans(self, owner: str, canvas_id: str) -> list[Scan]:
+        """What the scans of this canvas found and the board has not been given yet, in the order they ran."""
+        key = (owner, canvas_id)
+        with self._scan_lock(key):
+            return self._scans.pop(key, [])
 
     def apply(self, owner: str, canvas_id: str, res: Scan) -> list[Page]:
         """The board half (event loop): returns the pages this scan published; the board's revision has moved if
@@ -170,15 +194,17 @@ class CanvasHub:
             if pub is not None:
                 out.append(pub)
             elif not any(x.file == pf.file for x in b.pages):
-                w = self._watchers.get((owner, canvas_id))
-                if w is not None:
-                    w.forget(pf.file)          # not on the board (yet): offer it again on a later scan
+                with self._scan_lock((owner, canvas_id)):
+                    w = self._watchers.get((owner, canvas_id))
+                    if w is not None:
+                        w.forget(pf.file)      # not on the board (yet): offer it again on a later scan
         if b.revision != before:
             self.save(b)
         return out
 
     def scan(self, owner: str, canvas_id: str, final: bool = False) -> list[Page]:
-        return self.apply(owner, canvas_id, self.scan_io(owner, canvas_id, final=final))
+        self.scan_io(owner, canvas_id, final=final)
+        return [p for res in self.take_scans(owner, canvas_id) for p in self.apply(owner, canvas_id, res)]
 
     def document(self, owner: str, canvas_id: str, index: int, rev: int | None = None,
                  page_id: str | None = None) -> tuple[str, int, str] | None:

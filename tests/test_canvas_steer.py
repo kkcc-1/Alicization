@@ -6,7 +6,7 @@ import asyncio
 import json
 import os
 
-from alicization.harness.backends.types import BackendCapabilities
+from alicization.harness.backends.types import BackendCapabilities, BackendSession
 
 from canvas_fakes import PAGE, FakeBackend, canvas_stack, make_canvas, until, write
 
@@ -351,3 +351,45 @@ def test_a_backend_that_takes_changes_itself_is_not_cancelled(tmp_path, monkeypa
         await host.shutdown()
 
     asyncio.run(run())
+
+
+def test_a_change_that_was_waiting_when_the_server_went_down_is_not_kept(tmp_path):
+    from alicization.harness.agent_host import AgentTaskHost
+    from alicization.harness.canvas.hub import CanvasHub
+    from canvas_fakes import FakeRegistry, FakeRuntime
+
+    class _Resumable(FakeBackend):
+        async def resume_session(self, session_id, cwd=None):        # a session of the process before is opened again
+            s = self.sessions_[session_id] = BackendSession(id=session_id, backend=self.name, cwd=cwd or os.getcwd())
+            return s
+
+    async def run():
+        rt, host, hub, be, _ = canvas_stack(tmp_path)
+        cid = await make_canvas(rt, host, be, TITLES, ready=1)
+        b = host.canvas_board(rt.user_id, cid)
+        assert host.submit_handoff(rt.user_id, "标题用蓝色", task_id=cid)["status"] == "accepted"
+        assert [s.state for s in b.steers] == ["pending"] and b.status == "running"
+
+        # the process ends there (nothing is told to anybody); a new one starts on the same files
+        ws = tmp_path / "ws"
+        hub2 = CanvasHub({"enabled": True}, root=hub.root, store_dir=hub.store.root,
+                         state_path=str(tmp_path / "agents.sqlite3"))
+        be2 = _Resumable()
+        host2 = AgentTaskHost(FakeRegistry(be2), state_path=str(tmp_path / "agents.sqlite3"), default_cwd=str(ws),
+                              allowed_cwd_roots=[str(ws)], canvas=hub2)
+        host2.attach(rt.user_id, FakeRuntime())
+        b2 = host2.canvas_board(rt.user_id, cid)
+        assert host2.get_task(rt.user_id, cid).status == "failed" and b2.status == "failed"
+        # the task it was waiting on is gone: the panel does not say "change queued" on it for ever ...
+        assert [(s.text, s.state) for s in b2.steers] == [("标题用蓝色", "dropped")] and not b2.pending_steers()
+        assert all(s["state"] != "pending" for s in b2.public()["steers"])
+        # ... and a request made later is carried out alone, without the old one riding along
+        r = host2.submit_handoff(rt.user_id, "加一页总结", task_id=cid)
+        assert r["status"] == "accepted"
+        await until(lambda: be2.prompts)
+        assert "加一页总结" in be2.prompts[0]["text"] and "标题用蓝色" not in be2.prompts[0]["text"]
+        await host2.shutdown()
+        await host.shutdown()
+
+    asyncio.run(run())
+

@@ -241,6 +241,13 @@ class Lecture:
                 cur.wait_from = now if cur.wait_from is None else cur.wait_from
                 self.state = "waiting"
                 return None
+        if cur.beat >= len(beats_of(p)):
+            # its points became fewer than were told already (notes can change without the page changing, so
+            # without a new revision): nothing of it is left to tell
+            if not self._goto(board, p.index + 1, now):
+                self.state = "done"
+                return None
+            return self._sync(board, now)
         self.state = "playing"
         return p
 

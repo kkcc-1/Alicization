@@ -353,6 +353,10 @@ class AgentTaskHost:
                     t = st.ledger.get(tid)
                     if t is not None:
                         t.meta["canvas_id"] = b.canvas_id
+                # nothing of the process before is at work: a change that waited on it is not shown as waiting
+                # for ever, nor carried out behind a later request
+                if b.mark_steers([s.seq for s in b.pending_steers()], "dropped", self.clock()):
+                    self.canvas.save(b)
             self._canvas_mirror(st.owner_id)
 
     def attach(self, owner_id: str, runtime: Any) -> None:
@@ -1304,13 +1308,20 @@ class AgentTaskHost:
                 if not self._canvas_running(owner_id, canvas_id):
                     return                               # the terminal event did the last scan
                 try:
-                    res = await asyncio.to_thread(self.canvas.scan_io, owner_id, canvas_id)
-                    self._canvas_apply(owner_id, canvas_id, res)
+                    await asyncio.to_thread(self.canvas.scan_io, owner_id, canvas_id)
+                    self._canvas_publish(owner_id, canvas_id)
                 except Exception:  # noqa: BLE001 - a bad scan must not end the watch
                     log.exception("canvas scan failed for %s", canvas_id)
         finally:
             if self._canvas_loops.get(key) is asyncio.current_task():
                 self._canvas_loops.pop(key, None)
+
+    def _canvas_publish(self, owner_id: str, canvas_id: str, *, boundary: bool = True) -> None:
+        """Put on the board what the scans since the last call found, oldest first. A scan the watch loop had
+        under way when the turn ended is published by the turn's last scan, before its own; the loop then finds
+        nothing left to publish (so an older page list never replaces a newer one)."""
+        for res in self.canvas.take_scans(owner_id, canvas_id):
+            self._canvas_apply(owner_id, canvas_id, res, boundary=boundary)
 
     def _canvas_apply(self, owner_id: str, canvas_id: str, res: Any, *, boundary: bool = True) -> list[Any]:
         """Publish what a scan found. ``boundary``: a page finished now is the moment waiting change requests are
@@ -1493,7 +1504,8 @@ class AgentTaskHost:
         if not cid:
             return None
         try:
-            self._canvas_apply(owner_id, cid, self.canvas.scan_io(owner_id, cid, final=True), boundary=False)
+            self.canvas.scan_io(owner_id, cid, final=True)
+            self._canvas_publish(owner_id, cid, boundary=False)
         except Exception:  # noqa: BLE001
             log.exception("final canvas scan failed for %s", cid)
         b = self.canvas.get(owner_id, cid)
