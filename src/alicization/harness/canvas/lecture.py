@@ -135,11 +135,13 @@ class Lecture:
         self.state = "playing"
         return {"status": "ok", "lecture": self.state}
 
-    def pause(self) -> dict[str, Any]:
-        """The user said to stop. ``remind``: the reply to them may say how to have it go on (once)."""
+    def pause(self, tell: bool = True) -> dict[str, Any]:
+        """The user said to stop. ``remind``: the reply to them may say how to have it go on (once per
+        walkthrough). ``tell=False``: this reply will be about something else, so it is not that once."""
         if self.cur is None or self.state in ("idle", "done"):
             return {"status": "not_active", "note": "no walkthrough is running"}
-        remind, self.cur.reminded = not self.cur.reminded, True
+        remind = tell and not self.cur.reminded
+        self.cur.reminded = self.cur.reminded or remind
         self.state = "paused"                # (a beat that is out is still settled: what was heard of it counts)
         return {"status": "ok", "lecture": self.state, "remind": remind}
 
@@ -158,7 +160,7 @@ class Lecture:
         if cur is None or self.state in ("idle", "done") or board.canvas_id != cur.canvas_id or index == cur.index:
             return False
         held = self.state == "paused"
-        if not self._goto(board, index, None):
+        if not self._goto(board, index, None, cut=False):    # a page they chose: told from its top, nothing to pick up
             return False
         self.state = "paused" if held else "playing"
         return True
@@ -225,8 +227,10 @@ class Lecture:
         if cur.rev is None:
             cur.rev, cur.change = p.rev, newest       # finished now: nothing of it was told before
         elif p.rev != cur.rev:
-            # it was changed: told again from its first point (its points may be other ones now)
+            # it was changed: told again from its first point (its points may be other ones now), which is no
+            # picking up of a beat that was cut short
             cur.rev, cur.beat, cur.tail, cur.revised, cur.change, cur.wait_from = p.rev, 0, "", True, newest, None
+            cur.cut = False
         elif newest > cur.change:
             # a change was asked for while this page was being told. It may be about this page: wait for what
             # becomes of it, but not for the whole of a long job that is about another one
@@ -240,15 +244,16 @@ class Lecture:
         self.state = "playing"
         return p
 
-    def _goto(self, board: Board | None, index: int, page_end: float | None) -> bool:
-        """Put the cursor at the first point of page ``index``. False: there is no such page."""
+    def _goto(self, board: Board | None, index: int, page_end: float | None, cut: bool | None = None) -> bool:
+        """Put the cursor at the first point of page ``index``. False: there is no such page. ``cut``: whether
+        the walkthrough still counts as cut short there (default: as it was)."""
         p = board.page(index) if board is not None else None
         if p is None:
             return False
         old = self.cur
         self.cur = Cursor(board.canvas_id, p.page_id, p.index, p.rev if p.ready else None,
-                          change=_newest_change(board), page_end=page_end, reminded=old.reminded, cut=old.cut,
-                          speech=old.speech)
+                          change=_newest_change(board), page_end=page_end, reminded=old.reminded,
+                          cut=old.cut if cut is None else cut, speech=old.speech)
         return True
 
     # ------------------------------------------------------------------ what became of a beat
@@ -260,8 +265,12 @@ class Lecture:
             return
         held = self.state == "paused"                 # the user said stop while it was on: the cursor still moves
         if cur.asking:
-            cur.asking, cur.reminded = False, True    # the question was the telling how to go on
-            self.state = "paused"
+            cur.asking = False
+            if heard:
+                cur.reminded = True                   # the question was the telling how to go on
+                self.state = "paused"
+            else:
+                self.state = "paused" if held else "playing"   # nobody heard it: asked again when it is quiet
             return
         if completed:
             cur.tail, cur.cut = "", False

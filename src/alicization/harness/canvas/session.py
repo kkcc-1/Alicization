@@ -32,9 +32,25 @@ from alicization.turn.stop_intent import detect_stop
 log = logging.getLogger(__name__)
 
 CANVAS_KINDS = (PROGRESS_KIND, LECTURE_KIND)    # the notification kinds that are the canvas's own
+MOVES = ("goto", "next", "prev", "first", "last")
+# canvas_control actions that a spoken command of the same turn has already done (keyed by what the command did)
+DONE_BY = {**{a: (*MOVES, "show") for a in MOVES}, "pause": ("pause",), "resume": ("resume", "present")}
 TOOL_ACTIONS = ("show", "hide", "goto", "next", "prev", "present", "pause", "resume")   # what the reply model may ask
 CONTROL_ACTIONS = (*TOOL_ACTIONS, "first", "last")                                      # + what a spoken command may
 _TURNS_KEPT = 64
+
+
+def stop_word(text: str) -> tuple[str, str] | None:
+    """Words that stop her while she is telling the pages. ("bare", ""): the utterance says nothing else
+    (「停」「别说了」「暂停」「等一下」). ("redirect", rest): a stop and then something else (「停，翻到第三页」).
+    A question that merely begins with "wait" is neither."""
+    cmd = parse_command(text)
+    if cmd is not None and cmd.action == "pause":
+        return "bare", ""
+    st = detect_stop(text)
+    if st is None:
+        return None
+    return (st.kind, st.rest) if st.kind == "redirect" else ("bare", "")
 
 
 class CanvasSession:
@@ -50,6 +66,7 @@ class CanvasSession:
         self._after: list[dict[str, Any]] = []       # what became of them: told to the reply model on the next turn
         self.lecture = Lecture(cfg["lecture"])       # the walkthrough of a canvas's pages and where it stands
         self._beat: str | None = None                # the notification that carries the walkthrough's beat now out
+        self._stops: OrderedDict[str, tuple[str, str, bool]] = OrderedDict()   # turns whose stop held the walkthrough
         self.events: list[dict[str, Any]] = []       # what commands did (newest last, bounded): for the session log
         self.announcer = ProgressAnnouncer(cfg["progress"])
 
@@ -57,6 +74,7 @@ class CanvasSession:
         """Another user from here on: nothing known about the previous one's screen or requests may stay."""
         self.state, self._seq = None, -1
         self._views.clear(), self._turns.clear(), self._pending.clear(), self._after.clear(), self.events.clear()
+        self._stops.clear()
         self.lecture.reset()
         self._beat = None
         self.announcer.reset()
@@ -105,7 +123,8 @@ class CanvasSession:
         if touched:
             self._touched()
             if s["canvas_id"] and s["canvas_id"] == self.lecture.canvas_id and isinstance(s.get("page"), int):
-                self.lecture.jump(self._board(s["canvas_id"]), s["page"])   # they turned the page themselves
+                if self.lecture.jump(self._board(s["canvas_id"]), s["page"]):   # they turned the page themselves
+                    self._drop_beat(detach=True)
         return True
 
     def on_action(self, raw: Any) -> dict[str, Any]:
@@ -115,7 +134,7 @@ class CanvasSession:
         if action == "close":
             if self.state is not None:
                 self.state["visible"] = False
-            self.lecture.reset()                     # (a walkthrough would open it again with its next point)
+            self._end_lecture()                      # (a walkthrough would open it again with its next point)
             return {"status": "ok", "action": "close"}
         return {"status": "ignored", "action": str(action)[:40]}
 
@@ -154,14 +173,18 @@ class CanvasSession:
         """Show / hide / turn pages / start, pause or continue the walkthrough. ``page`` is 1-based."""
         if action not in CONTROL_ACTIONS:
             return {"status": "error", "error": f"unknown action {action!r}"}
-        if action in ("pause", "resume"):
-            return self.lecture.pause() if action == "pause" else self.lecture.resume()
+        if action == "resume":
+            return self.lecture.resume()
+        if action == "pause":
+            r = self.lecture.pause()
+            self._drop_beat(detach=False)
+            return r
         b = self.shown()
         if action == "hide":
             if b is None:
                 return {"status": "ok", "note": "no canvas was shown"}
             if b.canvas_id == self.lecture.canvas_id:
-                self.lecture.reset()
+                self._end_lecture()
             self._view(b, reason=reason, visible=False)
             return {"status": "ok", "canvas_id": b.canvas_id, "visible": False}
         if b is None and reason == "tool":
@@ -188,11 +211,12 @@ class CanvasSession:
             r = self.lecture.start(b, want)
             if r["status"] != "ok":                  # a page that is not finished is not told (nor turned to for it)
                 return {**out, **r}
+            self._drop_beat(detach=True)
             out["lecture"] = r["lecture"]
             out["note"] = ("the walkthrough has started: the system brings its points one at a time, do not tell "
                            "the pages yourself in this reply")
-        elif b.canvas_id == self.lecture.canvas_id:
-            self.lecture.jump(b, want)               # the walkthrough goes where the user turned to
+        elif b.canvas_id == self.lecture.canvas_id and self.lecture.jump(b, want):
+            self._drop_beat(detach=True)             # the walkthrough goes where the user turned to
         self._view(b, page=want, reason=reason, visible=True)
         return out
 
@@ -201,7 +225,8 @@ class CanvasSession:
         (a spoken command), or may still be about to (a reply written before they were known): one turn moves
         the view once, whoever comes first."""
         hit = self._turns.get(turn_id) if turn_id else None
-        if hit is not None and action not in ("hide", "present"):
+        if hit is not None and action in DONE_BY.get(hit["action"], ()):
+            # (only the same kind of thing: 「停，翻到第三页」 held the walkthrough, turning the page is still to do)
             return {"status": "ok", "already_done": True, "note": "this was already done at the user's word; do not repeat it"}
         r = self.control(action, page, reason="tool")
         if turn_id and r["status"] == "ok":
@@ -210,15 +235,25 @@ class CanvasSession:
 
     def on_command(self, turn_id: str, text: str) -> dict[str, Any] | None:
         """A user utterance that may be a canvas command. Acts at most once per turn; None = not a command here
-        (no canvas is shown and no walkthrough runs, or the words are not one)."""
-        if not turn_id or not self.cfg["commands"]["enabled"]:
+        (no canvas is shown and no walkthrough runs, or the words are not one). A stop said while she is telling
+        the pages holds the walkthrough whatever ``commands.enabled`` says: it is not a convenience."""
+        if not turn_id:
             return None
+        held = self._hold_lecture(turn_id, text)
         if turn_id in self._turns:
             return self._turns[turn_id]
-        cmd = parse_command(text)
-        if cmd is None and self.lecture.active() and detect_stop(text) is not None:
-            cmd = CanvasCommand("pause")             # 「停停停」「别说了」…: said while she is telling the pages
-        out = self._run_command(turn_id, cmd)
+        on = self.cfg["commands"]["enabled"]
+        if held is None:
+            if not on:
+                return None
+            out = self._run_command(turn_id, parse_command(text))
+        elif held[0] == "bare":
+            out = {"action": "pause", "canvas_id": self.lecture.canvas_id, "vars": {},
+                   "note": "paused_first" if held[2] else "paused"}
+        else:
+            # "stop, and ...": the reply is about the rest. A page command in it acts like any other; anything
+            # else is the reply model's to answer, which reads in the screen line that the walkthrough is on hold
+            out = self._run_command(turn_id, parse_command(held[1])) if on else None
         self._turns[turn_id] = out
         while len(self._turns) > _TURNS_KEPT:
             self._turns.popitem(last=False)
@@ -231,14 +266,12 @@ class CanvasSession:
     def _run_command(self, turn_id: str, cmd: CanvasCommand | None) -> dict[str, Any] | None:
         if cmd is None:
             return None
-        if cmd.action in LECTURE_ACTIONS:
-            if cmd.action == "pause" and not self.lecture.active():
-                return None                          # nothing is being told: these words are not for a walkthrough
-            r = self.control(cmd.action, reason="command")
-            if r["status"] != "ok":
+        if cmd.action == "pause":
+            return None                              # (a walkthrough that was on is held by now: _hold_lecture)
+        if cmd.action == "resume":
+            if self.control("resume", reason="command")["status"] != "ok":
                 return None
-            note = "resumed" if cmd.action == "resume" else "paused_first" if r.get("remind") else "paused"
-            return {"action": cmd.action, "canvas_id": self.lecture.canvas_id, "note": note, "vars": {}}
+            return {"action": "resume", "canvas_id": self.lecture.canvas_id, "note": "resumed", "vars": {}}
         b = self.shown()
         if b is None:
             return None
@@ -299,13 +332,7 @@ class CanvasSession:
         """The floor is free and the next notification is about to be picked: maybe the walkthrough's next beat.
         Queues it as a notification of its own kind, moves the page view to what it is about, returns it."""
         lec, q = self.lecture, self.rt.notifications
-        if self.floor is None:
-            return None
-        if self._beat and lec.state != "speaking":
-            # held, moved elsewhere or ended since that beat was queued: if it has not begun to play, it is not said
-            # (one she is already saying is settled as usual, and no longer moves the cursor)
-            q.drop(lambda n: n.notification_id == self._beat, reason="superseded")
-        if lec.cur is None:
+        if self.floor is None or lec.cur is None:
             return None
         cid = lec.cur.canvas_id
         if lec.state == "speaking":
@@ -313,6 +340,7 @@ class CanvasSession:
             if n is not None and n.state not in ("delivered", "undelivered"):
                 return None                          # the beat that is out has not been settled yet
             # it was taken out of the queue without ever being spoken (nobody settles that): not said
+            self._beat = None
             lec.settled(self._board(cid), completed=False, heard=False, spoken="", now=self.floor.now())
         if q.pending():
             return None                              # a result, a permission request or a progress line goes first
@@ -339,8 +367,37 @@ class CanvasSession:
     def lecture_stop(self, turn_id: str, text: str) -> bool:
         """Was this turn's "stop" taken by the walkthrough? Then it is held and nothing else is stopped: the
         pages still being made go on (said once more while it is on hold, the words mean the work itself)."""
-        hit = self.on_command(turn_id, text)
-        return hit is not None and hit.get("action") == "pause"
+        self.on_command(turn_id, text)
+        return turn_id in self._stops
+
+    def _hold_lecture(self, turn_id: str, text: str) -> tuple[str, str, bool] | None:
+        """Once per turn: a stop said while the walkthrough is on holds it. Returns (kind, rest, remind) as
+        ``stop_word`` has it, ``remind``: the reply may say how to have it go on; None: this turn held nothing."""
+        if turn_id in self._stops:
+            return self._stops[turn_id]
+        stop = stop_word(text) if self.lecture.active() else None
+        if stop is None:
+            return None
+        r = self.lecture.pause(tell=stop[0] == "bare")
+        self._drop_beat(detach=False)
+        self._stops[turn_id] = (*stop, bool(r.get("remind")))
+        while len(self._stops) > _TURNS_KEPT:
+            self._stops.popitem(last=False)
+        return self._stops[turn_id]
+
+    def _drop_beat(self, *, detach: bool) -> None:
+        """The walkthrough was held, or its cursor went elsewhere: the beat that is out is taken back if it has
+        not begun to play. ``detach``: one she is already saying no longer counts either (what becomes of it must
+        not move a cursor that is about another page by now); without it, what the user hears of it still does."""
+        if self._beat is None:
+            return
+        gone = self.rt.notifications.drop(lambda n: n.notification_id == self._beat, reason="superseded")
+        if gone or detach:
+            self._beat = None
+
+    def _end_lecture(self) -> None:
+        self.lecture.reset()
+        self._drop_beat(detach=True)
 
     def tick(self) -> list[dict[str, Any]]:
         """Once per harness poll. Runs the page deletions whose wait is over and forgets the ones the user spoke
