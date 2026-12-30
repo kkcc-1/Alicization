@@ -39,6 +39,9 @@ UNDONE = ("edge", "range")          # what a spoken page command is noted as whe
 TOOL_ACTIONS = ("show", "hide", "goto", "next", "prev", "present", "pause", "resume")   # what the reply model may ask
 CONTROL_ACTIONS = (*TOOL_ACTIONS, "first", "last")                                      # + what a spoken command may
 _TURNS_KEPT = 64
+# An announcement of the canvas's own that nobody heard because its reply failed or came without a sound is tried
+# again after this long, twice as long each time in a row, and no longer than the second
+RETRY_S = (5.0, 60.0)
 
 
 def stop_word(text: str) -> tuple[str, str] | None:
@@ -68,6 +71,7 @@ class CanvasSession:
         self._after: list[dict[str, Any]] = []       # what became of them: told to the reply model on the next turn
         self.lecture = Lecture(cfg["lecture"])       # the walkthrough of a canvas's pages and where it stands
         self._beat: str | None = None                # the notification that carries the walkthrough's beat now out
+        self._faults, self._retry_at = 0, 0.0        # announcements lost to a fault in a row; no new one before
         self._stops: OrderedDict[str, tuple[str, str, bool]] = OrderedDict()   # turns whose stop held the walkthrough
         # turns in which the reply model held or ended the walkthrough through the tool (their words may come later)
         self._tool_holds: OrderedDict[str, None] = OrderedDict()
@@ -84,6 +88,7 @@ class CanvasSession:
         self._stops.clear(), self._tool_holds.clear()
         self.lecture.reset()
         self._beat = None
+        self._faults, self._retry_at = 0, 0.0
         self.announcer.reset()
         # (results and permission requests are taken out by the runtime; these two kinds are the canvas's own)
         self.rt.notifications.drop(lambda n: n.kind in CANVAS_KINDS, reason="user_switched")
@@ -344,14 +349,27 @@ class CanvasSession:
         """The floor is free and the next notification is about to be picked: maybe queue a word about progress."""
         if self.floor is None or self.lecture.telling():
             return None                              # (a walkthrough has the floor; the page strip shows what gets done)
+        if self.floor.now() < self._retry_at:
+            return None                              # (the last announcement was lost to a fault: not at every look)
         s = self.state
         visible = s["canvas_id"] if s and s.get("visible") else None
         return self.announcer.poll(self._host.canvas_boards(self.rt.user_id), self.floor, visible=visible,
                                    queue=self.rt.notifications, lang=self.rt.reply_language)
 
-    def progress_settled(self, n: Any, *, heard: bool) -> None:
+    def progress_settled(self, n: Any, *, heard: bool, faulty: bool = False) -> None:
         if self.floor is not None:
+            self._settled(heard, faulty)
             self.announcer.on_settled(n, heard=heard, now=self.floor.now())
+
+    def _settled(self, heard: bool, faulty: bool) -> None:
+        """What became of an announcement of the canvas's own. ``faulty``: nobody heard it, and not because the
+        user spoke: its reply failed, or came without a sound. It is written again as ever, but not at the very
+        next look: a fault that lasts (the reply model, the voice) would be run into at every poll."""
+        if heard:
+            self._faults = 0
+        elif faulty:
+            self._faults += 1
+            self._retry_at = self.floor.now() + min(RETRY_S[1], RETRY_S[0] * 2 ** (self._faults - 1))
 
     def progress_asked(self) -> None:
         """The reply model just looked up how the background work is going, to tell the user."""
@@ -386,6 +404,8 @@ class CanvasSession:
             lec.settled(self._board(cid), completed=False, heard=False, spoken="", now=self.floor.now())
         if q.pending():
             return None                              # a result, a permission request or a progress line goes first
+        if self.floor.now() < self._retry_at:
+            return None                              # (the last announcement was lost to a fault: not at every look)
         beat = lec.tick(self._board(cid), self.floor)
         if beat is None:
             return None
@@ -397,12 +417,13 @@ class CanvasSession:
         self._beat = n.notification_id
         return n
 
-    def lecture_settled(self, n: Any, *, completed: bool, heard: bool, spoken: str) -> None:
+    def lecture_settled(self, n: Any, *, completed: bool, heard: bool, spoken: str, faulty: bool = False) -> None:
         """The reply that carried the beat ``n`` is over (only the beat that is out counts)."""
         lec = self.lecture
         if n.notification_id != self._beat or lec.cur is None or self.floor is None:
             return
         self._beat = None
+        self._settled(heard, faulty)
         lec.settled(self._board(lec.cur.canvas_id), completed=completed, heard=heard, spoken=spoken,
                     now=self.floor.now())
 

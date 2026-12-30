@@ -6,9 +6,9 @@ import asyncio
 import json
 import os
 
-from alicization.harness.backends.types import BackendCapabilities, BackendSession
+from alicization.harness.backends.types import BackendCapabilities, BackendEvent, BackendSession
 
-from canvas_fakes import PAGE, FakeBackend, canvas_stack, make_canvas, until, write
+from canvas_fakes import PAGE, FakeBackend, QueueingBackend, canvas_stack, make_canvas, until, write
 
 TITLES = ["是什么", "光反应", "暗反应"]
 
@@ -526,6 +526,80 @@ def test_a_replaced_turn_that_ends_by_itself_announces_nothing(tmp_path):
         # the work is not over: the turn that carries out the change is on. No "done" for the canvas yet
         assert host.get_task(rt.user_id, follow).status == "running" and b.status == "running"
         assert _results(rt) == []
+        be.finish(sid, "改好了")
+        await until(lambda: host.get_task(rt.user_id, follow).status == "completed")
+        assert _results(rt) == [("completed", follow)]
+        await host.shutdown()
+
+    asyncio.run(run())
+
+
+def test_a_change_replaced_while_it_waited_in_the_agents_queue_is_never_run(tmp_path):
+    async def run():
+        rt, host, hub, be, _ = canvas_stack(tmp_path, backend=QueueingBackend())
+        cid = await make_canvas(rt, host, be, TITLES, ready=1)
+        sid, first = be.prompts[0]["session"], be.prompts[0]["job"]
+        task = lambda tid: host.get_task(rt.user_id, tid)                           # noqa: E731
+        # "make it blue", at once: the turn that is on is asked to stop, the change waits at the head of the queue
+        blue = host.submit_handoff(rt.user_id, "标题改成蓝色", task_id=cid, replace=True)["task_id"]
+        await until(lambda: task(blue).meta.get("job_ref"))
+        assert be.queue[sid] == [be.prompts[1]["job"]] and be.active[sid] == first
+        # "no, red", before the first turn has gone: the red one goes to the head. The blue one is still in the
+        # queue behind it, and the agent stops only the turn that is running when asked to replace
+        red = host.submit_handoff(rt.user_id, "不，改成红色", task_id=cid, replace=True)["task_id"]
+        await until(lambda: task(red).meta.get("job_ref") and task(blue).done)
+        assert be.queue[sid] == [be.prompts[2]["job"]]                              # blue was taken out by name
+        be.ended(sid)                                                               # the first turn has gone
+        await until(lambda: task(cid).done and task(red).status == "running")
+        _page(be, 2, "光反应", "<p style='color:red'>…</p>")
+        be.ended(sid, "改成红色了")
+        await until(lambda: task(red).status == "completed")
+        await asyncio.sleep(0.1)
+        # nothing runs after it: the older wish does not come back over the newer one
+        assert be.started == [first, be.prompts[2]["job"]] and sid not in be.active
+        assert _results(rt) == [("completed", red)] and task(blue).status == "cancelled"
+        await host.shutdown()
+
+    asyncio.run(run())
+
+
+def test_a_change_that_could_not_be_started_does_not_leave_the_turn_before_it_running(tmp_path):
+    async def run():
+        rt, host, hub, be, _ = canvas_stack(tmp_path)
+        cid = await make_canvas(rt, host, be, TITLES, ready=1)
+        b, sid, first = host.canvas_board(rt.user_id, cid), be.prompts[0]["session"], be.prompts[0]["job"]
+        prompt = be.prompt
+
+        async def refuse(session, text, *, replace=False):                         # the agent is gone for new work
+            if replace:
+                raise RuntimeError("agent went away")
+            return await prompt(session, text, replace=replace)
+
+        be.prompt = refuse
+        follow = host.submit_handoff(rt.user_id, "全部重做", task_id=cid, replace=True)["task_id"]
+        await until(lambda: host.get_task(rt.user_id, follow).status == "failed")
+        # the turn it was to replace was told it is replaced and no prompt ever stopped it: stopped by name
+        await until(lambda: host.get_task(rt.user_id, cid).done)
+        assert be.cancels == [(sid, first)] and host.get_task(rt.user_id, cid).status == "cancelled"
+        assert b.status == "failed" and [st for st, _ in _results(rt)] == ["failed"]
+        await host.shutdown()
+
+    asyncio.run(run())
+
+
+def test_a_replaced_turn_that_breaks_off_by_itself_announces_nothing_either(tmp_path):
+    async def run():
+        rt, host, hub, be, _ = canvas_stack(tmp_path)
+        cid = await make_canvas(rt, host, be, TITLES, ready=1)
+        b, sid, first = host.canvas_board(rt.user_id, cid), be.prompts[0]["session"], be.prompts[0]["job"]
+        follow = host.submit_handoff(rt.user_id, "标题改成蓝色", task_id=cid, replace=True)["task_id"]
+        # the turn that is being replaced runs out of room just before the agent hears of the change
+        del be.active[sid]
+        be.emit(BackendEvent("turn_error", be.name, sid, first, error="max_tokens", stop_reason="max_tokens"))
+        await until(lambda: host.get_task(rt.user_id, cid).done and len(be.prompts) == 2)
+        await asyncio.sleep(0.1)
+        assert host.get_task(rt.user_id, cid).status == "failed" and host.get_task(rt.user_id, follow).status == "running"
+        assert _results(rt) == [] and b.status == "running" and b.steers[0].state == "applied"
         be.finish(sid, "改好了")
         await until(lambda: host.get_task(rt.user_id, follow).status == "completed")
         assert _results(rt) == [("completed", follow)]

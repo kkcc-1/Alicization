@@ -403,3 +403,45 @@ def test_after_stop_reply_no_progress_line_is_made_at_every_look(tmp_path):
         await host.shutdown()
 
     asyncio.run(run())
+
+
+def test_a_line_lost_to_a_fault_is_not_tried_again_at_every_look(tmp_path):
+    async def run():
+        rt, host, hub, be, floor, cid = await _start(tmp_path)
+        cs, b, q = rt.canvas_session, host.canvas_board(rt.user_id, cid), rt.notifications
+        t0 = floor.t
+        _finish_page(be, 1, "是什么")
+        await until(lambda: sum(p.ready for p in b.pages) == 1)
+
+        def lost(n):                                   # the reply that carried it failed, or came without a sound
+            q.mark_speaking(n.notification_id, "r1")
+            q.mark_undelivered(n.notification_id, "cancelled_before_audio")
+            cs.progress_settled(n, heard=False, faulty=True)
+
+        _quiet(floor, t0 + 20.0)
+        lost(cs.progress_tick())
+        waits = []
+        for _ in range(3):                             # each time it waits longer before it tries again
+            start, tries = floor.t, 0
+            while True:
+                floor.t += 0.5
+                _quiet(floor)
+                tries += 1
+                n = cs.progress_tick()
+                if n is not None:
+                    break
+                assert tries < 400
+            waits.append(floor.t - start)
+            lost(n)
+        assert waits[0] >= 5.0 and waits[1] >= 2 * waits[0] - 1.0 and waits[2] >= 2 * waits[1] - 1.0, waits
+        # the user speaking over a line is no fault: that one is written again in the next quiet window, as ever
+        floor.t += 200.0
+        _quiet(floor)
+        n = cs.progress_tick()
+        _spoken(rt, n, heard=False)
+        floor.t += 1.0
+        _quiet(floor)
+        assert cs.progress_tick() is not None
+        await host.shutdown()
+
+    asyncio.run(run())

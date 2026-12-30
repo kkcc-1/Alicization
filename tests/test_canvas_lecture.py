@@ -1010,3 +1010,33 @@ def test_the_floor_is_not_free_for_the_canvas_while_the_stop_button_holds(tmp_pa
     assert not floor.stopped() and floor.free()
     plain = FloorView(SimpleNamespace(clock=lambda: 5.0, floor_free=lambda: True))    # a controller without it
     assert not plain.stopped() and plain.free()
+
+
+def test_a_point_lost_to_a_fault_is_not_said_again_at_every_look(tmp_path):
+    async def run():
+        rt, host, hub, be, floor, cid = await _deck(tmp_path)
+        cs, ctl = rt.canvas_session, _Ctl(rt)
+        cs.control("present", 1)
+        n = _speaking(rt, cs.lecture_tick())
+        cs.drain_views()
+        # the reply that carried the point failed (the reply model, the voice): nothing was heard, and the user
+        # said nothing. The controller's settle tells the canvas so
+        broken = SimpleNamespace(final_ack={"reason": "error"}, status="failed", first_audio_sent_at=None,
+                                 rendered_samples=0, playback_unknown=False, rendered_text=lambda: ("", None))
+        ctl._canvas_settle_note(broken, n)
+        assert n.state == "undelivered" and cs._beat is None
+        looks = []
+        for _ in range(8):                                               # quiet all the while, and still no retry
+            floor.t += 0.5
+            looks.append(cs.lecture_tick())
+        assert looks == [None] * 8 and not cs.drain_views()
+        floor.t += 2.0
+        n2 = cs.lecture_tick()                                           # ... until a little later: the same point
+        assert n2 is not None and _at(n2) == (1, 1)
+        # said and heard: what follows is not held back by the fault before it
+        _settle(rt, n2, completed=True)
+        floor.t += 0.2
+        assert _at(cs.lecture_tick()) == (1, 2)
+        await host.shutdown()
+
+    asyncio.run(run())

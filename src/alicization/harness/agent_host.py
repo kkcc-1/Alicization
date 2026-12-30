@@ -1172,7 +1172,7 @@ class AgentTaskHost:
                 return
             t = st.ledger.update(tid, "cancelled" if cancelled else "failed", summary=err, detail=detail)
             self._persist_task(owner_id, t)
-            if not (cancelled and task.meta.get("stop_requested")):
+            if not (cancelled and task.meta.get("stop_requested")) and not self._canvas_replaced(task):
                 self._emit_result_or_permission(
                     owner_id,
                     {
@@ -1223,6 +1223,7 @@ class AgentTaskHost:
                 },
 )
             self._canvas_drop_steers(owner_id, t)
+            self._canvas_clear_replaced(owner_id, t)     # (what it was to replace is still at work)
 
     def _emit_result_or_permission(self, owner_id: str, item: dict[str, Any]) -> None:
         st = self._owner(owner_id)
@@ -1365,24 +1366,38 @@ class AgentTaskHost:
         live = self._canvas_live(owner_id, cid)
         return live if live is not None and live.task_id != t.task_id else None
 
-    async def _canvas_stop_replaced(self, owner_id: str, t: Task) -> None:
-        """``t`` was stopped before it reached its backend. If it was the turn that carries out a change, the turn
-        it was to replace is still at work there: a turn is replaced by the prompt of the next one, which is now
-        never sent. That turn is stopped here, so that "stop" stops the canvas and not only what was queued."""
+    def _canvas_replaced_jobs(self, owner_id: str, t: Task, queued_only: bool) -> list[Task]:
         cid = t.meta.get("canvas_id") if self.canvas is not None else None
         st = self._owners.get(owner_id)
         if not cid or st is None:
-            return
-        for old in st.ledger.tasks(active_only=True):
-            m = old.meta
-            if m.get("canvas_id") != cid or m.get("stop_requested") != "replace" or not m.get("job_ref"):
-                continue
+            return []
+        return [x for x in st.ledger.tasks(active_only=True)
+                if x.meta.get("canvas_id") == cid and x.meta.get("stop_requested") == "replace" and x.meta.get("job_ref")
+                and (x.status == "queued" or not queued_only)]
+
+    def _canvas_clear_replaced(self, owner_id: str, t: Task, queued_only: bool = False) -> None:
+        """``_canvas_stop_replaced`` from where nothing can be awaited; nothing is started when there is nothing
+        to stop."""
+        if self._canvas_replaced_jobs(owner_id, t, queued_only):
             try:
-                backend, _ = self._resolve_backend_by_key(owner_id, old.meta.get("backend_key"), old.meta.get("backend"),
+                self._spawn(self._canvas_stop_replaced(owner_id, t, queued_only))
+            except RuntimeError:                         # no loop (a task marked failed outside of one)
+                pass
+
+    async def _canvas_stop_replaced(self, owner_id: str, t: Task, queued_only: bool = False) -> None:
+        """The turns of ``t``'s canvas that were replaced and still hold a job on their backend are stopped by
+        name. A turn is replaced by the prompt of the next one, and that prompt stops one turn only, the one that
+        is running: so this is needed (1) when ``t``, the turn that carries out a change, was stopped or failed
+        before its prompt was sent, with the turn it was to replace still at work, and (2) with ``queued_only``,
+        once ``t``'s prompt is out, for a replaced turn that waits in the backend's queue behind it."""
+        for old in self._canvas_replaced_jobs(owner_id, t, queued_only):
+            m = old.meta
+            try:
+                backend, _ = self._resolve_backend_by_key(owner_id, m.get("backend_key"), m.get("backend"),
                                                           allow_offline_remote=True)
-                await backend.cancel(old.meta.get("session_id"), old.meta["job_ref"])
-            except Exception:  # noqa: BLE001 - the stop that was asked for has been carried out; this one is logged
-                log.exception("could not stop the replaced turn %s of canvas %s", old.task_id, cid)
+                await backend.cancel(m.get("session_id"), m["job_ref"])
+            except Exception:  # noqa: BLE001 - what was asked for has been done; this is logged
+                log.exception("could not stop the replaced turn %s of canvas %s", old.task_id, m.get("canvas_id"))
 
     def _canvas_replaced(self, task: Task) -> bool:
         """``task`` is a canvas turn that a change request has replaced. Should it end by itself before the agent
@@ -1469,6 +1484,9 @@ class AgentTaskHost:
         """The task's agent has its instruction now. A change request that came while it was being sent could not
         go in with it: it is carried out at once (the turn has only just begun, nothing is lost)."""
         cid = task.meta["canvas_id"]
+        # its prompt stopped the turn that was running. A replaced turn that only waits in the backend's queue
+        # (a change that was itself replaced before it began) is not touched by that, and would run afterwards
+        self._canvas_clear_replaced(owner_id, task, queued_only=True)
         b = self.canvas.get(owner_id, cid)
         if b is not None and b.pending_steers() and not self._canvas_hand_steers(owner_id, cid, task, backend):
             self._canvas_apply_steers(owner_id, cid)

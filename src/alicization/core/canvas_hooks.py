@@ -184,10 +184,13 @@ class CanvasHooks:
         cs = getattr(self.harness, "canvas_session", None)
         if cs is None:
             return
+        # nobody heard it, and the user did not cut it off: the reply failed (the reply model, the voice) or was
+        # over without a sound. Tried again, but not at the next poll (CanvasSession._settled).
+        faulty = not heard and r.status != "cancelled"
         if n.kind == "task_progress":
-            cs.progress_settled(n, heard=heard)
+            cs.progress_settled(n, heard=heard, faulty=faulty)
         else:
-            cs.lecture_settled(n, completed=completed, heard=heard, spoken=r.rendered_text()[0])
+            cs.lecture_settled(n, completed=completed, heard=heard, spoken=r.rendered_text()[0], faulty=faulty)
 
     def _canvas_user_text(self, turn_id: str | None, text: str | None) -> None:
         """A user turn's words at commit: the fallback for a brain whose reply started before they were known."""

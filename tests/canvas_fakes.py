@@ -103,6 +103,58 @@ class FakeBackend:
         self.emit(BackendEvent("turn_complete", self.name, sid, job, stop_reason="end_turn", summary=summary))
 
 
+class QueueingBackend(FakeBackend):
+    """A session that runs one turn at a time and queues the rest, as the ACP backend does: ``replace`` puts the
+    new turn at the head of the queue and asks the running one to stop, which it has done only when the agent
+    says so (``ended``); a turn that waits in the queue is stopped only when it is named."""
+
+    def __init__(self, name: str = "fake"):
+        super().__init__(name)
+        self.queue: dict[str, list[str]] = {}
+        self.started: list[str] = []                     # jobs in the order their turns began
+
+    def _begin(self, sid: str, job: str) -> None:
+        self.active[sid] = job
+        self.started.append(job)
+        self.emit(BackendEvent("turn_started", self.name, sid, job))
+
+    async def prompt(self, session: Any, text: str, *, replace: bool = False) -> Receipt:
+        sid = session.id if isinstance(session, BackendSession) else session
+        job = f"{self.name}-job-{next(self._ids)}"
+        self.prompts.append({"session": sid, "text": text, "replace": replace, "job": job})
+        if sid not in self.active:
+            self._begin(sid, job)
+            return Receipt("accepted", job_ref=job, session_id=sid)
+        if replace:
+            self.queue.setdefault(sid, []).insert(0, job)
+            self.cancels.append((sid, self.active[sid]))
+        else:
+            self.queue.setdefault(sid, []).append(job)
+        return Receipt("queued", job_ref=job, session_id=sid)
+
+    async def cancel(self, session: Any, job_ref: str | None = None) -> str:
+        sid = session.id if isinstance(session, BackendSession) else session
+        self.cancels.append((sid, job_ref))
+        if job_ref in self.queue.get(sid, []):
+            self.queue[sid].remove(job_ref)
+            self.emit(BackendEvent("turn_error", self.name, sid, job_ref, error="cancelled", stop_reason="cancelled"))
+            return "stopped"
+        if sid not in self.active or (job_ref is not None and self.active[sid] != job_ref):
+            return "not_found"
+        return "stopping"
+
+    def ended(self, sid: str, summary: str | None = None) -> None:
+        """The agent reports the end of the running turn (``summary``: it finished; else it was stopped); the
+        next one in the queue begins."""
+        job = self.active.pop(sid)
+        if summary is None:
+            self.emit(BackendEvent("turn_error", self.name, sid, job, error="cancelled", stop_reason="cancelled"))
+        else:
+            self.emit(BackendEvent("turn_complete", self.name, sid, job, stop_reason="end_turn", summary=summary))
+        if self.queue.get(sid):
+            self._begin(sid, self.queue[sid].pop(0))
+
+
 class FakeRegistry:
     def __init__(self, backend: FakeBackend):
         self.backend = backend
@@ -213,14 +265,15 @@ class FakeFloor:
         return self.is_crisis
 
 
-def canvas_stack(tmp_path, canvas: dict[str, Any] | None = None, harness: dict[str, Any] | None = None, **host_kw: Any):
+def canvas_stack(tmp_path, canvas: dict[str, Any] | None = None, harness: dict[str, Any] | None = None,
+                 backend: Any = None, **host_kw: Any):
     """A real ``HarnessRuntime`` with the canvas on, over a real ``AgentTaskHost`` and a scripted backend.
     ``harness``: more of ``controller.harness``. Returns (runtime, host, hub, backend, floor)."""
     from alicization.harness.agent_host import AgentTaskHost
     from alicization.harness.canvas.hub import CanvasHub
     from alicization.harness.runtime import HarnessRuntime
 
-    be = FakeBackend()
+    be = backend or FakeBackend()
     ws = tmp_path / "ws"
     ws.mkdir(parents=True, exist_ok=True)
     cv = {"enabled": True, "scan_ms": 50, **(canvas or {})}
