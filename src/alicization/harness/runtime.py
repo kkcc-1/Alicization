@@ -152,6 +152,9 @@ class HarnessConfig:
     # ``proactive`` encourage web_search for unfamiliar external facts) and silent unknown-reply fallback.
     search_sensitivity: str = "conservative"
     auto_search_on_unknown: dict[str, Any] = field(default_factory=dict)
+    # Live Canvas (harness/canvas): pages a background agent builds, shown next to the character while it works.
+    # Needs background_agents. {} / enabled: false (the default) = no tool, rule line, event or route of it.
+    canvas: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def from_mapping(cls, d: dict[str, Any] | None) -> "HarnessConfig":
@@ -165,8 +168,11 @@ class HarnessConfig:
         askback_config(d.get("askback"))
         from alicization.harness.presence import presence_config
         presence_config(d.get("presence_check"))
-        background_agents_config(d.get("background_agents"))
+        bg_cfg = background_agents_config(d.get("background_agents"))
         client_agents_config(d.get("client_agents"))
+        from alicization.harness.canvas import canvas_config
+        if canvas_config(d.get("canvas"))["enabled"] and not bg_cfg["enabled"]:
+            raise ValueError("controller.harness.canvas.enabled needs controller.harness.background_agents.enabled")
         validate_search_sensitivity(d.get("search_sensitivity", "conservative"))
         auto_search_config(d.get("auto_search_on_unknown"))
         if d.get("preamble", "default") not in PREAMBLES:
@@ -404,6 +410,9 @@ def client_agents_config(raw: dict[str, Any] | None) -> dict[str, Any]:
         raise ValueError("client_agents.max_backends must be >= 1")
     c["max_backends"] = mb
     return c
+
+
+CANVAS_PANEL_MAX = 8          # boards in one ``canvas.boards`` snapshot
 
 
 def _canon_arg(v: Any) -> Any:
@@ -663,6 +672,10 @@ class HarnessRuntime:
         from alicization.harness.presence import PresenceGate
         self.presence_gate = PresenceGate(self.cfg.presence_check, clock=clock)
         self._presence_handled_turns: set[str] = set()
+        # Live Canvas (harness/canvas): on only when configured AND the process has a canvas hub (the agent host's)
+        from alicization.harness.canvas import canvas_config
+        self.canvas_cfg = canvas_config(self.cfg.canvas)
+        self.canvas_on = bool(self.canvas_cfg["enabled"] and getattr(agent_host, "canvas", None) is not None)
         if registry is None:
             from alicization.harness.builtin import build_registry
             registry = build_registry(self)
@@ -2548,6 +2561,17 @@ class HarnessRuntime:
             return n
         return self.notifications.push(env, **m)
 
+    def on_host_canvas(self, canvas_id: str) -> None:
+        """A canvas board of this user changed (AgentTaskHost): the panel gets a fresh ``canvas.boards``."""
+        if self.canvas_on:
+            self._changed("canvas")
+
+    def canvas_boards(self) -> dict[str, Any]:
+        """``canvas.boards``: this user's most recent canvases, newest first (what the browser may know)."""
+        if not self.canvas_on:
+            return {"boards": []}
+        return {"boards": [b.public() for b in self.agent_host.canvas_boards(self.user_id)[:CANVAS_PANEL_MAX]]}
+
     def on_host_permission(self, hp: Any) -> None:
         """Mirror an AgentTaskHost pending permission into this conversation using runtime monotonic clock."""
         self.permissions[hp.request_id] = PendingPermission(
@@ -3009,6 +3033,28 @@ def build_agent_host(cfg: HarnessConfig | dict[str, Any] | None) -> tuple[Any, A
     eff_allowed_roots = [
         _os.path.abspath(r) for r in (bg.get("allowed_cwd_roots") or ()) if isinstance(r, str) and r.strip()
     ]
+    hub = None
+    from alicization.harness.canvas import canvas_config
+    cv = canvas_config(hc.canvas)
+    if cv["enabled"] and bg["enabled"]:
+        from alicization.harness.canvas.hub import CanvasHub
+        root = cv["root"] or (_os.path.join(eff_default_cwd, "canvas") if eff_default_cwd else None)
+        if not root:
+            raise ValueError("controller.harness.canvas needs canvas.root or background_agents.default_cwd")
+        root = _os.path.realpath(_os.path.abspath(root))
+        if eff_allowed_roots and not any(
+                _os.path.commonpath([root, _os.path.realpath(r)]) == _os.path.realpath(r) for r in eff_allowed_roots):
+            raise ValueError(f"controller.harness.canvas.root {root!r} is outside background_agents.allowed_cwd_roots")
+        sp = bg.get("state_path")
+        store = cv["store"] or (_os.path.join(_os.path.dirname(_os.path.abspath(sp)), "canvas") if sp
+                                else _os.path.join(root, ".store"))
+        libs_dir = None
+        try:                       # the vendored chart libraries ship with the web client (web/vendor/canvas-libs)
+            from alicization.serving.static import web_dir
+            libs_dir = _os.path.join(str(web_dir()), "vendor", "canvas-libs")
+        except Exception:  # noqa: BLE001 - no web client next to the package: pages simply get no library
+            pass
+        hub = CanvasHub(cv, root=root, store_dir=_os.path.abspath(store), state_path=sp, libs_dir=libs_dir)
     host = AgentTaskHost(
         reg,
         state_path=bg.get("state_path"),
@@ -3018,5 +3064,6 @@ def build_agent_host(cfg: HarnessConfig | dict[str, Any] | None) -> tuple[Any, A
         require_subscription=bool(bg["require_subscription"]),
         announce_permissions=str(bg["announce_permissions"]),
         max_active_tasks=int(bg["max_active_tasks"]),
+        canvas=hub,
 )
     return host, host.shutdown

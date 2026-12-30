@@ -1,0 +1,121 @@
+"""Live Canvas on the controller (harness/canvas): the thin part that touches the socket and the floor.
+
+Everything here is inert unless the conversation's ``HarnessRuntime.canvas_on`` is true. The canvas logic itself
+(boards, pages, progress, steering) lives in ``alicization.harness.canvas`` and never imports this module or the
+reply worker; what it needs to know about who is speaking it gets through ``FloorView`` below, the one place
+that reads the controller's speech state for it.
+
+Client messages (plain JSON next to the protocol, like ``proactive.*``):
+
+* ``canvas.fetch {canvas_id, page, rev?}`` -> ``canvas.page {canvas_id, page, rev, html}`` (or ``error``). The
+  page is looked up under this conversation's user id only, so one user can never fetch another's canvas.
+
+Server events: ``canvas.boards {boards: [...]}`` - a full snapshot of this user's recent canvases whenever one of
+them changes (the browser keeps the highest ``revision`` per canvas and drops anything older).
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+log = logging.getLogger(__name__)
+
+CANVAS_CLIENT_EVENTS = ("canvas.fetch", "canvas.state", "canvas.action")
+
+
+class FloorView:
+    """What the canvas may know about the conversation's floor. Reads the controller, changes nothing."""
+
+    def __init__(self, ctl: Any):
+        self._ctl = ctl
+
+    def now(self) -> float:
+        return float(self._ctl.clock())
+
+    def free(self) -> bool:
+        return bool(self._ctl.floor_free())
+
+    def quiet_s(self) -> float:
+        """Since the user last made a sound."""
+        return max(0.0, self.now() - float(getattr(self._ctl, "_last_input_at", 0.0) or 0.0))
+
+    def since_assistant_s(self) -> float:
+        """Since the assistant's last audible reply finished playing."""
+        return max(0.0, self.now() - float(getattr(self._ctl, "_harness_play_end", float("-inf"))))
+
+    def user_idle_s(self) -> float:
+        """Since the user last verifiably spoke to the assistant (the presence gate's clock)."""
+        pg = getattr(getattr(self._ctl, "harness", None), "presence_gate", None)
+        return float(pg.user_idle_s()) if pg is not None else 0.0
+
+    def suppressed(self) -> bool:
+        """No small talk now: a crisis tier is active."""
+        fn = getattr(self._ctl, "_companion_effective_crisis_tier", None)
+        try:
+            return bool(callable(fn) and fn() >= 2)
+        except Exception:  # noqa: BLE001
+            return False
+
+
+class CanvasHooks:
+    """Mixin for ``DuplexController``."""
+
+    def _canvas_on(self) -> bool:
+        h = getattr(self, "harness", None)
+        return bool(h is not None and getattr(h, "canvas_on", False))
+
+    async def _canvas_push(self) -> None:
+        if self._canvas_on() and not self.closed:
+            await self._emit("canvas.boards", **self.harness.canvas_boards())
+
+    async def on_canvas_message(self, raw: dict[str, Any]) -> None:
+        """One ``canvas.*`` client message. Unknown or malformed ones are answered with ``error``, never raised."""
+        if not self._canvas_on():
+            await self._emit("error", code="canvas_disabled", message="the canvas is not enabled")
+            return
+        kind = raw.get("type")
+        try:
+            if kind == "canvas.fetch":
+                await self._canvas_fetch(raw)
+            elif kind == "canvas.state":
+                self._canvas_state(raw)
+            elif kind == "canvas.action":
+                await self._canvas_action(raw)
+        except Exception:  # noqa: BLE001 - a bad client message must not end the conversation
+            log.exception("canvas message failed: %s", kind)
+            await self._emit("error", code="canvas_error", message=f"{kind} could not be handled")
+
+    async def _canvas_fetch(self, raw: dict[str, Any]) -> None:
+        h = self.harness
+        cid, page, rev = raw.get("canvas_id"), raw.get("page"), raw.get("rev")
+        if not isinstance(cid, str) or isinstance(page, bool) or not isinstance(page, int):
+            await self._emit("error", code="bad_event", message="canvas.fetch needs canvas_id and page")
+            return
+        doc = h.agent_host.canvas_document(h.user_id, cid, page, rev if isinstance(rev, int) else None)
+        if doc is None:
+            await self._emit("canvas.page", canvas_id=cid, page=page, rev=rev if isinstance(rev, int) else None,
+                             missing=True)
+            return
+        html, got = doc
+        # not through _emit: the session log must not carry the page itself
+        self.session.log("canvas.page", canvas_id=cid, page=page, rev=got, chars=len(html))
+        await self.sink.send_event({"type": "canvas.page", "session_id": self.session.session_id,
+                                    "instance_id": self.session.instance_id, "t": self.clock(),
+                                    "canvas_id": cid, "page": page, "rev": got, "html": html})
+
+    def _canvas_state(self, raw: dict[str, Any]) -> None:
+        """What the user sees (page, headings, selection): kept for the next turn's reminder."""
+        fn = getattr(self.harness, "on_canvas_state", None)
+        if fn is not None:
+            fn(raw)
+
+    async def _canvas_action(self, raw: dict[str, Any]) -> None:
+        fn = getattr(self.harness, "on_canvas_action", None)
+        if fn is not None:
+            r = fn(raw)
+            if r is not None:
+                await self._emit("canvas.action", **r)
+
+
+__all__ = ["CANVAS_CLIENT_EVENTS", "CanvasHooks", "FloorView"]

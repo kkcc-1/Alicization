@@ -149,6 +149,10 @@ class AcpBackend:
         self.strict_asking_mode = strict_asking_mode
         self.require_subscription = require_subscription
         self.turn_timeout_s = turn_timeout_s
+        # Optional ``fn(session: BackendSession, details: PermissionDetails) -> "allow" | None`` consulted before a
+        # permission request is parked for the user. None (the default) = every request asks, as before. Set by
+        # the canvas hub for file writes inside a task's own canvas directory (harness/canvas, opt-in).
+        self.permission_policy: Any = None
         self._proc: JsonRpcProcess | None = None
         self._generation = 0
         self._report: PreflightReport | None = None
@@ -761,6 +765,20 @@ class AcpBackend:
         details = describe.permission_details(params.get("toolCall"), state.info.cwd)
         options = describe.parse_options(params.get("options"))
         title = describe.clean_text(describe.describe_tool_call(details), 1000)
+        policy = self.permission_policy
+        if policy is not None:
+            try:
+                auto = policy(state.info, details)
+            except Exception:  # noqa: BLE001 - a broken policy never approves anything
+                auto = None
+            if auto == "allow":
+                from ..permissions import choose_option
+                option, _why = choose_option(options, "allow")      # one-time only, never a persistent grant
+                if option is not None:
+                    self._emit(BackendEvent(
+                        "activity", self.name, state.info.id, state.active_job, kind="tool",
+                        text=f"auto-allowed (inside the task's own directory): {title}"[:500], details=details))
+                    return {"outcome": {"outcome": "selected", "optionId": option.option_id}}
         pending = self.broker.register(backend=self.name, session_id=state.info.id, job_ref=state.active_job,
                                        title=title, options=options, details=details)
         self._emit(BackendEvent(

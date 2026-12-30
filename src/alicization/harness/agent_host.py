@@ -229,6 +229,7 @@ class AgentTaskHost:
         announce_permissions: str = "all",
         max_active_tasks: int = 3,
         clock: Callable[[], float] = time.time,
+        canvas: Any = None,
 ):
         self.registry = registry
         self.store = AgentSessionStore(state_path)
@@ -251,6 +252,15 @@ class AgentTaskHost:
         self._bg_tasks: set[asyncio.Task[Any]] = set()
         self._closed = False
         self._task_seq = self.store.total_rows()
+        # Live Canvas (harness/canvas): None unless controller.harness.canvas.enabled. Everything below that
+        # touches it is behind ``self.canvas is not None``.
+        self.canvas = canvas
+        self._canvas_loops: dict[tuple[str, str], asyncio.Task[Any]] = {}
+        self._canvas_nudge: dict[tuple[str, str], asyncio.Event] = {}
+        if canvas is not None and registry is not None:
+            for bname in registry.names():
+                with contextlib.suppress(Exception):
+                    registry.get(bname).permission_policy = canvas.permission_policy
 
     def _validate_local_cwd(self, raw_cwd: str | None, eff_cwd: str | None) -> str | None:
         """Enforce allowed_cwd_roots on local ACP sessions (blocks parent/outside/symlink escapes)."""
@@ -276,7 +286,7 @@ class AgentTaskHost:
         if st is None:
             st = _OwnerState(
                 owner_id=oid,
-                ledger=TaskLedger(clock=self.clock, on_change=lambda o=oid: self._notify_change(o, "tasks")),
+                ledger=TaskLedger(clock=self.clock, on_change=lambda o=oid: self._ledger_changed(o)),
 )
             self._owners[oid] = st
             self._hydrate_owner(st)
@@ -326,6 +336,14 @@ class AgentTaskHost:
             m = re.match(r"^(?:a?task)-(\d+)", tid)
             if m:
                 self._task_seq = max(self._task_seq, int(m.group(1)))
+        if self.canvas is not None:
+            # agent_tasks has no canvas column: the boards remember which tasks worked on them
+            for b in self.canvas.boards(st.owner_id):
+                for tid in b.task_ids:
+                    t = st.ledger.get(tid)
+                    if t is not None:
+                        t.meta["canvas_id"] = b.canvas_id
+            self._canvas_mirror(st.owner_id)
 
     def attach(self, owner_id: str, runtime: Any) -> None:
         """Attach a conversation's HarnessRuntime to receive live updates & flush buffered results."""
@@ -595,12 +613,20 @@ class AgentTaskHost:
         origin_session: str | None = None,
         batch_id: str | None = None,
         cwd: str | None = None,
+        deliverable: str | None = None,
 ) -> dict[str, Any]:
         """Accept a new background task OR append/replace in an existing task's ACP session.
 
         Returns an immediate receipt dict; session creation / resume / prompting runs asynchronously.
+        ``deliverable="canvas"`` (harness/canvas): the task gets its own working directory, whose finished pages
+        are published to the canvas board as they appear; a follow-up into a canvas task's session stays on that
+        canvas whatever ``deliverable`` says.
         """
         st = self._owner(owner_id)
+        if deliverable not in (None, "canvas"):
+            return {"status": "rejected", "error": f"unknown deliverable {deliverable!r}"}
+        if deliverable == "canvas" and self.canvas is None:
+            return {"status": "error", "error": "the canvas is not enabled on this server"}
         if task_id:
             existing = st.ledger.get(task_id)
             if existing is None:
@@ -659,9 +685,12 @@ class AgentTaskHost:
                     "origin_turn": origin_turn,
                     "origin_session": origin_session,
                     "batch_id": batch_id or origin_turn,
+                    **({"canvas_id": existing.meta["canvas_id"]} if existing.meta.get("canvas_id") else {}),
                 },
 )
             self._persist_task(owner_id, st.ledger.get(follow_tid))
+            if existing.meta.get("canvas_id"):
+                self._canvas_begin(owner_id, existing.meta["canvas_id"], follow_tid)
             self._notify_change(owner_id, "tasks")
             self._spawn(
                 self._run_handoff_async(
@@ -675,13 +704,16 @@ class AgentTaskHost:
                     cwd=eff_cwd,
 )
 )
-            return {
+            out_follow: dict[str, Any] = {
                 "status": "accepted",
                 "task_id": follow_tid,
                 "backend": backend.name,
                 "session_id": existing.meta.get("session_id"),
                 "note": "cancelling active step and updating the same session" if replace else "appended to the same agent session",
             }
+            if existing.meta.get("canvas_id"):
+                out_follow["canvas_id"] = existing.meta["canvas_id"]
+            return out_follow
 
         # Brand-new independent task -> enforce concurrency cap before allocating a dedicated ACP session
         if self.max_active_tasks > 0:
@@ -714,6 +746,19 @@ class AgentTaskHost:
         new_tid = self._mint_task_id()
         eff_title = (title or instruction).strip()[:60]
         now = self.clock()
+        canvas_meta: dict[str, Any] = {}
+        if deliverable == "canvas":
+            if is_remote:
+                return {"status": "rejected",
+                        "error": "a canvas needs a background agent on this server (a desktop-hosted agent writes "
+                                 "on the user's computer, where its pages cannot be watched)"}
+            cdir = self.canvas.directory(owner_id, new_tid)
+            cwd_err = self._validate_local_cwd(cdir, cdir)
+            if cwd_err is not None:
+                return {"status": "rejected", "error": f"canvas directory: {cwd_err}"}
+            _board, eff_cwd = self.canvas.create(owner_id, new_tid, eff_title)
+            instruction = f"{instruction}\n\n{self.canvas.contract()}"
+            canvas_meta = {"canvas_id": new_tid}
         st.ledger._tasks[new_tid] = Task(
             task_id=new_tid,
             kind="agent",
@@ -728,9 +773,12 @@ class AgentTaskHost:
                 "origin_turn": origin_turn,
                 "origin_session": origin_session,
                 "batch_id": batch_id or origin_turn,
+                **canvas_meta,
             },
 )
         self._persist_task(owner_id, st.ledger.get(new_tid))
+        if canvas_meta:
+            self._canvas_begin(owner_id, new_tid, new_tid)
         self._notify_change(owner_id, "tasks")
         self._spawn(
             self._run_handoff_async(
@@ -744,12 +792,16 @@ class AgentTaskHost:
                 cwd=eff_cwd,
 )
 )
-        return {
+        out_new: dict[str, Any] = {
             "status": "accepted",
             "task_id": new_tid,
             "backend": backend.name,
             "note": "the result will arrive later as a notification",
         }
+        if canvas_meta:
+            out_new["canvas_id"] = new_tid
+            out_new["note"] = "pages appear on the canvas as they are finished; the result arrives as a notification"
+        return out_new
 
     async def _run_handoff_async(
         self,
@@ -941,6 +993,8 @@ class AgentTaskHost:
                     ring.append(entry)
                 if kind in ("tool", "plan") and not task.done:
                     st.ledger.update(tid, summary=line[:160])
+            if self.canvas is not None and task.meta.get("canvas_id"):
+                self._canvas_activity(owner_id, task, kind, text, status_tag, _attr(ev, "details"))
         elif typ == "progress":
             summary = describe.one_line(describe.redact(_attr(ev, "summary") or ""))[:160]
             if summary:
@@ -1000,6 +1054,7 @@ class AgentTaskHost:
             raw_summary = describe.redact(_attr(ev, "summary") or "")
             raw_detail = describe.redact(_attr(ev, "detail") or "")
             conclusion = describe.clamp_conclusion(raw_summary or raw_detail, SUMMARY_CONCLUSION_CHARS)
+            canvas_facts = self._canvas_finish(owner_id, task)
             t = st.ledger.update(tid, "completed", summary=conclusion[:400], detail=raw_detail or conclusion)
             if t is not None:
                 t.meta["conclusion"] = conclusion
@@ -1015,12 +1070,14 @@ class AgentTaskHost:
                         "task": task.title,
                         "backend": task.meta.get("backend") or "",
                         "summary": conclusion,
+                        **({"canvas": canvas_facts} if canvas_facts else {}),
                     },
                     "meta": {
                         "origin_turn": task.meta.get("origin_turn"),
                         "batch_id": task.meta.get("batch_id"),
                         "task_elapsed_s": max(0.0, self.clock() - task.created_at),
                         "is_agent_task": True,
+                        **({"canvas_id": task.meta["canvas_id"]} if canvas_facts else {}),
                     },
                 },
 )
@@ -1032,6 +1089,7 @@ class AgentTaskHost:
             err = describe.redact(_attr(ev, "error") or "failed")
             detail = describe.redact(_attr(ev, "detail") or "")
             cancelled = err == "cancelled" or _attr(ev, "stop_reason") == "cancelled"
+            self._canvas_finish(owner_id, task)      # pages finished before the stop stay on the canvas
             denied = task.meta.get("denied")
             if denied and not task.meta.get("stop_requested") and (cancelled or _DENIAL_ABORT.search(err)):
                 why = f"許可しなかったので中止: {denied}"
@@ -1146,6 +1204,133 @@ class AgentTaskHost:
 ):
                     st.ledger.update(hp.task_id, "running")
             self._notify_change(owner_id, "permissions")
+
+    # ------------------------------------------------------------------ canvas (harness/canvas)
+    def _ledger_changed(self, owner_id: str) -> None:
+        if self.canvas is not None:
+            self._canvas_mirror(owner_id)
+        self._notify_change(owner_id, "tasks")
+
+    def _canvas_mirror(self, owner_id: str) -> None:
+        """A canvas shows the status of the newest task working on it."""
+        st = self._owners.get(owner_id)
+        if st is None:
+            return
+        for b in self.canvas.boards(owner_id):
+            t = st.ledger.get(b.active_task) if b.active_task else None
+            if t is not None and b.set_status(t.status, self.clock()):
+                self.canvas.save(b)
+                self._notify_canvas(owner_id, b.canvas_id)
+
+    def _canvas_begin(self, owner_id: str, canvas_id: str, task_id: str) -> None:
+        b = self.canvas.get(owner_id, canvas_id) if self.canvas is not None else None
+        if b is None:
+            return
+        if b.set_status("queued", self.clock(), task_id=task_id):
+            self.canvas.save(b)
+        self._notify_canvas(owner_id, canvas_id)
+        self._canvas_watch(owner_id, canvas_id)
+
+    def _canvas_running(self, owner_id: str, canvas_id: str) -> bool:
+        st = self._owners.get(owner_id)
+        return st is not None and any(t.meta.get("canvas_id") == canvas_id for t in st.ledger.tasks(active_only=True))
+
+    def _canvas_watch(self, owner_id: str, canvas_id: str) -> None:
+        key = (owner_id, canvas_id)
+        cur = self._canvas_loops.get(key)
+        if cur is not None and not cur.done():
+            return
+        try:
+            self._canvas_loops[key] = self._spawn(self._canvas_loop(owner_id, canvas_id))
+        except RuntimeError:        # no running loop (sync construction in tests): the caller scans by hand
+            pass
+
+    async def _canvas_loop(self, owner_id: str, canvas_id: str) -> None:
+        """Scan the canvas directory while a task works on it. The file reads run in a worker thread; the board
+        is only touched here, on the event loop."""
+        key = (owner_id, canvas_id)
+        nudge = self._canvas_nudge.setdefault(key, asyncio.Event())
+        period = float(self.canvas.cfg["scan_ms"]) / 1000.0
+        try:
+            while not self._closed:
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(nudge.wait(), timeout=period)
+                nudge.clear()
+                if not self._canvas_running(owner_id, canvas_id):
+                    return                               # the terminal event did the last scan
+                try:
+                    res = await asyncio.to_thread(self.canvas.scan_io, owner_id, canvas_id)
+                    self._canvas_apply(owner_id, canvas_id, res)
+                except Exception:  # noqa: BLE001 - a bad scan must not end the watch
+                    log.exception("canvas scan failed for %s", canvas_id)
+        finally:
+            if self._canvas_loops.get(key) is asyncio.current_task():
+                self._canvas_loops.pop(key, None)
+
+    def _canvas_apply(self, owner_id: str, canvas_id: str, res: Any) -> list[Any]:
+        b = self.canvas.get(owner_id, canvas_id)
+        before = b.revision if b is not None else -1
+        pages = self.canvas.apply(owner_id, canvas_id, res)
+        if b is not None and b.revision != before:
+            self._notify_canvas(owner_id, canvas_id)
+        if pages:
+            self._canvas_pages_published(owner_id, canvas_id, pages)
+        return pages
+
+    def _canvas_pages_published(self, owner_id: str, canvas_id: str, pages: list[Any]) -> None:
+        """A page was just finished: the boundary a pending steer waits for (see ``steer``)."""
+
+    def _canvas_activity(self, owner_id: str, task: Task, kind: str, text: str, tool_status: Any,
+                         details: Any) -> None:
+        cid = task.meta["canvas_id"]
+        if kind == "plan":
+            from alicization.harness.canvas.hub import plan_entries
+            b = self.canvas.get(owner_id, cid)
+            entries = plan_entries(text)
+            if b is not None and entries and b.set_plan(entries, self.clock()):
+                self.canvas.save(b)
+                self._notify_canvas(owner_id, cid)
+        elif kind == "tool" and tool_status == "completed" and _attr(details, "tool_kind") == "edit":
+            ev = self._canvas_nudge.get((owner_id, cid))
+            if ev is not None:
+                ev.set()                                 # a file was just written: look now, not in 400 ms
+
+    def _canvas_finish(self, owner_id: str, task: Task) -> dict[str, Any] | None:
+        """The task's turn ended: one last scan (a page written in its final step counts as finished without
+        waiting for a second look). Returns the facts the result announcement may mention, or None."""
+        cid = task.meta.get("canvas_id") if self.canvas is not None else None
+        if not cid:
+            return None
+        try:
+            self._canvas_apply(owner_id, cid, self.canvas.scan_io(owner_id, cid, final=True))
+        except Exception:  # noqa: BLE001
+            log.exception("final canvas scan failed for %s", cid)
+        b = self.canvas.get(owner_id, cid)
+        if b is None:
+            return None
+        done, total = b.progress()
+        return {"canvas_id": cid, "title": b.title, "pages_ready": done, "pages_total": total}
+
+    def _notify_canvas(self, owner_id: str, canvas_id: str) -> None:
+        st = self._owners.get(owner_id)
+        if st is None:
+            return
+        for rt in list(st.subscribers):
+            fn = getattr(rt, "on_host_canvas", None)
+            if fn is not None:
+                try:
+                    fn(canvas_id)
+                except Exception:  # noqa: BLE001
+                    log.exception("canvas listener failed")
+
+    def canvas_boards(self, owner_id: str) -> list[Any]:
+        return self.canvas.boards(owner_id or "default") if self.canvas is not None else []
+
+    def canvas_board(self, owner_id: str, canvas_id: str | None) -> Any:
+        return self.canvas.get(owner_id or "default", canvas_id) if self.canvas is not None else None
+
+    def canvas_document(self, owner_id: str, canvas_id: str, index: int, rev: int | None = None) -> Any:
+        return self.canvas.document(owner_id or "default", canvas_id, index, rev) if self.canvas is not None else None
 
     # ------------------------------------------------------------------ control APIs
     def owner_tasks(self, owner_id: str) -> list[Task]:
@@ -1371,4 +1556,6 @@ class AgentTaskHost:
         if self.registry is not None:
             with contextlib.suppress(Exception):
                 await self.registry.close()
+        if self.canvas is not None:
+            self.canvas.close()
         self.store.close()

@@ -1,0 +1,331 @@
+"""Live Canvas (harness/canvas): CPU-only tests with a scripted backend, no model and no browser."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+
+import pytest
+
+from alicization.harness.agent_host import AgentTaskHost
+from alicization.harness.backends.types import BackendEvent, BackendSession, PermissionDetails, PermissionOption
+from alicization.harness.canvas import canvas_config
+from alicization.harness.canvas.artifacts import CanvasWatcher, scoped_write
+from alicization.harness.canvas.board import Board
+from alicization.harness.canvas.hub import CanvasHub, plan_entries
+from alicization.harness.canvas.render import CSP, render_page
+from alicization.harness.runtime import HarnessConfig
+
+from canvas_fakes import PAGE, FakeBackend, FakeRegistry, FakeRuntime, until, write
+
+
+# ---------------------------------------------------------------------------------------------- config
+def test_config_defaults_are_off_and_strict():
+    c = canvas_config(None)
+    assert c["enabled"] is False and c["auto_allow_scoped_writes"] is False
+    assert c["progress"]["min_gap_s"] == 25.0 and c["progress"]["quiet_ms"] == 3000.0
+    assert c["steer"] == {"mode": "boundary", "boundary_wait_s": 12.0}
+    with pytest.raises(ValueError):
+        canvas_config({"nope": 1})
+    with pytest.raises(ValueError):
+        canvas_config({"progress": {"min_gap_s": -1}})
+    with pytest.raises(ValueError):
+        canvas_config({"steer": {"mode": "later"}})
+
+
+def test_canvas_needs_background_agents():
+    with pytest.raises(ValueError, match="background_agents"):
+        HarnessConfig.from_mapping({"enabled": True, "canvas": {"enabled": True}})
+    HarnessConfig.from_mapping({"enabled": True, "canvas": {"enabled": True},
+                                "background_agents": {"enabled": True}})
+    assert HarnessConfig.from_mapping({"enabled": True}).canvas == {}
+
+
+# ---------------------------------------------------------------------------------------------- board
+def test_board_revision_moves_only_on_visible_change():
+    b = Board("c1", "u1")
+    assert b.set_plan([("pending", "outline"), ("in_progress", "page one")], 1.0) and b.revision == 1
+    assert not b.set_plan([("pending", "outline"), ("in_progress", "page one")], 2.0) and b.revision == 1
+    assert b.sync_pages([{"file": "page-1.html", "title": "One", "notes": "say hi"}], 3.0) and b.revision == 2
+    # notes are never visible: changing only them keeps the revision
+    assert not b.sync_pages([{"file": "page-1.html", "title": "One", "notes": "say more"}], 4.0)
+    assert b.pages[0].notes == "say more" and b.revision == 2
+    p = b.publish_page("page-1.html", "d1", 10, 5.0)
+    assert p is not None and p.rev == 1 and p.ready and b.revision == 3
+    assert b.publish_page("page-1.html", "d1", 10, 6.0) is None and b.revision == 3      # same content
+    assert b.publish_page("page-1.html", "d2", 11, 7.0).rev == 2
+    assert [m.kind for m in b.milestones] == ["page_ready", "page_updated"]
+    assert b.set_plan([("completed", "outline"), ("in_progress", "page one")], 8.0)
+    assert b.milestones[-1].kind == "step_done"
+    pub = b.public()
+    assert "notes" not in json.dumps(pub) and "page-1.html" not in json.dumps(pub) and "d2" not in json.dumps(pub)
+    assert pub["progress"] == {"done": 1, "total": 1} and pub["pages"][0] == {"index": 0, "title": "One", "rev": 2,
+                                                                                 "ready": True}
+    again = Board.from_json(b.to_json())
+    assert again.revision == b.revision and again.pages[0].digest == "d2" and again.milestones[0].mid == "page:page-1.html:1"
+
+
+def test_board_steers():
+    b = Board("c1", "u1")
+    s1, s2 = b.add_steer("bigger title", 1.0), b.add_steer("blue theme", 2.0)
+    assert [s.seq for s in b.pending_steers()] == [1, 2]
+    done = b.mark_steers([s1.seq, s2.seq], "applied", 3.0, task_id="t2")
+    assert len(done) == 2 and not b.pending_steers() and b.milestones[-1].kind == "steer_applied"
+
+
+def test_plan_entries_reads_the_activity_text():
+    assert plan_entries("[completed] outline\n[in_progress] page 2\nnoise\n[pending] ") == [
+        ("completed", "outline"), ("in_progress", "page 2")]
+
+
+# ---------------------------------------------------------------------------------------------- watcher
+def test_watcher_publishes_only_finished_pages(tmp_path):
+    d = str(tmp_path)
+    w = CanvasWatcher(d, update_settle_scans=3)
+    write(os.path.join(d, "manifest.json"), json.dumps({"title": "Deck", "pages": [
+        {"file": "page-2.html", "title": "Two"}, {"file": "page-1.html", "title": "One", "notes": "n"},
+        {"file": "../evil.html"}, {"file": "page-3.html"}]}))
+    write(os.path.join(d, "page-1.html"), PAGE.format(title="One", body=""))
+    write(os.path.join(d, "page-2.html"), "<html><body><h1>half")            # not closed
+    r = w.scan()
+    assert r.title == "Deck" and [x["file"] for x in r.listed] == ["page-2.html", "page-1.html", "page-3.html"]
+    assert r.finished == [] and "../evil.html" in r.skipped                  # first sight: nothing yet
+    r = w.scan()
+    assert [p.file for p in r.finished] == ["page-1.html"] and r.finished[0].title == "One"
+    assert w.scan().finished == []                                           # unchanged: not again
+    # an edit of a published page needs update_settle_scans quiet scans before it becomes a revision
+    write(os.path.join(d, "page-1.html"), PAGE.format(title="One", body="<p>more</p>"))
+    assert w.scan().finished == [] and w.scan().finished == [] and w.scan().finished == []
+    assert [p.file for p in w.scan().finished] == ["page-1.html"]
+    # the task ended: the half page is reported, a page written in the last step is published at once
+    write(os.path.join(d, "page-3.html"), PAGE.format(title="Three", body=""))
+    r = w.scan(final=True)
+    assert [p.file for p in r.finished] == ["page-3.html"] and r.skipped.get("page-2.html") == "not_closed"
+
+
+def test_watcher_never_reads_outside_the_directory(tmp_path):
+    inside, outside = tmp_path / "c", tmp_path / "secret.html"
+    inside.mkdir()
+    outside.write_text(PAGE.format(title="secret", body=""))
+    os.symlink(str(outside), str(inside / "page-1.html"))
+    (inside / "big.html").write_text("<html>" + "x" * 300 + "</html>")
+    w = CanvasWatcher(str(inside), max_page_bytes=100)
+    w.scan()
+    r = w.scan(final=True)
+    assert r.finished == [] and r.skipped == {"page-1.html": "not_a_regular_file", "big.html": "too_large"}
+
+
+def test_watcher_without_manifest_and_with_a_broken_one(tmp_path):
+    d = str(tmp_path)
+    w = CanvasWatcher(d)
+    write(os.path.join(d, "b.html"), PAGE.format(title="B", body=""))
+    write(os.path.join(d, "a.html"), PAGE.format(title="A", body=""))
+    write(os.path.join(d, "notes.txt"), "x")
+    w.scan()
+    assert [p.file for p in w.scan().finished] == ["a.html", "b.html"]
+    write(os.path.join(d, "manifest.json"), json.dumps({"pages": [{"file": "b.html"}]}))
+    assert [x["file"] for x in w.scan().listed] == ["b.html"]
+    write(os.path.join(d, "manifest.json"), '{"pages": [{"file": "b.ht')      # mid-write
+    assert [x["file"] for x in w.scan().listed] == ["b.html"]                # the last good one is kept
+
+
+# ---------------------------------------------------------------------------------------------- permission scope
+def test_scoped_write_is_narrow(tmp_path):
+    d = tmp_path / "canvas"
+    d.mkdir()
+    (tmp_path / "other").mkdir()
+    os.symlink(str(tmp_path / "other"), str(d / "link"))
+    ok = PermissionDetails(tool_kind="edit", paths=(str(d / "page-1.html"),))
+    assert scoped_write(ok, str(d))
+    assert scoped_write(PermissionDetails(tool_kind="edit", paths=("page-2.html",)), str(d))
+    for bad in (
+        PermissionDetails(tool_kind="edit", paths=(str(tmp_path / "other" / "x.html"),)),
+        PermissionDetails(tool_kind="edit", paths=(str(d / ".." / "x.html"),)),
+        PermissionDetails(tool_kind="edit", paths=(str(d / "link" / "x.html"),)),        # symlink out
+        PermissionDetails(tool_kind="edit", paths=(str(d / "a.html"), "/etc/passwd")),
+        PermissionDetails(tool_kind="edit", paths=()),
+        PermissionDetails(tool_kind="edit", paths=(str(d / "a.html"),), command="rm -rf /"),
+        PermissionDetails(tool_kind="execute", paths=(str(d / "a.html"),)),
+        PermissionDetails(tool_kind="delete", paths=(str(d / "a.html"),)),
+        PermissionDetails(tool_kind="edit", paths=(str(d / "a.html"),), incomplete=True),
+        None,
+    ):
+        assert not scoped_write(bad, str(d)), bad
+
+
+def _hub(tmp_path, **cfg) -> CanvasHub:
+    return CanvasHub({"enabled": True, **cfg}, root=str(tmp_path / "ws" / "canvas"), store_dir=str(tmp_path / "store"))
+
+
+def test_hub_policy_only_inside_a_canvas_directory_and_only_when_enabled(tmp_path):
+    hub = _hub(tmp_path, auto_allow_scoped_writes=True)
+    _b, d = hub.create("u1", "atask-1-aa", "Deck")
+    det = PermissionDetails(tool_kind="edit", paths=(os.path.join(d, "page-1.html"),))
+    assert hub.permission_policy(BackendSession("s", "fake", d), det) == "allow"
+    # a session whose cwd is the whole workspace (a plain handoff) is never auto-allowed, even for that file
+    assert hub.permission_policy(BackendSession("s", "fake", str(tmp_path / "ws")), det) is None
+    assert hub.permission_policy(BackendSession("s", "fake", hub.root), det) is None
+    off = _hub(tmp_path)
+    assert off.permission_policy(BackendSession("s", "fake", d), det) is None
+
+
+def test_acp_backend_answers_a_scoped_write_without_asking(tmp_path):
+    from alicization.harness.backends.acp import AcpBackend, _Session
+
+    async def run():
+        hub = _hub(tmp_path, auto_allow_scoped_writes=True)
+        _b, d = hub.create("u1", "atask-1-aa", "Deck")
+        be = AcpBackend("claude", ["/bin/true"], log_dir=str(tmp_path / "logs"))
+        be.permission_policy = hub.permission_policy
+        be._sessions["s1"] = _Session(info=BackendSession("s1", "claude", d), generation=0, busy=True,
+                                      active_job="claude-job-1")
+        seen = []
+        stream = be.events("s1")
+        opts = [{"optionId": "always", "name": "Always", "kind": "allow_always"},
+                {"optionId": "once", "name": "Yes", "kind": "allow_once"},
+                {"optionId": "no", "name": "No", "kind": "reject_once"}]
+        call = {"toolCallId": "tc1", "kind": "edit", "title": "Write page-1.html",
+                "rawInput": {"file_path": os.path.join(d, "page-1.html"), "content": "<html></html>"}}
+        res = await be._on_permission({"sessionId": "s1", "toolCall": call, "options": opts})
+        assert res == {"outcome": {"outcome": "selected", "optionId": "once"}}       # one-time, never "always"
+        assert be.broker.pending() == []
+        while not stream.queue.empty():
+            seen.append(stream.queue.get_nowait())
+        assert [e.type for e in seen] == ["activity"] and "auto-allowed" in seen[0].text
+        # the same request for a file elsewhere is parked for the user as before
+        call2 = dict(call, rawInput={"file_path": str(tmp_path / "elsewhere.html"), "content": "x"})
+        task = asyncio.ensure_future(be._on_permission({"sessionId": "s1", "toolCall": call2, "options": opts}))
+        await asyncio.sleep(0.01)
+        assert len(be.broker.pending()) == 1 and not task.done()
+        be.broker.withdraw(backend="claude", session_id="s1", reason="test over")
+        assert (await task) == {"outcome": {"outcome": "cancelled"}}
+
+    asyncio.run(run())
+
+
+# ---------------------------------------------------------------------------------------------- render
+def test_render_puts_the_policy_first_and_inlines_only_known_libraries():
+    raw = ('<!DOCTYPE html><html><head><script src="https://evil.example/x.js"></script></head><body><h1>Hi</h1>'
+           '<script data-alice-lib="chart"></script><script data-alice-lib="nope"></script></body></html>')
+    out = render_page(raw.encode(), token="c:0:1", libs={"chart": "var Chart=1;// </script><b>"})
+    assert out.startswith('<!doctype html><meta http-equiv="Content-Security-Policy"')
+    assert out.index("Content-Security-Policy") < out.index("evil.example")       # parsed before the page's script
+    assert "default-src 'none'" in CSP and "connect-src" not in CSP               # default-src covers fetch / XHR
+    assert "var Chart=1;// <\\/script><b>" in out and "alice-lib nope: not available" in out
+    assert out.count("alice-canvas:state") == 1 and '"c:0:1"' in out
+    assert out.rindex("alice-canvas:state") < out.rindex("</body>")
+    assert "alice-canvas:state" in render_page(b"<svg xmlns='http://www.w3.org/2000/svg'></svg>")
+    assert "alice-canvas" not in render_page("<html></html>", bridge=False)
+    assert render_page(b"\xff\xfe<html></html>")                                   # bad bytes never raise
+
+
+# ---------------------------------------------------------------------------------------------- host
+def _host(tmp_path, **cfg):
+    be = FakeBackend()
+    ws = tmp_path / "ws"
+    ws.mkdir(exist_ok=True)
+    hub = CanvasHub({"enabled": True, "scan_ms": 50, **cfg}, root=str(ws / "canvas"), store_dir=str(tmp_path / "store"),
+                    state_path=str(tmp_path / "agents.sqlite3"))
+    host = AgentTaskHost(FakeRegistry(be), state_path=str(tmp_path / "agents.sqlite3"), default_cwd=str(ws),
+                         allowed_cwd_roots=[str(ws)], canvas=hub)
+    rt = FakeRuntime()
+    host.attach("u1", rt)
+    return host, hub, be, rt
+
+
+def test_host_publishes_pages_as_they_finish(tmp_path):
+    async def run():
+        host, hub, be, rt = _host(tmp_path)
+        r = host.submit_handoff("u1", "three pages about photosynthesis", title="Photosynthesis", deliverable="canvas")
+        assert r["status"] == "accepted" and r["canvas_id"] == r["task_id"]
+        cid = r["canvas_id"]
+        await until(lambda: be.prompts)
+        sid = be.prompts[0]["session"]
+        d = be.cwd_of(sid)
+        assert d == hub.directory("u1", cid) and os.path.isdir(d) and "[Canvas rules]" in be.prompts[0]["text"]
+        b = host.canvas_board("u1", cid)
+        await until(lambda: b.status == "running")
+        revs = [b.revision]
+
+        write(os.path.join(d, "manifest.json"), json.dumps({"title": "光合作用入门", "pages": [
+            {"file": "page-1.html", "title": "是什么", "notes": "先说定义"},
+            {"file": "page-2.html", "title": "光反应"}, {"file": "page-3.html", "title": "暗反应"}]}))
+        write(os.path.join(d, "page-1.html"), PAGE.format(title="是什么", body="<p>…</p>"))
+        write(os.path.join(d, "page-2.html"), "<html><body><h1>光反")                 # still being written
+        await until(lambda: b.pages and b.pages[0].ready)
+        assert b.title == "光合作用入门" and b.progress() == (1, 3) and not b.pages[1].ready
+        assert cid in rt.canvas_changes
+        revs.append(b.revision)
+        doc, rev = host.canvas_document("u1", cid, 0)
+        assert rev == 1 and "是什么" in doc and doc.startswith("<!doctype html><meta http-equiv")
+        assert host.canvas_document("u1", cid, 1) is None                             # not finished: nothing to show
+        assert host.canvas_document("u2", cid, 0) is None                             # another user: nothing
+        assert host.canvas_document("u1", cid, 0, rev=7) is None
+
+        be.emit(BackendEvent("activity", "fake", sid, be.active[sid], kind="plan",
+                             text="[completed] 是什么\n[in_progress] 光反应\n[pending] 暗反应"))
+        await until(lambda: len(b.plan) == 3)
+        revs.append(b.revision)
+
+        # the last two pages land right before the turn ends: the final scan publishes them without a second look
+        write(os.path.join(d, "page-2.html"), PAGE.format(title="光反应", body=""))
+        write(os.path.join(d, "page-3.html"), PAGE.format(title="暗反应", body=""))
+        be.finish(sid, "三页课件做好了。")
+        await until(lambda: rt.notifications)
+        n = rt.notifications[-1]
+        assert n["kind"] == "task_result" and n["status"] == "completed"
+        assert n["payload"]["canvas"] == {"canvas_id": cid, "title": "光合作用入门", "pages_ready": 3, "pages_total": 3}
+        assert n["meta"]["canvas_id"] == cid and b.status == "completed"
+        revs.append(b.revision)
+        assert revs == sorted(revs) and len(set(revs)) == len(revs)                   # the revision only goes up
+        pub = b.public()
+        assert [p["ready"] for p in pub["pages"]] == [True, True, True] and pub["task_id"] == cid
+
+        # a follow-up into the same session stays on the same canvas and directory
+        r2 = host.submit_handoff("u1", "make the title bigger", task_id=cid)
+        assert r2["status"] == "accepted" and r2["canvas_id"] == cid and r2["task_id"] != cid
+        await until(lambda: len(be.prompts) == 2)
+        assert be.prompts[1]["session"] == sid and "[Canvas rules]" not in be.prompts[1]["text"]
+        await until(lambda: b.status == "running" and b.active_task == r2["task_id"])
+        before = b.pages[0].digest
+        write(os.path.join(d, "page-1.html"), PAGE.format(title="是什么", body="<p>bigger</p>"))
+        be.finish(sid, "标题改大了。")
+        await until(lambda: len(rt.notifications) == 2)
+        assert b.pages[0].rev == 2 and b.pages[0].digest != before
+        assert b.pages[1].rev == 1 and b.pages[2].rev == 1                            # untouched pages keep their rev
+        await host.shutdown()
+
+        # a new process reads the boards back and knows which tasks belong to them
+        hub2 = CanvasHub({"enabled": True}, root=hub.root, store_dir=hub.store.root,
+                         state_path=str(tmp_path / "agents.sqlite3"))
+        host2 = AgentTaskHost(FakeRegistry(FakeBackend()), state_path=str(tmp_path / "agents.sqlite3"),
+                              default_cwd=str(tmp_path / "ws"), allowed_cwd_roots=[str(tmp_path / "ws")], canvas=hub2)
+        host2.attach("u1", FakeRuntime())
+        b2 = host2.canvas_board("u1", cid)
+        assert b2 is not None and b2.revision == b.revision and b2.pages[0].rev == 2
+        assert host2.get_task("u1", cid).meta.get("canvas_id") == cid
+        assert host2.canvas_document("u1", cid, 0)[1] == 2
+        await host2.shutdown()
+
+    asyncio.run(run())
+
+
+def test_host_refuses_a_canvas_it_cannot_serve(tmp_path):
+    async def run():
+        be = FakeBackend()
+        host = AgentTaskHost(FakeRegistry(be), state_path=str(tmp_path / "a.sqlite3"), default_cwd=str(tmp_path))
+        assert host.submit_handoff("u1", "x", deliverable="canvas")["status"] == "error"     # no hub
+        assert host.submit_handoff("u1", "x", deliverable="video")["status"] == "rejected"
+        await host.shutdown()
+        # a canvas root outside the allowed roots is refused at submission, before any directory exists
+        hub = CanvasHub({"enabled": True}, root=str(tmp_path / "elsewhere"), store_dir=str(tmp_path / "s"))
+        (tmp_path / "ws").mkdir()
+        host = AgentTaskHost(FakeRegistry(FakeBackend()), state_path=str(tmp_path / "b.sqlite3"),
+                             default_cwd=str(tmp_path / "ws"), allowed_cwd_roots=[str(tmp_path / "ws")], canvas=hub)
+        r = host.submit_handoff("u1", "x", deliverable="canvas")
+        assert r["status"] == "rejected" and "canvas directory" in r["error"]
+        assert not os.path.exists(tmp_path / "elsewhere")
+        await host.shutdown()
+
+    asyncio.run(run())

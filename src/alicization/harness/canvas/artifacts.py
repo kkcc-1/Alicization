@@ -1,0 +1,255 @@
+"""One canvas working directory watched for finished pages, and the store their snapshots go to.
+
+The agent's contract (``CONTRACT`` below, sent with the task): one self-contained HTML file per page plus
+``manifest.json`` listing them in order. ``CanvasWatcher.scan()`` reads the directory and says which pages are
+*finished and changed*; the caller publishes those (``Board.publish_page``) and stores the bytes it was given, so
+the browser is always served exactly what was fingerprinted, never a file the agent is still writing.
+
+A page is finished when all of these hold:
+
+* it is a regular file directly inside the canvas directory (no sub-path, no symlink), ``.html`` / ``.htm`` /
+  ``.svg``, at most ``max_page_bytes``;
+* its size and mtime did not change since the previous scan (``final=True`` skips this: the task ended) - and
+  for a page that was published before, not for ``update_settle_scans`` scans: one change request is often several
+  edits, each leaving a closed document, and every one of them would otherwise become a revision;
+* the document is closed (``</html>`` or ``</svg>`` at its end).
+
+Half-written files therefore never reach the screen. A missing or broken ``manifest.json`` does not stop
+publishing: the last manifest that parsed is kept, and with none at all the page files are listed by name.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import stat
+from dataclasses import dataclass, field
+from typing import Any
+
+PAGE_EXTS = (".html", ".htm", ".svg")
+MANIFEST = "manifest.json"
+_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
+_TITLE = re.compile(rb"<title[^>]*>(.*?)</title>", re.I | re.S)
+_CLOSED = re.compile(rb"</(?:html|svg)\s*>\s*(?:<!--.*?-->\s*)*$", re.I | re.S)
+
+# What the agent is told (appended to the task's instruction). English on purpose: it is read by a coding agent.
+CONTRACT = """\
+[Canvas rules] You are building pages that are shown live to the user while you work.
+- Work only inside the current directory. Write one self-contained file per page: page-1.html, page-2.html, ...
+  (HTML, 1280x720 design size, responsive down to 360 px wide; inline CSS and JS only).
+- No external URLs of any kind (no CDN scripts, fonts, images or fetch): the page runs in a sandbox with no
+  network. Draw with HTML / CSS / inline SVG / canvas. For a chart library write exactly
+  <script data-alice-lib="NAME"></script> (available: {libs}) and use its global afterwards.
+- Keep manifest.json up to date: {{"title": "...", "pages": [{{"file": "page-1.html", "title": "...",
+  "notes": "2-4 sentences a presenter would say on this page"}}]}}. Write the manifest first with every planned
+  page, then finish the pages one by one, in order. A page appears on the user's screen the moment its file is
+  complete, so finish each file in one write instead of leaving it half done.
+- When asked to change something, edit only the pages it affects and keep every other file byte-identical.
+- End with one or two spoken-style sentences saying what you made. No paths, no code."""
+
+
+def contract(libs: list[str] | tuple[str, ...] = ()) -> str:
+    return CONTRACT.format(libs=", ".join(libs) if libs else "none")
+
+
+@dataclass
+class PageFile:
+    file: str
+    data: bytes
+    digest: str
+    title: str
+
+
+@dataclass
+class Scan:
+    title: str = ""
+    listed: list[dict[str, Any]] = field(default_factory=list)   # manifest order: {file, title, notes}
+    finished: list[PageFile] = field(default_factory=list)       # finished AND different from the last scan's publish
+    skipped: dict[str, str] = field(default_factory=dict)        # file -> why it was not considered
+
+
+def _safe_name(name: Any) -> str | None:
+    if not isinstance(name, str) or not _NAME.match(name) or not name.lower().endswith(PAGE_EXTS):
+        return None
+    return name
+
+
+class CanvasWatcher:
+    def __init__(self, directory: str, *, max_pages: int = 30, max_page_bytes: int = 1_500_000,
+                 update_settle_scans: int = 4):
+        self.directory = os.path.realpath(directory)
+        self.max_pages = max_pages
+        self.max_page_bytes = max_page_bytes
+        self.update_settle_scans = max(1, int(update_settle_scans))
+        self._stat: dict[str, tuple[int, int]] = {}      # file -> (size, mtime_ns) seen by the previous scan
+        self._still: dict[str, int] = {}                 # file -> scans in a row with that same stat
+        self._read: dict[str, tuple[int, int]] = {}      # file -> the stat whose content was already judged
+        self._published: dict[str, str] = {}             # file -> digest handed out in ``finished``
+        self._manifest: dict[str, Any] | None = None     # the last manifest that parsed
+
+    def forget(self, file: str) -> None:
+        """The caller could not publish ``file`` (for example it is not on the board yet): offer it again."""
+        self._published.pop(file, None)
+        self._read.pop(file, None)
+
+    def _read_manifest(self) -> dict[str, Any] | None:
+        path = os.path.join(self.directory, MANIFEST)
+        try:
+            st = os.lstat(path)
+            if not stat.S_ISREG(st.st_mode) or st.st_size > 256_000:
+                return self._manifest
+            with open(path, "rb") as f:
+                d = json.loads(f.read().decode("utf-8", "replace"))
+        except (OSError, ValueError):
+            return self._manifest          # absent or mid-write: keep the last good one
+        if isinstance(d, dict) and isinstance(d.get("pages"), list):
+            self._manifest = d
+        return self._manifest
+
+    def _listing(self, skipped: dict[str, str]) -> tuple[str, list[dict[str, Any]]]:
+        m = self._read_manifest()
+        rows: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        if m is not None:
+            for row in m["pages"]:
+                if not isinstance(row, dict):
+                    continue
+                name = _safe_name(row.get("file"))
+                if name is None:
+                    if row.get("file"):
+                        skipped[str(row.get("file"))[:80]] = "bad_name"
+                    continue
+                if name in seen:
+                    continue
+                seen.add(name)
+                rows.append({"file": name, "title": str(row.get("title") or ""), "notes": str(row.get("notes") or "")})
+            title = str(m.get("title") or "")
+        else:
+            title = ""
+            try:
+                names = sorted(os.listdir(self.directory))
+            except OSError:
+                names = []
+            for n in names:
+                name = _safe_name(n)
+                if name is not None:
+                    rows.append({"file": name, "title": "", "notes": ""})
+        if len(rows) > self.max_pages:
+            for r in rows[self.max_pages:]:
+                skipped[r["file"]] = "too_many_pages"
+            rows = rows[: self.max_pages]
+        return title, rows
+
+    def scan(self, final: bool = False) -> Scan:
+        out = Scan()
+        out.title, out.listed = self._listing(out.skipped)
+        seen_stat: dict[str, tuple[int, int]] = {}
+        still: dict[str, int] = {}
+        for row in out.listed:
+            name = row["file"]
+            path = os.path.join(self.directory, name)
+            try:
+                st = os.lstat(path)
+            except OSError:
+                continue                                     # listed, not written yet
+            if not stat.S_ISREG(st.st_mode):
+                out.skipped[name] = "not_a_regular_file"     # a symlink out of the directory never gets read
+                continue
+            if st.st_size > self.max_page_bytes:
+                out.skipped[name] = "too_large"
+                continue
+            cur = (st.st_size, st.st_mtime_ns)
+            seen_stat[name] = cur
+            still[name] = self._still.get(name, 0) + 1 if self._stat.get(name) == cur else 0
+            need = self.update_settle_scans if name in self._published else 1
+            if st.st_size == 0 or (not final and still[name] < need):
+                continue                                     # still being written (or first sight): a later scan
+            if not final and self._read.get(name) == cur:
+                continue                                     # this exact file state was read already
+            try:
+                with open(path, "rb") as f:
+                    data = f.read(self.max_page_bytes + 1)
+            except OSError:
+                continue
+            self._read[name] = cur
+            if len(data) > self.max_page_bytes or not _CLOSED.search(data[-4096:]):
+                if final:
+                    out.skipped[name] = "not_closed"
+                continue
+            digest = hashlib.sha256(data).hexdigest()
+            if self._published.get(name) == digest:
+                continue
+            self._published[name] = digest
+            m = _TITLE.search(data[:65536])
+            title = row["title"] or (m.group(1).decode("utf-8", "replace").strip()[:80] if m else "")
+            out.finished.append(PageFile(name, data, digest, title))
+        self._stat, self._still = seen_stat, still
+        return out
+
+
+class CanvasStore:
+    """Snapshots of finished pages, content-addressed: ``<root>/<owner>/<canvas_id>/<sha256>``. Written once."""
+
+    def __init__(self, root: str):
+        self.root = os.path.realpath(root)
+
+    @staticmethod
+    def _part(s: str) -> str:
+        return re.sub(r"[^A-Za-z0-9._-]", "_", s)[:120] or "_"
+
+    def _path(self, owner: str, canvas_id: str, digest: str) -> str:
+        return os.path.join(self.root, self._part(owner), self._part(canvas_id), self._part(digest))
+
+    def put(self, owner: str, canvas_id: str, digest: str, data: bytes) -> str:
+        path = self._path(owner, canvas_id, digest)
+        if os.path.isfile(path):
+            return path
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = f"{path}.{os.getpid()}.tmp"
+        with open(tmp, "wb") as f:
+            f.write(data)
+        os.replace(tmp, path)
+        return path
+
+    def get(self, owner: str, canvas_id: str, digest: str) -> bytes | None:
+        if not digest:
+            return None
+        try:
+            with open(self._path(owner, canvas_id, digest), "rb") as f:
+                return f.read()
+        except OSError:
+            return None
+
+
+def scoped_write(details: Any, directory: str) -> bool:
+    """True when an ACP permission request is a plain file write / edit entirely inside ``directory``.
+
+    Deliberately narrow: the tool kind must be ``edit``, there is no command, nothing about the request was
+    truncated or redacted, at least one path is named, and every path resolves (symlinks followed) inside the
+    directory. Anything else keeps asking the user."""
+    if details is None or getattr(details, "incomplete", True):
+        return False
+    if getattr(details, "tool_kind", None) != "edit" or getattr(details, "command", None):
+        return False
+    paths = tuple(getattr(details, "paths", ()) or ())
+    if not paths:
+        return False
+    root = os.path.realpath(directory)
+    if not os.path.isdir(root):
+        return False
+    for p in paths:
+        if not isinstance(p, str) or not p or "\x00" in p:
+            return False
+        full = os.path.realpath(p if os.path.isabs(p) else os.path.join(root, p))
+        try:
+            if os.path.commonpath([full, root]) != root or full == root:
+                return False
+        except ValueError:
+            return False
+    return True
+
+
+__all__ = ["CONTRACT", "CanvasStore", "CanvasWatcher", "MANIFEST", "PAGE_EXTS", "PageFile", "Scan", "contract",
+           "scoped_write"]

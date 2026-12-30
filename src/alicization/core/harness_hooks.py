@@ -72,6 +72,8 @@ class HarnessHooks:
         self._harness_task = asyncio.create_task(self._harness_loop())
         for kind in PANEL_EVENTS:
             await self._harness_push(kind)
+        if getattr(h, "canvas_on", False):
+            await self._harness_push("canvas")      # harness/canvas: this user's boards, if any
 
     async def _harness_close(self) -> None:
         for t in (self._harness_task, self._harness_flush):
@@ -106,6 +108,8 @@ class HarnessHooks:
             await self._emit("harness.permissions", **h.snapshot_permissions())
         elif kind == "notifications":
             await self._emit("harness.notifications", **h.notifications.snapshot())
+        elif kind == "canvas":
+            await self._canvas_push()               # core/canvas_hooks.py
 
     # ------------------------------------------------------------------ client actions (web panel)
     async def on_task_stop(self, task_id: str) -> dict[str, Any]:

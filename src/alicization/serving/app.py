@@ -37,6 +37,7 @@ from fastapi.staticfiles import StaticFiles
 
 from alicization.config import controller_config_from, load_pipeline_config
 from alicization.brain.style_director import build_director
+from alicization.core.canvas_hooks import CANVAS_CLIENT_EVENTS
 from alicization.core.controller import DuplexController
 from alicization.harness.prompting import PersonaCatalog
 from alicization.serving import access as A
@@ -734,13 +735,14 @@ def create_app(config_path: str) -> FastAPI:
     bg_on = bool((harness_cfg.get("background_agents") or {}).get("enabled"))
     pres_on = bool((harness_cfg.get("presence_check") or {}).get("enabled"))
     ca_on = bool((harness_cfg.get("client_agents") or {}).get("enabled"))
+    canvas_on = bool((harness_cfg.get("canvas") or {}).get("enabled"))
     bench_env = os.environ.get("ALICIZATION_BENCH", "").strip().lower() in ("1", "true", "yes")
-    if bench_env and (bg_on or pres_on or ca_on or pro_on or ux_on):
+    if bench_env and (bg_on or pres_on or ca_on or pro_on or ux_on or canvas_on):
         raise ValueError(
             "ALICIZATION_BENCH=1 forbids enabling background_agents, presence_check, client_agents, "
-            "proactive_companion, or conversational_ux "
+            "proactive_companion, conversational_ux, or canvas "
             f"(got background_agents={bg_on}, presence_check={pres_on}, client_agents={ca_on}, "
-            f"proactive_companion={pro_on}, conversational_ux={ux_on})"
+            f"proactive_companion={pro_on}, conversational_ux={ux_on}, canvas={canvas_on})"
 )
     if harness_on and pres_on and ux_pres_on:
         raise ValueError(
@@ -1115,6 +1117,9 @@ def create_app(config_path: str) -> FastAPI:
                     raw_obj = json.loads(text)
                 except Exception:  # noqa: BLE001
                     raw_obj = None
+                if isinstance(raw_obj, dict) and raw_obj.get("type") in CANVAS_CLIENT_EVENTS:
+                    await ctl.on_canvas_message(raw_obj)      # harness/canvas (answers "error" when it is off)
+                    continue
                 if isinstance(raw_obj, dict) and raw_obj.get("type") in ("proactive.dismiss", "proactive.config"):
                     ptype = raw_obj.get("type")
                     if ptype == "proactive.dismiss":

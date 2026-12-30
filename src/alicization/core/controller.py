@@ -37,6 +37,7 @@ from alicization.audio import Framer, RingBuffer, f32_to_pcm16, pcm16_to_f32
 from alicization.brain.style_director import TAG_RE, RenderContext, StyleDirector, build_director
 from alicization.tts.multi_emotion import sentence_tracker
 from alicization.core.addressee_hooks import AddresseeHooks
+from alicization.core.canvas_hooks import CanvasHooks
 from alicization.core.companion_hooks import CompanionHooks
 from alicization.core.repair_hooks import RepairHooks
 from alicization.core.audio_brain import AbRedo, AudioBrainHooks, AudioBrainSettings
@@ -623,7 +624,7 @@ def clean_spoken_markdown(text: str) -> str:
 
 
 class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHooks, RepairHooks, Overlap2Hooks,
-                       ToolGateHooks, CompanionHooks):
+                       ToolGateHooks, CompanionHooks, CanvasHooks):
     # class defaults: instances built without __init__ (tests) have no brain registry and the config persona
     earfix_link: Any = None
     persona_id: str | None = None
