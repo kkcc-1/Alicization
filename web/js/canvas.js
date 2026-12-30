@@ -6,7 +6,8 @@
 //                    canvas.view   {canvas_id, page, step?, reason, seq}
 //   page -> server   canvas.fetch  {canvas_id, page, rev}
 //                    canvas.state  {canvas_id, page, rev, title, headings, selection, focus, mode, visible, view,
-//                                   interacted, turned, seq}   (view: the `seq` of the newest canvas.view received)
+//                                   interacted, turned, seq}   (view: the `seq` of the newest canvas.view received
+//                                                                in this session, 0 before the first)
 //                    canvas.action {action, canvas_id, page?}
 //
 // A page is untrusted (an agent wrote it, possibly from text it found on the web). It is shown in
@@ -161,7 +162,7 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
     cues: new Map(),          // frame key -> step to mark once the frame is ready
     interacted: false,
     turned: false,            // the user turned the page themselves since the last report
-    viewSeq: null,            // the number of the newest canvas.view this session's server sent
+    viewSeq: 0,               // the number of the newest canvas.view this session's server sent (0: none yet)
     seq: 0,
     lastState: '',
     live: false,              // this session's server has spoken of the canvas (it is on there)
@@ -580,13 +581,15 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
       for (const k of [...S.frames.keys()]) dropFrame(k);
       S.boards.clear(); S.order = []; S.pending.clear(); S.cues.clear(); S.seenReady.clear(); S.dismissed.clear();
       S.current = null; S.page = 0; S.lastState = ''; S.hidden = false; S.interacted = false; S.live = false;
-      S.turned = false; S.viewSeq = null;
+      S.turned = false; S.viewSeq = 0;
       captionEl.textContent = ''; captionEl.hidden = true;
       render();
     },
     /** A new session is up: its server has not heard what is on this screen. It is told once it has sent the
-     *  boards (which a server with the canvas on does when a session begins), and not before. */
-    resendState() { S.lastState = ''; S.live = false; S.viewSeq = null; },
+     *  boards (which a server with the canvas on does when a session begins), and not before. Its views are
+     *  counted from the start, and what was asked of the session before it gets no answer any more: a page that
+     *  was on its way is asked for again when the boards come. */
+    resendState() { S.lastState = ''; S.live = false; S.viewSeq = 0; S.pending.clear(); },
     snapshot() {
       const fr = curFrame();
       return { current: S.current, page: S.page, layout: S.layout, shown: !root.hidden, frames: S.frames.size,

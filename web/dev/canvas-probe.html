@@ -56,7 +56,9 @@ const DATA = await (await fetch('canvas-probe-data.json')).json();
 const CID = DATA.canvas_id;
 const root = document.getElementById('canvasPanel');
 const sent = [];
-const net = { down: false, stale: null };   // stale(msg): the server finds another page at that position by then
+// stale(msg): the server finds another page at that position by then. lost: what is sent gets no answer (the
+// socket went away under it)
+const net = { down: false, stale: null, lost: false };
 const attacks = [];
 window.addEventListener('message', (ev) => { if (ev.data && ev.data.type === 'alice-probe:attack') attacks.push(ev.data.results); });
 
@@ -67,7 +69,7 @@ const panel = createCanvasPanel({
   send(msg) {
     if (net.down) return false;          // the socket is away: the panel is told so
     sent.push(msg);
-    if (msg.type === 'canvas.fetch') {
+    if (msg.type === 'canvas.fetch' && !net.lost) {
       setTimeout(() => {
         // the sample pages are stored by page id (the probe's ids are the pages' first positions)
         const html = net.stale && net.stale(msg) ? null : DATA.pages[`${msg.canvas_id}:${msg.id}:${msg.rev}`];
@@ -225,7 +227,17 @@ async function runSelftest() {
     const byUser = await until(() => states().slice(s0).find((m) => m.page === 1));
     info.turns = { byServer: [byServer.turned, byServer.view, byServer.interacted], byUser: [byUser.turned, byUser.view, byUser.interacted] };
     R.turnsAreToldApart = byServer.turned === false && byServer.view === 7 && byUser.turned === true && byUser.view === 7
-      && byUser.interacted === true && states()[0].view === null && states()[0].turned === false;
+      && byUser.interacted === true && states()[0].view === 0 && states()[0].turned === false;
+    // a new session's views are counted from the start: until its first one is here, the reports say "none yet"
+    // (which is not the same as saying nothing: a report that crossed view 1 on the way must be told from it)
+    const s1 = states().length;
+    panel.resendState();
+    panel.onEvent('boards', boards(3, [1, 1, 0, 0, 0]));
+    const anew = await until(() => states()[s1]);
+    panel.onEvent('view', { canvas_id: CID, page: 1, reason: 'lecture', seq: 1 });
+    const after1 = await until(() => states().slice(s1).find((m) => m.view === 1));
+    info.viewsAnew = [anew.view, after1.view];
+    R.viewsCountedAnewInANewSession = anew.view === 0 && after1.view === 1;
 
     // a report that could not be sent is not remembered as sent; a new session gets the whole state again
     await sleep(450);
@@ -320,6 +332,22 @@ async function runSelftest() {
     panel.onEvent('boards', boards(41, [1, 1]));
     panel.open(CID);
     R.returningCanvasIsFetchedAgain = await until(() => frame() && frame().ready, 2500).then(() => true, () => false);
+
+    // a page that was on its way when the socket went: its answer never comes, so the new session asks again
+    // (the page being looked at got a new revision; the one shown stays until the new one is here)
+    const rev2 = () => fetches(0).filter((m) => m.rev === 2).length;
+    const had = rev2();
+    net.lost = true;
+    panel.onEvent('boards', boards(42, [2, 1]));
+    const lost = await until(() => rev2() === had + 1, 3000).then(() => true, () => false);
+    await sleep(120);
+    net.lost = false;
+    panel.resendState();
+    panel.onEvent('boards', boards(42, [2, 1]));
+    const reasked = await until(() => rev2() === had + 2 && frame() && frame().ready && frame().rev === 2, 3000)
+      .then(() => true, () => false);
+    info.lostFetch = { had, now: rev2(), lost, reasked };
+    R.pageOnItsWayWhenTheSocketWentIsAskedForAgain = lost && reasked;
 
     panel.reset();
     R.resetClears = root.hidden && panel.snapshot().frames === 0 && getComputedStyle($('.cv-caption')).display === 'none'
