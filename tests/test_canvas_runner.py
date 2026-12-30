@@ -251,8 +251,16 @@ def test_a_change_request_is_read_before_the_next_page_is_begun(tmp_path):
         ep.calls.clear()
         ep.replan = lambda deck: deck
         _, evs = await _turn(be, sess, wish)
-        assert ep.kinds() == ["replan"] and evs[-1].type == "turn_complete" and "Nothing" in evs[-1].summary
+        assert ep.kinds() == ["replan"] and evs[-1].type == "turn_complete" and "had to change" in evs[-1].summary
         assert {n: _read(tmp_path, n) for n in _files(tmp_path)}.pop("page-1.html") == before["page-1.html"]
+
+        # ... and one that only takes a page out says so (it is what the user is told was done)
+        ep.calls.clear()
+        ep.replan = lambda deck: {**deck, "pages": deck["pages"][:-1]}
+        _, evs = await _turn(be, sess, "[Canvas] What the user asked: 不要最后一页")
+        assert ep.kinds() == ["replan"] and "had to change" not in evs[-1].summary
+        assert evs[-1].summary.endswith("was written. 1 taken out of the deck.")
+        assert [p["file"] for p in read_manifest(str(tmp_path))["pages"]] == ["page-1.html", "page-2.html", "page-4.html"]
         await be.close()
 
     asyncio.run(run())
@@ -336,7 +344,8 @@ def test_a_new_page_never_takes_the_file_name_of_one_that_is_gone(tmp_path):
         ep.go.set()
         evs = await _events(be, sess)
         assert _files(tmp_path / "b") == ["manifest.json", "page-1.html", "page-2.html", "page-3.html"]
-        assert "2 page(s)" in evs[-1].summary                               # (the page that is no longer in it is not counted)
+        # (the page that was written and is no longer in the deck is not counted as made)
+        assert "2 page(s)" in evs[-1].summary and evs[-1].summary.endswith("2 taken out of the deck.")
         ep.calls.clear()
         # (a page the model lists twice is one page; one it invents a file name for is a new page)
         ep.replan = lambda deck: {**deck, "pages": deck["pages"] + [deck["pages"][0],

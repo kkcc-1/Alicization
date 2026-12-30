@@ -306,6 +306,7 @@ class CanvasRunnerBackend:
             else:
                 job.requests.append(brief)           # a turn on a deck that exists: its instruction is the wish
                 todo = []
+            before = [p["file"] for p in deck["pages"]]
             made: list[str] = []
             while True:
                 job.requests += s.inbox              # between steps: what the user asked for in the meantime
@@ -326,9 +327,12 @@ class CanvasRunnerBackend:
                 todo = left                          # not begun: a request came in, the page list is looked at first
             listed = [p["file"] for p in deck["pages"]]
             made = [f for f in made if f in listed]  # (a page written and then taken out of the deck is not one made)
+            gone = len([f for f in before if f not in listed])
             titles = [p["title"] for p in deck["pages"] if p["file"] in made and p["title"]]
-            summary = (f'{len(made)} page(s) of "{deck["title"]}" written: ' + "; ".join(titles[:8])) if made \
-                else f'Nothing in "{deck["title"]}" had to change.'
+            summary = f'{len(made)} page(s) of "{deck["title"]}" written: ' + "; ".join(titles[:8]) + "." if made \
+                else f'Nothing in "{deck["title"]}" was written.' if gone else f'Nothing in "{deck["title"]}" had to change.'
+            if gone:
+                summary += f" {gone} taken out of the deck."     # (what the user is told must not say "no change")
             if s.job is job:
                 s.job = None
                 self._emit(s, "turn_complete", job, stop_reason="end_turn", summary=summary)
