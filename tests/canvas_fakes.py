@@ -72,6 +72,8 @@ class FakeBackend:
     async def cancel(self, session: Any, job_ref: str | None = None) -> str:
         sid = session.id if isinstance(session, BackendSession) else session
         self.cancels.append((sid, job_ref))
+        if job_ref is not None and self.active.get(sid) != job_ref:
+            return "not_found"                       # (as the real backends: one job is stopped, never another)
         job = self.active.pop(sid, None)
         if job:
             self.emit(BackendEvent("turn_error", self.name, sid, job, error="cancelled", stop_reason="cancelled"))

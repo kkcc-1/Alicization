@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from types import SimpleNamespace
 
@@ -13,7 +14,7 @@ from alicization.harness.canvas.board import Board
 from alicization.harness.canvas.commands import (LINE_CHARS, LINE_CHARS_LATIN, NOTES, CanvasCommand, note_text,
                                                  page_number, parse_command, sanitize_state, screen_line)
 
-from canvas_fakes import canvas_stack, make_canvas, until, views
+from canvas_fakes import PAGE, canvas_stack, make_canvas, until, views, write
 
 COMMANDS = {
     # Chinese
@@ -467,6 +468,59 @@ def test_the_boards_go_to_a_socket_once_it_is_known_whose_it_is(tmp_path):
         ctl._canvas_user_text("t1", "你好")
         await ctl._canvas_push()
         assert [k for k, _ in ctl.events] == ["canvas.boards"]
+        await host.shutdown()
+
+    asyncio.run(run())
+
+
+def test_a_view_of_another_canvas_carries_nothing_of_the_one_before(tmp_path):
+    async def run():
+        rt, host, hub, be, _ = canvas_stack(tmp_path)
+        cs = rt.canvas_session
+        a = await make_canvas(rt, host, be, ["是什么", "光反应"])
+        be.finish(be.prompts[0]["session"], "done")
+        await until(lambda: host.get_task(rt.user_id, a).done)
+        b = host.submit_handoff(rt.user_id, "pages", title="Deck", deliverable="canvas")["canvas_id"]
+        await until(lambda: len(be.prompts) == 2)
+        d = be.cwd_of(be.prompts[-1]["session"])
+        write(os.path.join(d, "manifest.json"), json.dumps({"title": "细胞", "pages": [{"file": "page-1.html", "title": "细胞"}]}))
+        write(os.path.join(d, "page-1.html"), PAGE.format(title="细胞", body="<p>…</p>"))
+        await until(lambda: [p.ready for p in host.canvas_board(rt.user_id, b).pages] == [True])
+        rt.on_canvas_state({"canvas_id": a, "page": 0, "rev": 3, "visible": True, "seq": 1, "title": "是什么",
+                            "headings": ["叶绿体"], "selection": "类囊体", "focus": {"step": 2, "id": "split", "text": "分解水"}})
+        assert "类囊体" in rt.reminder("zh", None)
+        # the server shows the other canvas, at the same place: what was read off the first one's page is not it
+        cs._view(host.canvas_board(rt.user_id, b), page=0, reason="tool", visible=True)
+        st = cs.state
+        assert st["canvas_id"] == b and st["page"] == 0
+        assert (st["title"], st["headings"], st["selection"], st["focus"], st["rev"]) == ("", [], "", None, None)
+        line = rt.reminder("zh", None)
+        assert b in line and "类囊体" not in line and "分解水" not in line and "叶绿体" not in line
+        # the same canvas, the same page again: what the browser said of it stands
+        rt.on_canvas_state({"canvas_id": b, "page": 0, "rev": 1, "visible": True, "seq": 2, "selection": "细胞膜",
+                            "view": cs._view_seq})
+        cs._view(host.canvas_board(rt.user_id, b), page=0, reason="tool", visible=True)
+        assert cs.state["selection"] == "细胞膜" and cs.state["rev"] == 1
+        await host.shutdown()
+
+    asyncio.run(run())
+
+
+def test_a_view_never_goes_out_before_the_boards_it_is_about(tmp_path):
+    async def run():
+        rt, host, hub, be, _ = canvas_stack(tmp_path)
+        cs = rt.canvas_session
+        cid = await make_canvas(rt, host, be, ["是什么", "光反应"])
+        # a client that names no user, and the first turn's reply already turns the page (its words are heard
+        # early, or the reply model calls the tool): the panel has not heard of any canvas yet
+        ctl = _Ctl(rt)
+        assert cs.control("goto", 2)["status"] == "ok"
+        await ctl._canvas_push_views()
+        assert [k for k, _ in ctl.events] == ["canvas.boards", "canvas.view"]
+        assert ctl.events[0][1]["boards"][0]["canvas_id"] == cid and ctl.events[1][1]["page"] == 1
+        cs.control("goto", 1)
+        await ctl._canvas_push_views()
+        assert [k for k, _ in ctl.events] == ["canvas.boards", "canvas.view", "canvas.view"]   # the boards once
         await host.shutdown()
 
     asyncio.run(run())

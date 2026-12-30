@@ -1191,6 +1191,7 @@ class AgentTaskHost:
 
     def _fail_task(self, owner_id: str, task_id: str, why: str, *, reason: str | None = None) -> None:
         st = self._owner(owner_id)
+        owner_id = st.owner_id                       # (as in stop_task)
         cur = st.ledger.get(task_id)
         if cur is None or cur.done:
             return
@@ -1350,12 +1351,14 @@ class AgentTaskHost:
         return live[-1] if live else None
 
     def _canvas_task_now(self, owner_id: str, t: Task, source: str) -> Task | None:
-        """Asked to stop the finished task ``t``: the task to stop instead, if ``t`` stands for a canvas that
-        another task is at work on. The reply model and the user know a canvas by its id, which is the id of its
-        first task; a change is carried out by a later task whose id they are never shown. (The panel names tasks
-        one by one: there a finished row is a finished row.)"""
+        """Asked to stop ``t``: the task to stop instead, if ``t`` is a task of a canvas that is over or on its
+        way out (finished, stopped, or replaced by the turn that carries out a change and not yet reported as
+        ended) while another task is at work on that canvas. "Stop it" is said of the canvas: the reply model and
+        the user know it by the id of its first task, or by the id a change was accepted under, and the task that
+        writes it now is one whose id they were never shown. (The panel names tasks one by one: there a row is a
+        row.)"""
         cid = t.meta.get("canvas_id")
-        if self.canvas is None or source == "panel" or not t.done or not cid or t.task_id != cid:
+        if self.canvas is None or source == "panel" or not cid or not (t.done or t.meta.get("stop_requested")):
             return None
         live = self._canvas_live(owner_id, cid)
         return live if live is not None and live.task_id != t.task_id else None
@@ -1484,6 +1487,11 @@ class AgentTaskHost:
         b = self.canvas.get(owner_id, cid) if cid else None
         if b is None:
             return
+        live = self._canvas_live(owner_id, cid)
+        if live is not None and live.task_id != task.task_id:
+            # ``task`` is not what writes the canvas any more (it was replaced, and its end is reported late or it
+            # is stopped once more): what waits there waits on the task that took its place
+            return
         self._canvas_steers.take((owner_id, cid))
         if b.mark_steers([s.seq for s in b.pending_steers()], "dropped", self.clock()):
             self.canvas.save(b)
@@ -1583,12 +1591,13 @@ class AgentTaskHost:
 
     async def stop_task(self, owner_id: str, task_id: str, source: str) -> dict[str, Any]:
         st = self._owner(owner_id)
+        owner_id = st.owner_id                       # (the name the owner is kept under: the canvas is read by it)
         t = st.ledger.get(task_id)
         if t is None:
             return {"status": "not_found", "task_id": task_id}
-        live = self._canvas_task_now(st.owner_id, t, source)     # harness/canvas
+        live = self._canvas_task_now(owner_id, t, source)        # harness/canvas
         if live is not None:
-            return {**await self.stop_task(owner_id, live.task_id, source), "canvas_id": t.task_id}
+            return {**await self.stop_task(owner_id, live.task_id, source), "canvas_id": t.meta["canvas_id"]}
         if t.done:
             # Remove any buffered undelivered result for this task
             before = len(st.pending_results)

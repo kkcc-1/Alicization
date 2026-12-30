@@ -170,11 +170,14 @@ class CanvasSession:
         self._views.append(ev)
         # what is shown follows at once, so a second command before the browser's next report still adds up
         st = dict(self.state or {"title": "", "headings": [], "selection": "", "focus": None, "mode": "main", "rev": None})
+        other = st.get("canvas_id") != b.canvas_id
         st["canvas_id"] = b.canvas_id
         if visible is not None:
             st["visible"] = visible
-        if page is not None and page != st.get("page"):
-            st.update(page=page, title="", headings=[], selection="", focus=None)
+        if other or (page is not None and page != st.get("page")):
+            # another page, or another canvas (at the same place, too): what the browser read off the page it
+            # showed before is not about this one. Its next report says what is.
+            st.update(page=page, title="", headings=[], selection="", focus=None, rev=None)
         self.state = st
         self.rt._changed("canvas_view")
 

@@ -180,6 +180,7 @@ class CanvasHub:
         if b is None:
             return []
         before = b.revision
+        notes = [(p.page_id, list(p.notes)) for p in b.pages]
         now = self.clock()
         if res.title:
             b.set_title(res.title, now)
@@ -191,7 +192,8 @@ class CanvasHub:
                 out.append(pub)
             # (else it is as it was, or a page the user removed that the list still names: the list of this same
             # scan was put on the board just above, so there is no "not on the board yet" to wait for)
-        if b.revision != before:
+        if b.revision != before or [(p.page_id, list(p.notes)) for p in b.pages] != notes:
+            # (what she is to say about a page is not shown, so it moves no revision: it is kept all the same)
             self.save(b)
         return out
 

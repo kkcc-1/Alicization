@@ -220,6 +220,25 @@ def _hub(tmp_path, **cfg) -> CanvasHub:
     return CanvasHub({"enabled": True, **cfg}, root=str(tmp_path / "ws" / "canvas"), store_dir=str(tmp_path / "store"))
 
 
+def test_notes_changed_and_nothing_else_are_kept_over_a_restart(tmp_path):
+    kw = {"root": str(tmp_path / "ws" / "canvas"), "store_dir": str(tmp_path / "store"), "state_path": str(tmp_path / "s.sqlite3")}
+    hub = CanvasHub({"enabled": True}, **kw)
+    b, d = hub.create("u1", "c1", "Deck")
+    pages = [{"file": "page-1.html", "title": "是什么", "notes": ["第一条"]}]
+    write(os.path.join(d, "manifest.json"), json.dumps({"title": "光合作用", "pages": pages}))
+    write(os.path.join(d, "page-1.html"), PAGE.format(title="是什么", body="<p>…</p>"))
+    hub.scan("u1", "c1", final=True)
+    assert b.pages[0].ready and b.pages[0].notes == ["第一条"]
+    # the agent rewrites what she is to say about the page; the page, its title and its place stay as they are
+    rev = b.revision
+    pages[0]["notes"] = ["第一条，改过", "第二条"]
+    write(os.path.join(d, "manifest.json"), json.dumps({"title": "光合作用", "pages": pages}))
+    hub.scan("u1", "c1", final=True)
+    assert b.pages[0].notes == ["第一条，改过", "第二条"] and b.revision == rev      # nothing the panel shows changed
+    again = CanvasHub({"enabled": True}, **kw).get("u1", "c1")
+    assert again is not b and again.pages[0].notes == ["第一条，改过", "第二条"]
+
+
 def test_no_name_of_an_owner_or_a_canvas_leads_out_of_the_roots(tmp_path):
     hub = _hub(tmp_path)
     for owner, cid in (("..", "c1"), (".", "c1"), ("u1", ".."), ("u1", "."), ("../..", "c1"), ("", "")):

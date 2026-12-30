@@ -114,7 +114,14 @@ class CanvasHooks:
         cs = getattr(self.harness, "canvas_session", None) if self._canvas_on() else None
         if cs is None or self.closed:
             return
-        for ev in cs.drain_views():
+        evs = cs.drain_views()
+        if evs and not getattr(self, "_canvas_whose", False):
+            # a view for a client that has named no user: they are talking by now (a command of their first turn
+            # heard early, a tool call of its reply), so they are who the server takes them for. Their boards go
+            # first: the panel drops a view of a canvas it has not heard of.
+            self._canvas_whose = True
+            await self._canvas_push()
+        for ev in evs:
             await self._emit("canvas.view", **ev)
 
     def _canvas_tick(self) -> None:

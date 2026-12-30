@@ -419,3 +419,71 @@ def test_a_canvas_stopped_by_its_id_stops_the_task_that_writes_it_now(tmp_path):
         await host.shutdown()
 
     asyncio.run(run())
+
+
+def test_stopping_a_canvas_means_whatever_writes_it_now_whichever_of_its_tasks_is_named(tmp_path):
+    async def run():
+        rt, host, hub, be, _ = canvas_stack(tmp_path)
+        cid = await make_canvas(rt, host, be, TITLES, ready=1)
+        b, sid = host.canvas_board(rt.user_id, cid), be.prompts[0]["session"]
+        # a backend that takes its time to say a cancelled turn is over
+        held, emit = [], be.emit
+        be.emit = lambda ev: held.append(ev) if ev.type == "turn_error" else emit(ev)
+        task = lambda tid: host.get_task(rt.user_id, tid)                           # noqa: E731
+
+        host.submit_handoff(rt.user_id, "把所有标题改成蓝色", task_id=cid)
+        _page(be, 2, "光反应")
+        await until(lambda: len(be.prompts) == 2)
+        second = b.active_task
+        # the first task was replaced and is still on its way out; a further change waits on the second
+        assert second != cid and not task(cid).done and task(cid).meta["stop_requested"] == "replace"
+        host.submit_handoff(rt.user_id, "再加一页总结", task_id=cid)
+        assert b.steers[1].state == "pending"
+
+        # the panel names tasks one by one: a stop on the first task's row is about that task. What waits on the
+        # canvas waits on the task that replaced it, and is not taken away with it ...
+        await host.stop_task(rt.user_id, cid, "panel")
+        assert b.steers[1].state == "pending" and task(second).status == "running"
+        assert not task(second).meta.get("stop_requested")
+        # ... nor when the first task's end is reported at last
+        while held:
+            emit(held.pop(0))
+        await until(lambda: task(cid).done)
+        await asyncio.sleep(0.05)
+        assert b.steers[1].state == "pending" and task(second).status == "running"
+
+        # the change is carried out by a third task; the second is on its way out now
+        _page(be, 3, "暗反应")
+        await until(lambda: len(be.prompts) == 3)
+        third = b.active_task
+        assert third not in (cid, second) and not task(second).done and task(second).meta["stop_requested"] == "replace"
+        # "stop it", with the id the reply model was given for the canvas or for its change: the task at work now
+        for named in (second, cid):
+            assert host._canvas_task_now(rt.user_id, task(named), "voice").task_id == third, named
+            assert host._canvas_task_now(rt.user_id, task(named), "panel") is None
+        s = await host.stop_task(rt.user_id, second, "voice")
+        assert s["task_id"] == third and s["canvas_id"] == cid and b.steers[1].state == "applied"
+        assert be.cancels[-1] == (sid, be.prompts[2]["job"]) and task(third).meta["stop_requested"] == "voice"
+        assert task(second).meta["stop_requested"] == "replace"                     # (left as it was)
+        while held:
+            emit(held.pop(0))
+        await until(lambda: task(third).done and task(second).done)
+        assert len(be.prompts) == 3
+        await host.shutdown()
+
+    asyncio.run(run())
+
+
+def test_a_change_waiting_for_an_owner_without_a_name_is_dropped_with_the_task_too(tmp_path):
+    async def run():
+        rt, host, hub, be, _ = canvas_stack(tmp_path)
+        cid = host.submit_handoff("", "pages", title="Deck", deliverable="canvas")["canvas_id"]
+        await until(lambda: be.prompts)
+        assert host.submit_handoff("", "标题改成蓝色", task_id=cid)["status"] == "accepted"
+        b = host.canvas_board("", cid)
+        assert b.steers[0].state == "pending"
+        await host.stop_task("", cid, "voice")
+        assert b.steers[0].state == "dropped"                 # not left waiting, with a timer that would start it
+        await host.shutdown()
+
+    asyncio.run(run())
