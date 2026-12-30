@@ -24,6 +24,7 @@ ENDED = ("completed", "failed", "cancelled")       # a canvas whose work is over
 MAX_PLAN = 24
 MAX_MILESTONES = 64
 MAX_STEERS = 16
+STEER_CHARS = 8000        # a change request as the agent gets it: far more than is said in one turn
 TITLE_CHARS = 80
 TEXT_CHARS = 200
 
@@ -73,10 +74,11 @@ class Page:
 @dataclass
 class Steer:
     seq: int
-    text: str
+    text: str                       # what was asked, in short: for the panel and the progress line
     at: float
     state: str = "pending"
     task_id: str | None = None      # the revision turn that carried it, once applied
+    instruction: str = ""           # the whole request as the agent gets it ("" on an older board: ``text`` is it)
 
 
 @dataclass
@@ -219,9 +221,12 @@ class Board:
         self._bump(at)
         return p
 
-    def add_steer(self, text: str, at: float) -> Steer:
+    def add_steer(self, text: str, at: float, asked: str | None = None) -> Steer:
+        """``text``: the request as the agent is to get it, kept whole (the caller may have put earlier turns in
+        front of it and the user's own words behind it). ``asked``: what was asked alone, when the caller has
+        it; the short form is made of that, else of the beginning of ``text``."""
         seq = (self.steers[-1].seq + 1) if self.steers else 1
-        s = Steer(seq, _short(text, 400), at)
+        s = Steer(seq, _short(asked or text, 400), at, instruction=str(text or "").strip()[:STEER_CHARS])
         self.steers.append(s)
         del self.steers[:-MAX_STEERS]
         self._bump(at)

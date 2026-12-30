@@ -585,3 +585,107 @@ def test_the_boards_go_out_before_a_view_of_them(tmp_path):
 
     asyncio.run(run())
 
+
+def test_the_next_page_is_the_one_after_this_page_wherever_this_page_is_by_then(tmp_path):
+    async def run():
+        # a page before this one is removed while its last point is being said: the next one is not skipped
+        rt, host, hub, be, floor, cid = await _deck(tmp_path / "a")
+        cs, b = rt.canvas_session, host.canvas_board(rt.user_id, cid)
+        cs.control("present", 2)
+        n = _speaking(rt, cs.lecture_tick())
+        assert _at(n) == (2, 1) and len(b.pages[1].notes) == 1
+        b.delete_page(0, floor.now())
+        _settle(rt, n)
+        assert cs.lecture.state == "playing" and cs.lecture.cur.page_id == b.pages[1].page_id
+        floor.t += 2.0
+        n = cs.lecture_tick()
+        assert n is not None and n.envelope["payload"]["page_title"] == TITLES[2] and _at(n) == (2, 1)
+        await host.shutdown()
+
+        # a page is put in before this one: the page that was just told is not told again
+        rt, host, hub, be, floor, cid = await _deck(tmp_path / "b")
+        cs, b = rt.canvas_session, host.canvas_board(rt.user_id, cid)
+        cs.control("present", 2)
+        n = _speaking(rt, cs.lecture_tick())
+        rows = [{"file": p.file, "title": p.title, "notes": p.notes} for p in b.pages]
+        b.sync_pages([{"file": "page-0.html", "title": "前言"}] + rows, floor.now())
+        assert [p.title for p in b.pages] == ["前言"] + TITLES
+        _settle(rt, n)
+        floor.t += 2.0
+        n = cs.lecture_tick()
+        assert n is not None and n.envelope["payload"]["page_title"] == TITLES[2] and _at(n) == (4, 1)
+        await host.shutdown()
+
+    asyncio.run(run())
+
+
+def test_a_page_turned_to_is_known_by_what_page_it_is_not_by_its_place(tmp_path):
+    async def run():
+        # held on page 2; page 1 is removed; the user turns to what is now the second page (another page)
+        rt, host, hub, be, floor, cid = await _deck(tmp_path / "a")
+        cs, b = rt.canvas_session, host.canvas_board(rt.user_id, cid)
+        lec = cs.lecture
+        cs.control("present", 2)
+        cs.control("pause")
+        second, third = b.pages[1].page_id, b.pages[2].page_id
+        b.delete_page(0, floor.now())
+        assert lec.cur.page_id == second and lec.cur.index == 1 and b.pages[1].page_id == third
+        assert lec.jump(b, 1) and lec.cur.page_id == third and lec.state == "paused"
+        await host.shutdown()
+
+        # held half-way through page 3; page 1 is removed; the user looks at page 3 where it is now: nothing of
+        # what was told is forgotten
+        rt, host, hub, be, floor, cid = await _deck(tmp_path / "b")
+        cs, b = rt.canvas_session, host.canvas_board(rt.user_id, cid)
+        lec = cs.lecture
+        cs.control("present", 3)
+        _settle(rt, _speaking(rt, cs.lecture_tick()))
+        cs.control("pause")
+        assert (lec.cur.index, lec.cur.beat) == (2, 1) and lec.page_no(b) == 3
+        b.delete_page(0, floor.now())
+        assert lec.cur.index == 2 and lec.page_no(b) == 2      # the reminder names the page where it is now
+        assert "讲解停在第 2 页" in cs.reminder("zh", "t9")
+        assert not lec.jump(b, 1) and (lec.cur.index, lec.cur.beat) == (1, 1) and lec.cur.page_id == b.pages[1].page_id
+        assert not lec.jump(b, 7)                              # no such page
+        await host.shutdown()
+
+        # held on page 2; page 1 goes, then page 2 itself: it goes on with the page that took page 2's place
+        rt, host, hub, be, floor, cid = await _deck(tmp_path / "c")
+        cs, b = rt.canvas_session, host.canvas_board(rt.user_id, cid)
+        lec = cs.lecture
+        cs.control("present", 2)
+        cs.control("pause")
+        b.delete_page(0, floor.now())
+        assert cs.lecture_tick() is None and lec.state == "paused" and lec.cur.index == 0
+        b.delete_page(0, floor.now())
+        cs.control("resume")
+        floor.t += 2.0
+        n = cs.lecture_tick()
+        assert n is not None and n.envelope["payload"]["page_title"] == TITLES[2] and _at(n) == (1, 1)
+        await host.shutdown()
+
+    asyncio.run(run())
+
+
+def test_the_words_of_a_turn_are_wanted_early_while_a_walkthrough_is_on(tmp_path):
+    async def run():
+        # commands off: a "stop" said while she tells the pages is still held before the reply is written
+        rt, host, hub, be, floor, cid = await _deck(tmp_path / "a", canvas={"commands": {"enabled": False}})
+        ctl = _Ctl(rt)
+        assert not ctl._canvas_early_text()
+        rt.canvas_session.control("present", 1)
+        assert ctl._canvas_early_text()
+        rt.canvas_session.control("hide")
+        assert not rt.canvas_session.lecture.active() and not ctl._canvas_early_text()
+        await host.shutdown()
+        rt, host, hub, be, floor, cid = await _deck(tmp_path / "b")
+        assert _Ctl(rt)._canvas_early_text()                   # commands on: always
+        await host.shutdown()
+        rt.canvas_on = False
+        assert not _Ctl(rt)._canvas_early_text()
+        # the one place that asks the brain for the early transcript goes by it
+        src = open(os.path.join(os.path.dirname(__file__), "..", "src", "alicization", "core", "controller.py"),
+                   encoding="utf-8").read()
+        assert "patch_canvas = self._canvas_early_text()" in src
+
+    asyncio.run(run())

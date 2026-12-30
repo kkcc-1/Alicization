@@ -193,11 +193,8 @@ class CanvasHub:
             pub = b.publish_page(pf.file, pf.digest, len(pf.data), now, title=pf.title)
             if pub is not None:
                 out.append(pub)
-            elif not any(x.file == pf.file for x in b.pages):
-                with self._scan_lock((owner, canvas_id)):
-                    w = self._watchers.get((owner, canvas_id))
-                    if w is not None:
-                        w.forget(pf.file)      # not on the board (yet): offer it again on a later scan
+            # (else it is as it was, or a page the user removed that the list still names: the list of this same
+            # scan was put on the board just above, so there is no "not on the board yet" to wait for)
         if b.revision != before:
             self.save(b)
         return out

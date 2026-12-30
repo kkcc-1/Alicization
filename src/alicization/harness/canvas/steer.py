@@ -56,9 +56,14 @@ def _screen_lines(board: Board, screen: dict[str, Any] | None) -> list[str]:
     return [line]
 
 
+def _requests(steers: list[Steer]) -> list[str]:
+    """What each of ``steers`` asks, whole (the short form on the board is for the panel, not for the agent)."""
+    return [t for t in (s.instruction or s.text for s in steers) if t]
+
+
 def wrap_instruction(board: Board, steers: list[Steer], screen: dict[str, Any] | None = None) -> str:
     """The instruction of the turn that carries out ``steers`` (in the order they were asked)."""
-    asked = [s.text for s in steers if s.text]
+    asked = _requests(steers)
     out = ["[Canvas] The user asked for a change to the pages in this directory, which are shown live to them."]
     if len(asked) == 1:
         out.append(f"What the user asked: {asked[0]}")
@@ -83,7 +88,7 @@ def wrap_instruction(board: Board, steers: list[Steer], screen: dict[str, Any] |
 
 def fold_instruction(instruction: str, steers: list[Steer]) -> str:
     """``instruction`` of a turn that has not begun, with the change requests that came in the meantime."""
-    asked = [s.text for s in steers if s.text]
+    asked = _requests(steers)
     if not asked:
         return instruction
     lines = ["[Canvas] Before you began, the user added the following. It wins where it disagrees with the above; "

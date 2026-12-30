@@ -643,6 +643,7 @@ class AgentTaskHost:
         cwd: str | None = None,
         deliverable: str | None = None,
         screen: dict[str, Any] | None = None,
+        asked: str | None = None,
         _steered: bool = False,
 ) -> dict[str, Any]:
         """Accept a new background task OR append/replace in an existing task's ACP session.
@@ -694,7 +695,7 @@ class AgentTaskHost:
             if existing.meta.get("canvas_id") and self.canvas is not None and not _steered:
                 return self._canvas_steer(owner_id, existing, backend, instruction, replace=replace, title=title,
                                           screen=screen, origin_turn=origin_turn, origin_session=origin_session,
-                                          batch_id=batch_id)
+                                          batch_id=batch_id, asked=asked)
             follow_tid = self._mint_task_id()
             eff_title = (title or instruction).strip()[:60]
             if replace and existing.meta.get("session_id"):
@@ -1353,14 +1354,15 @@ class AgentTaskHost:
 
     def _canvas_steer(self, owner_id: str, existing: Task, backend: Any, text: str, *, replace: bool,
                       title: str | None, screen: dict[str, Any] | None, origin_turn: str | None,
-                      origin_session: str | None, batch_id: str | None) -> dict[str, Any]:
-        """A change request for a canvas (harness/canvas/steer.py says when it is carried out)."""
+                      origin_session: str | None, batch_id: str | None, asked: str | None = None) -> dict[str, Any]:
+        """A change request for a canvas (harness/canvas/steer.py says when it is carried out). ``text`` goes to
+        the agent whole; ``asked`` is the request alone, for the board's short form of it."""
         cid = existing.meta["canvas_id"]
         b = self.canvas.get(owner_id, cid)
         if b is None:
             return {"status": "not_found", "error": f"unknown canvas {cid!r}"}
         key = (owner_id, cid)
-        s = b.add_steer(text, self.clock())
+        s = b.add_steer(text, self.clock(), asked=asked)
         w = self._canvas_steers.note(key, anchor=existing.task_id, screen=screen, title=title, origin_turn=origin_turn,
                                      origin_session=origin_session, batch_id=batch_id)
         cur = self._canvas_live(owner_id, cid)

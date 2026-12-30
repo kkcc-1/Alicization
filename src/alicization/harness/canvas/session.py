@@ -453,7 +453,8 @@ class CanvasSession:
         lec = self.lecture
         if lec.canvas_id and (hit is None or hit["action"] not in LECTURE_ACTIONS):
             # where the walkthrough stands, so the reply neither goes on with it by itself nor forgets it
-            notes.append(note_text(lang, "lecture_held" if lec.state == "paused" else "lecturing", page=lec.cur.index + 1))
+            notes.append(note_text(lang, "lecture_held" if lec.state == "paused" else "lecturing",
+                                   page=lec.page_no(self._board(lec.canvas_id))))
         if hit is not None:
             notes.append(note_text(lang, hit["note"], **hit["vars"]))
         b = (self._board(hit.get("canvas_id")) if hit is not None else None) or self.shown() \

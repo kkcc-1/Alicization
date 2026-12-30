@@ -385,11 +385,10 @@ def test_it_writes_no_more_pages_than_the_canvas_shows(tmp_path):
 
 
 def test_what_was_added_before_the_turn_began_is_part_of_the_request():
-    class S:
-        def __init__(self, text):
-            self.text = text
+    from alicization.harness.canvas.board import Steer
 
-    text = fold_instruction(f"讲讲光合作用\n\n{contract(['chart'])}", [S("做成深色的"), S("只要三页")])
+    steers = [Steer(1, "做成深色的", 0.0), Steer(2, "只要三页", 0.0, instruction="只要三页")]
+    text = fold_instruction(f"讲讲光合作用\n\n{contract(['chart'])}", steers)
     b = brief_of(text)
     assert b.startswith("讲讲光合作用\n\n") and "1. 做成深色的\n2. 只要三页" in b
     assert "[Canvas rules]" not in b and "manifest.json" not in b
@@ -420,6 +419,39 @@ def test_only_a_whole_document_counts_as_a_page(tmp_path):
         await be.close(), await be2.close()
 
     asyncio.run(run())
+
+
+def test_it_reads_and_writes_plain_files_of_its_directory_only(tmp_path):
+    import itertools
+
+    d = tmp_path / "canvas"
+    d.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    deck = {"title": "Deck", "style": "", "brief": "", "next_page": 2,
+            "pages": [{"file": "page-1.html", "title": "一", "notes": []}]}
+    (outside / "manifest.json").write_text(json.dumps(deck), encoding="utf-8")
+    (outside / "secret.html").write_text(HTML.format(t="SECRET", mark="not for the model"), encoding="utf-8")
+    be = _runner(Endpoint())
+
+    # a link under the list's name, or under a page's, is not followed: neither is read
+    os.symlink(str(outside / "manifest.json"), str(d / "manifest.json"))
+    assert read_manifest(str(outside)) is not None and read_manifest(str(d)) is None
+    os.symlink(str(outside / "secret.html"), str(d / "page-1.html"))
+    msgs = be._page_messages(deck, deck["pages"][0], ["make it blue"], str(d), rewrite=True)
+    assert "SECRET" not in json.dumps(msgs, ensure_ascii=False)
+    os.unlink(d / "page-1.html")
+    (d / "page-1.html").write_text(HTML.format(t="一", mark="as it is"), encoding="utf-8")
+    msgs = be._page_messages(deck, deck["pages"][0], ["make it blue"], str(d), rewrite=True)
+    assert "as it is" in json.dumps(msgs, ensure_ascii=False)              # the page itself is shown, as before
+
+    # a link standing where the next temporary file would be: nothing is written through it
+    be._seq = itertools.count(7)
+    os.symlink(str(outside / "written.html"), str(d / f"page-2.html.{os.getpid()}.7.tmp"))
+    with pytest.raises(FileExistsError):
+        be._write(str(d), "page-2.html", b"<html></html>")
+    assert not (outside / "written.html").exists() and not (d / "page-2.html").exists()
+    assert be._write(str(d), "page-2.html", b"<html></html>") == str(d / "page-2.html")   # the next name is free
 
 
 def test_a_failed_page_ends_the_turn_and_the_finished_pages_stay(tmp_path):

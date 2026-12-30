@@ -70,8 +70,9 @@ def agent_tools(rt: "HarnessRuntime") -> list[Tool]:
                 origin_session=ctx.session_id,
                 batch_id=batch_id,
                 **({"deliverable": deliverable} if deliverable is not None else {}),
-                # harness/canvas: a change to a canvas takes along what the user was looking at when they asked
-                **({"screen": rt.canvas_session.state} if args.get("task_id")
+                # harness/canvas: a change to a canvas takes along what the user was looking at when they asked,
+                # and the request alone (the board shows that, not the earlier turns put in front of it above)
+                **({"screen": rt.canvas_session.state, "asked": args["instruction"].strip()} if args.get("task_id")
                    and getattr(rt, "canvas_session", None) is not None else {}),
 )
             st = r.get("status")

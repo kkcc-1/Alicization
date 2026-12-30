@@ -354,6 +354,65 @@ def test_a_scan_under_way_when_the_turn_ends_is_published_before_the_last_one(tm
     asyncio.run(run())
 
 
+def test_a_removed_page_the_list_still_names_is_read_once_not_at_every_look(tmp_path):
+    hub = _hub(tmp_path)
+    b, d = hub.create("u1", "c1", "Deck")
+    write(os.path.join(d, "manifest.json"), json.dumps({"title": "Deck", "pages": [
+        {"file": "page-1.html", "title": "一"}, {"file": "page-2.html", "title": "二"}]}))
+    for i in (1, 2):
+        write(os.path.join(d, f"page-{i}.html"), PAGE.format(title=str(i), body=""))
+    hub.scan("u1", "c1", final=True)
+    assert [p.ready for p in b.pages] == [True, True]
+    assert hub.delete_page("u1", "c1", 0).file == "page-1.html"
+    # its agent does not know and writes that page once more
+    write(os.path.join(d, "page-1.html"), PAGE.format(title="1", body="<p>again</p>"))
+    looks = []
+    for _ in range(12):
+        looks.append([pf.file for pf in hub.scan_io("u1", "c1").finished])
+        for res in hub.take_scans("u1", "c1"):
+            hub.apply("u1", "c1", res)
+    assert sum(x == ["page-1.html"] for x in looks) == 1 and sum(bool(x) for x in looks) == 1, looks
+    assert [p.file for p in b.pages] == ["page-2.html"]
+
+    # the same after a restart: a new watcher reads the removed page once and leaves it at that
+    hub2 = CanvasHub({"enabled": True}, root=hub.root, store_dir=hub.store.root)
+    hub2._boards[("u1", "c1")] = b
+    looks = []
+    for _ in range(6):
+        looks.append([pf.file for pf in hub2.scan_io("u1", "c1", final=True).finished])
+        for res in hub2.take_scans("u1", "c1"):
+            hub2.apply("u1", "c1", res)
+    assert sum("page-1.html" in x for x in looks) == 1, looks
+
+
+def test_a_file_swapped_for_a_link_after_it_was_checked_is_not_read(tmp_path, monkeypatch):
+    d = tmp_path / "canvas"
+    d.mkdir()
+    secret = tmp_path / "secret.html"
+    secret.write_text(PAGE.format(title="SECRET", body="<p>not for the canvas</p>"), encoding="utf-8")
+    listing = tmp_path / "list.json"
+    listing.write_text(json.dumps({"title": "SECRET", "pages": [{"file": "page-1.html", "title": "x"}]}))
+    page, manifest = d / "page-1.html", d / "manifest.json"
+    write(str(page), PAGE.format(title="one", body=""))
+    write(str(manifest), json.dumps({"title": "Deck", "pages": [{"file": "page-1.html", "title": "one"}]}))
+    as_checked = {str(page): os.lstat(page), str(manifest): os.lstat(manifest)}
+    real = os.lstat
+    # between the check and the reading, both become links to files outside the directory
+    for path, target in ((page, secret), (manifest, listing)):
+        os.unlink(path)
+        os.symlink(str(target), str(path))
+    monkeypatch.setattr(os, "lstat", lambda p, *a, **kw: as_checked.get(str(p)) or real(p, *a, **kw))
+    res = CanvasWatcher(str(d)).scan(final=True)
+    assert res.finished == [] and res.title != "SECRET"
+
+    # a pipe put there is not waited on either
+    monkeypatch.undo()
+    os.unlink(page)
+    os.mkfifo(page)
+    monkeypatch.setattr(os, "lstat", lambda p, *a, **kw: as_checked.get(str(p)) or real(p, *a, **kw))
+    assert CanvasWatcher(str(d)).scan(final=True).finished == []
+
+
 # ---------------------------------------------------------------------------------------------- render
 def test_render_puts_the_policy_first_and_inlines_only_known_libraries():
     raw = ('<!DOCTYPE html><html><head><script src="https://evil.example/x.js"></script></head><body><h1>Hi</h1>'

@@ -39,7 +39,7 @@ from typing import Any
 
 from alicization.harness.backends.types import (BackendCapabilities, BackendEvent, BackendSession, PermissionDetails,
                                                  Receipt)
-from alicization.harness.canvas.artifacts import MANIFEST, _safe_name
+from alicization.harness.canvas.artifacts import MANIFEST, MANIFEST_BYTES, _safe_name, read_plain
 from alicization.harness.canvas.board import normalize_notes
 from alicization.harness.llm import ChatClient, LLMConfig, parse_json
 
@@ -145,10 +145,12 @@ def next_page_no(directory: str, deck: dict[str, Any] | None = None) -> int:
 def read_manifest(directory: str) -> dict[str, Any] | None:
     """The deck as it is on disk: {"title", "style", "brief", "next_page", "pages": [{"file", "title", "notes"}]},
     or None."""
+    raw = read_plain(os.path.join(directory, MANIFEST), MANIFEST_BYTES)       # (a plain file, as the watcher reads it)
+    if raw is None or len(raw) > MANIFEST_BYTES:
+        return None
     try:
-        with open(os.path.join(directory, MANIFEST), encoding="utf-8") as f:
-            d = json.load(f)
-    except (OSError, ValueError):
+        d = json.loads(raw.decode("utf-8", "replace"))
+    except ValueError:
         return None
     if not isinstance(d, dict) or not isinstance(d.get("pages"), list):
         return None
@@ -455,11 +457,11 @@ class CanvasRunnerBackend:
         if requests:
             parts.append("What the user asked for since (a later line wins over an earlier one):\n" + _numbered(requests))
         if rewrite:
-            with contextlib.suppress(OSError), open(os.path.join(directory, page["file"]), encoding="utf-8") as f:
-                now = f.read(KEEP_CHARS + 1)
-                if now and len(now) <= KEEP_CHARS:
-                    parts.append("The page as it is now. Change only what the request is about and keep the rest:\n"
-                                 + now)
+            # (a plain file only: what stands under a page's name is never followed out of the directory)
+            raw = read_plain(os.path.join(directory, page["file"]), KEEP_CHARS * 4)
+            now = raw.decode("utf-8", "replace") if raw else ""
+            if now and len(now) <= KEEP_CHARS:
+                parts.append("The page as it is now. Change only what the request is about and keep the rest:\n" + now)
         return [{"role": "system", "content": PAGE_SYSTEM.format(libs=self.libs)},
                 {"role": "user", "content": "\n\n".join(parts)}]
 
@@ -477,8 +479,10 @@ class CanvasRunnerBackend:
             raise ValueError(f"not a page file name: {filename!r}")
         final = os.path.join(directory, filename)
         tmp = f"{final}.{os.getpid()}.{next(self._seq)}.tmp"
+        # a file of this write's own making: never through whatever stands under that name already
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o666)
         try:
-            with open(tmp, "wb") as f:
+            with open(fd, "wb") as f:
                 f.write(data)
             os.replace(tmp, final)
         finally:

@@ -180,3 +180,44 @@ def test_canvas_control_shows_hides_turns_pages_and_runs_the_walkthrough(tmp_pat
 
     asyncio.run(run())
 
+
+def test_a_change_reaches_the_agent_whole_whatever_the_tool_put_before_it(tmp_path):
+    from alicization.harness.canvas.board import Board, Steer
+    from alicization.harness.canvas.steer import fold_instruction, wrap_instruction
+
+    async def run():
+        rt, host, hub, be, _ = canvas_stack(
+            tmp_path, harness={"background_agents": {"enabled": True, "handoff_recent_turns": 3}})
+        cid = await make_canvas(rt, host, be, ["是什么", "光反应"], ready=2)
+        sid = be.prompts[0]["session"]
+        be.finish(sid, "done")
+        await until(lambda: host.get_task(rt.user_id, cid).status == "completed")
+
+        # three long turns came before: the tool puts them in front of what is asked now
+        rt._user_texts = [f"その{i}、" + "光合成の話をもう少し詳しく聞きたいです。" * 12 for i in range(3)]
+        want = "二枚目の題を「光反応のしくみ」に変えて、最後に明反応と暗反応の比較表を一枚足して"
+        heard = "二枚目のタイトルを光反応のしくみにして、あと最後に比較の表を足してほしい"
+        _, r = await rt.registry.call("handoff", {"instruction": want, "task_id": cid}, _ctx(rt, "t2", heard=heard))
+        assert json.loads(r.content())["status"] == "accepted"
+        await until(lambda: len(be.prompts) == 2)
+        text = be.prompts[1]["text"]
+        assert "直近のユーザー発話の文脈" in text and text.index("直近") < text.index(want)
+        assert want in text and heard in text                      # ... and neither was cut off behind them
+        b = host.canvas_board(rt.user_id, cid)
+        # the panel and the progress line are given what was asked, not what was put before it
+        assert b.steers[-1].text == want and b.public()["steers"][-1]["text"] == want
+        assert [m.text for m in b.milestones if m.kind == "steer_applied"][-1] == want
+        again = Board.from_json(b.to_json())
+        assert again.steers[-1].instruction == b.steers[-1].instruction and want in again.steers[-1].instruction
+
+        # a caller that gives only one text: the agent gets all of it, the panel its beginning
+        long = "これまでの話。" * 120 + "最後のページを消して"
+        s = b.add_steer(long, 1.0)
+        assert s.instruction.endswith("最後のページを消して") and len(s.text) <= 400
+        assert "最後のページを消して" in wrap_instruction(b, [s]) and "最後のページを消して" in fold_instruction("x", [s])
+        # a board stored before requests kept their whole text
+        old = Steer(1, "色を青に", 0.0)
+        assert old.instruction == "" and "色を青に" in wrap_instruction(b, [old])
+        await host.shutdown()
+
+    asyncio.run(run())

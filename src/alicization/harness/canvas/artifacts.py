@@ -32,6 +32,7 @@ from typing import Any
 
 PAGE_EXTS = (".html", ".htm", ".svg")
 MANIFEST = "manifest.json"
+MANIFEST_BYTES = 256_000
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
 _TITLE = re.compile(rb"<title[^>]*>(.*?)</title>", re.I | re.S)
 _CLOSED = re.compile(rb"</(?:html|svg)\s*>\s*(?:<!--.*?-->\s*)*$", re.I | re.S)
@@ -83,6 +84,26 @@ def _safe_name(name: Any) -> str | None:
     return name
 
 
+def read_plain(path: str, limit: int) -> bytes | None:
+    """At most ``limit + 1`` bytes of the plain file at ``path``, or None. What is judged is the file that was
+    opened, not the name: a symbolic link put there after an earlier look is not followed, and a pipe or a device
+    is neither waited on nor read."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        with open(fd, "rb", closefd=False) as f:
+            return f.read(limit + 1)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
 class CanvasWatcher:
     def __init__(self, directory: str, *, max_pages: int = 30, max_page_bytes: int = 1_500_000,
                  update_settle_scans: int = 4):
@@ -96,21 +117,14 @@ class CanvasWatcher:
         self._published: dict[str, str] = {}             # file -> digest handed out in ``finished``
         self._manifest: dict[str, Any] | None = None     # the last manifest that parsed
 
-    def forget(self, file: str) -> None:
-        """The caller could not publish ``file`` (for example it is not on the board yet): offer it again."""
-        self._published.pop(file, None)
-        self._read.pop(file, None)
-
     def _read_manifest(self) -> dict[str, Any] | None:
-        path = os.path.join(self.directory, MANIFEST)
+        raw = read_plain(os.path.join(self.directory, MANIFEST), MANIFEST_BYTES)
+        if raw is None or len(raw) > MANIFEST_BYTES:
+            return self._manifest          # absent, too large or not a plain file: keep the last good one
         try:
-            st = os.lstat(path)
-            if not stat.S_ISREG(st.st_mode) or st.st_size > 256_000:
-                return self._manifest
-            with open(path, "rb") as f:
-                d = json.loads(f.read().decode("utf-8", "replace"))
-        except (OSError, ValueError):
-            return self._manifest          # absent or mid-write: keep the last good one
+            d = json.loads(raw.decode("utf-8", "replace"))
+        except ValueError:
+            return self._manifest          # mid-write: keep the last good one
         if isinstance(d, dict) and isinstance(d.get("pages"), list):
             self._manifest = d
         return self._manifest
@@ -175,11 +189,9 @@ class CanvasWatcher:
                 continue                                     # still being written (or first sight): a later scan
             if not final and self._read.get(name) == cur:
                 continue                                     # this exact file state was read already
-            try:
-                with open(path, "rb") as f:
-                    data = f.read(self.max_page_bytes + 1)
-            except OSError:
-                continue
+            data = read_plain(path, self.max_page_bytes)
+            if data is None:
+                continue                                     # gone, or no plain file any more since the look above
             self._read[name] = cur
             if len(data) > self.max_page_bytes or not _CLOSED.search(data[-4096:]):
                 if final:
@@ -272,5 +284,5 @@ def scoped_write(details: Any, directory: str) -> bool:
     return True
 
 
-__all__ = ["CONTRACT", "CanvasStore", "CanvasWatcher", "MANIFEST", "PAGE_EXTS", "PageFile", "Scan", "contract",
-           "scoped_write"]
+__all__ = ["CONTRACT", "CanvasStore", "CanvasWatcher", "MANIFEST", "MANIFEST_BYTES", "PAGE_EXTS", "PageFile", "Scan",
+           "contract", "read_plain", "scoped_write"]

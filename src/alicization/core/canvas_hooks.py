@@ -126,6 +126,12 @@ class CanvasHooks:
         cs = getattr(self.harness, "canvas_session", None) if self._canvas_on() else None
         return cs is not None and cs.lecture.active()
 
+    def _canvas_early_text(self) -> bool:
+        """Whether this turn's words are wanted before its reply is written (the controller then asks the brain
+        for its early transcript and patches the reminder): for a short spoken command, and, commands on or
+        off, for a "stop" said while she walks the user through the pages."""
+        return self._canvas_on() and (bool(self.harness.canvas_cfg["commands"]["enabled"]) or self._canvas_lecture_on())
+
     def _canvas_lecture_stop(self, turn_id: str, text: str) -> bool:
         """The user's "stop" while she walks them through the pages is for the walkthrough: it is held, and the
         work behind it (pages still being made) goes on."""

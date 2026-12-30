@@ -3617,11 +3617,10 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
             cur_text = next((h.text_for_model for h in reversed(self.session.history)
                              if h.role == "user" and h.turn_id == resp.turn_id and h.text), None)
         # the early transcript of this turn, to patch the reminder before the reply is written: for turn-bound
-        # memory retrieval, and for short spoken canvas commands (harness/canvas/session.py)
+        # memory retrieval, and for the canvas (core/canvas_hooks.py: a spoken command, a stop of a walkthrough)
         patch_retrieval = bool(self.harness is not None and self.harness.retrieval_cfg.get("turn_bound")
                                and self.harness._retrieval_on())
-        patch_canvas = bool(self.harness is not None and getattr(self.harness, "canvas_on", False)
-                            and self.harness.canvas_cfg["commands"]["enabled"])
+        patch_canvas = self._canvas_early_text()
         want_ctx_patch = (
             self.harness is not None and cont is None and resp.kind == "user" and cur_text is None
             and not gated and resp.ab is None and self._reply_transcripts

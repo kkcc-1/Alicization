@@ -123,6 +123,13 @@ class Lecture:
     def canvas_id(self) -> str | None:
         return self.cur.canvas_id if self.cur is not None and self.state not in ("idle", "done") else None
 
+    def page_no(self, board: Board | None) -> int:
+        """Where the page being told stands now, counted from 1 (pages before it may have come or gone since the
+        cursor last looked)."""
+        cur = self.cur
+        p = next((x for x in board.pages if x.page_id == cur.page_id), None) if board is not None else None
+        return (p.index if p is not None else cur.index) + 1
+
     def reset(self) -> None:
         self.state, self.cur = "idle", None
 
@@ -157,7 +164,15 @@ class Lecture:
     def jump(self, board: Board, index: int) -> bool:
         """The user turned to another page of the canvas being told: the walkthrough follows them there."""
         cur = self.cur
-        if cur is None or self.state in ("idle", "done") or board.canvas_id != cur.canvas_id or index == cur.index:
+        if cur is None or board is None or self.state in ("idle", "done") or board.canvas_id != cur.canvas_id:
+            return False
+        p = board.page(index)
+        if p is None:
+            return False
+        if p.page_id == cur.page_id:
+            # the page being told, wherever it stands by now (pages before it may have come or gone since the
+            # cursor last looked): nothing to begin anew
+            cur.index = p.index
             return False
         held = self.state == "paused"
         if not self._goto(board, index, None, cut=False):    # a page they chose: told from its top, nothing to pick up
@@ -169,7 +184,13 @@ class Lecture:
     def tick(self, board: Board | None, floor: Any) -> Beat | None:
         """Called when the floor is free and nothing else waits to be said. The beat to say now, or None."""
         cur = self.cur
-        if cur is None or self.state not in ("playing", "waiting"):
+        if cur is None:
+            return None
+        if board is not None:
+            # where its page stands is kept as the board has it, also while the walkthrough is held: should that
+            # page go, the one that takes its place is found by it
+            cur.index = next((x.index for x in board.pages if x.page_id == cur.page_id), cur.index)
+        if self.state not in ("playing", "waiting"):
             return None
         if board is None:
             self.reset()                              # the canvas is gone
@@ -284,7 +305,9 @@ class Lecture:
             cur.beat += 1
             p = next((x for x in board.pages if x.page_id == cur.page_id), None) if board is not None else None
             if p is None or (cur.beat >= len(beats_of(p)) and p.rev == cur.rev):
-                if not self._goto(board, cur.index + 1 if p is not None else cur.index, now):
+                # (after this page where it stands now: pages before it may have come or gone while it was told;
+                # a page that is gone left its place to the one that follows)
+                if not self._goto(board, p.index + 1 if p is not None else cur.index, now):
                     self.state = "done"
                     return
         else:
