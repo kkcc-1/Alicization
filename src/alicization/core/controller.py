@@ -3616,11 +3616,16 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
         if cur_text is None and resp.kind == "user":
             cur_text = next((h.text_for_model for h in reversed(self.session.history)
                              if h.role == "user" and h.turn_id == resp.turn_id and h.text), None)
+        # the early transcript of this turn, to patch the reminder before the reply is written: for turn-bound
+        # memory retrieval, and for short spoken canvas commands (harness/canvas/session.py)
+        patch_retrieval = bool(self.harness is not None and self.harness.retrieval_cfg.get("turn_bound")
+                               and self.harness._retrieval_on())
+        patch_canvas = bool(self.harness is not None and getattr(self.harness, "canvas_on", False)
+                            and self.harness.canvas_cfg["commands"]["enabled"])
         want_ctx_patch = (
             self.harness is not None and cont is None and resp.kind == "user" and cur_text is None
             and not gated and resp.ab is None and self._reply_transcripts
-            and bool(self.harness.retrieval_cfg.get("turn_bound"))
-            and self.harness._retrieval_on()
+            and (patch_retrieval or patch_canvas)
             and hasattr(und, "patch")
 )
         patch_wait_ms = 0.0
@@ -3770,9 +3775,10 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
                                 with contextlib.suppress(Exception):
                                     await und.patch(rid, reminder=reminder_base or "")
                             else:
-                                await self.harness.retrieve_for_turn(q_text, turn_id=resp.turn_id,
-                                                                     deadline_ms=patch_wait_ms)
-                                if self.cfg.perf_trace:
+                                if patch_retrieval:
+                                    await self.harness.retrieve_for_turn(q_text, turn_id=resp.turn_id,
+                                                                         deadline_ms=patch_wait_ms)
+                                if self.cfg.perf_trace and patch_retrieval:
                                     lr = getattr(self.harness, "last_retrieval", None) or {}
                                     mem = getattr(self.harness, "memory", None)
                                     ls = getattr(getattr(mem, "store", None), "last_search", None) or {}

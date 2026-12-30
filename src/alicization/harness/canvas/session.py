@@ -30,7 +30,6 @@ log = logging.getLogger(__name__)
 TOOL_ACTIONS = ("show", "hide", "goto", "next", "prev", "present", "pause", "resume")   # what the reply model may ask
 CONTROL_ACTIONS = (*TOOL_ACTIONS, "first", "last")                                      # + what a spoken command may
 _TURNS_KEPT = 64
-NOTE_CHARS = 200                                 # of the reminder line, for what commands did
 
 
 class CanvasSession:
@@ -47,6 +46,12 @@ class CanvasSession:
         self.lecture = "idle"                        # idle | playing | paused
         self.lecture_canvas: str | None = None
         self.events: list[dict[str, Any]] = []       # what commands did (newest last, bounded): for the session log
+
+    def reset(self) -> None:
+        """Another user from here on: nothing known about the previous one's screen or requests may stay."""
+        self.state, self._seq = None, -1
+        self._views.clear(), self._turns.clear(), self._pending.clear(), self._after.clear(), self.events.clear()
+        self.lecture, self.lecture_canvas = "idle", None
 
     # ------------------------------------------------------------------ boards
     @property
@@ -223,9 +228,15 @@ class CanvasSession:
             if self.floor is None:
                 return None                          # no way to tell that the user has finished: leave it to the model
             p = b.pages[index]
+            # "the user has not spoken since" counts from the end of this turn's own speech. When the words are
+            # only known late (at commit), the user may already be speaking again: then it is not done at all.
+            mark = self.floor.turn_speech_seq(turn_id)
+            if mark is not None and self.floor.speech_seq() != mark:
+                self._after.append({"origin": turn_id, "told": None, "key": "delete_dropped", "vars": {}})
+                return {"action": "delete", "canvas_id": b.canvas_id, "note": "delete_dropped", "vars": {}}
             self._pending = [x for x in self._pending if x["canvas_id"] != b.canvas_id or x["page_id"] != p.page_id]
             self._pending.append({"turn_id": turn_id, "canvas_id": b.canvas_id, "page_id": p.page_id,
-                                  "speech": self.floor.speech_seq(), "at": self.floor.now()})
+                                  "speech": self.floor.speech_seq() if mark is None else mark, "at": self.floor.now()})
             return {"action": "delete", "canvas_id": b.canvas_id, "note": "delete_pending", "pending": True,
                     "vars": {"page": index + 1, "title": p.title or "-"}}
         r = self.control(cmd.action, cmd.page, reason="command")
@@ -287,7 +298,7 @@ class CanvasSession:
         b = (self._board(hit.get("canvas_id")) if hit is not None else None) or self.shown()
         if b is None and notes:
             b = self._openable()
-        return screen_line(b, self.state, lang=lang, note="".join(notes)[:NOTE_CHARS] or None)
+        return screen_line(b, self.state, lang=lang, notes=notes)
 
     def _outcomes(self, turn_id: str | None) -> list[dict[str, Any]]:
         """What became of earlier deletions, for the first user turn after them (asked again for that turn: the

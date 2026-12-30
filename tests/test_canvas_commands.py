@@ -1,4 +1,4 @@
-"""Live Canvas, the user's side (AC-4): short spoken commands and the line about what is on screen."""
+"""Live Canvas, the user's side: short spoken commands and the line about what is on screen."""
 
 from __future__ import annotations
 
@@ -10,8 +10,8 @@ import pytest
 
 from alicization.core.canvas_hooks import CanvasHooks
 from alicization.harness.canvas.board import Board
-from alicization.harness.canvas.commands import (LINE_CHARS, CanvasCommand, page_number, parse_command,
-                                                 sanitize_state, screen_line)
+from alicization.harness.canvas.commands import (LINE_CHARS, LINE_CHARS_LATIN, NOTES, CanvasCommand, note_text,
+                                                 page_number, parse_command, sanitize_state, screen_line)
 
 from canvas_fakes import canvas_stack, make_canvas, until
 
@@ -100,7 +100,7 @@ def test_screen_line_is_data_not_instructions():
                headings=["标题\n二"], title="页\t题", body="PAGE BODY TEXT", text="PAGE BODY TEXT", html="<h1>PAGE BODY TEXT</h1>")
     assert set(s) == {"canvas_id", "page", "rev", "title", "headings", "selection", "focus", "mode", "visible", "interacted", "seq"}
     assert len(s["selection"]) <= 100 and s["focus"]["id"] == "abscript" and s["headings"] == ["标题 二"]
-    line = screen_line(b, s, lang="zh", note="已经翻页。")
+    line = screen_line(b, s, lang="zh", notes=["已经翻页。"])
     assert len(line) <= LINE_CHARS and "\n" not in line and "\r" not in line and "\x00" not in line and "\x1b" not in line
     assert "PAGE BODY TEXT" not in line                               # the page's own text never reaches the model
     for bracket in "[]【】":
@@ -111,6 +111,35 @@ def test_screen_line_is_data_not_instructions():
     assert sanitize_state({"canvas_id": "../../etc", "visible": "yes"}) == {
         "canvas_id": "....etc", "page": None, "rev": None, "title": "", "headings": [], "selection": "", "focus": None,
         "mode": "main", "visible": False, "interacted": False, "seq": 0}
+
+
+def test_screen_line_keeps_the_page_and_the_notes_whole_at_any_length():
+    b = Board("atask-1-a1b2c3d4", "u1")
+    b.set_title("Photosynthesis Intro " * 5, 1.0)
+    b.sync_pages([{"file": f"page-{i}.html", "title": f"Slide number {i} with a long long title that goes on"}
+                  for i in range(1, 13)], 2.0)
+    for i in (1, 2):
+        b.publish_page(f"page-{i}.html", f"d{i}", 10, 3.0)
+    s = sanitize_state({"canvas_id": b.canvas_id, "page": 1, "visible": True, "seq": 1, "selection": "thylakoid " * 20,
+                        "focus": {"step": 2, "id": "x", "text": "Light reactions " * 9}})
+    want = {"en": ("page 2 of 12", "Still being made: page 3, 4, 5, 6, 7, 8, 9, 10.", 'clicked "Light re'),
+            "zh": ("第 2/12 页", "第 3、4、5、6、7、8、9、10 页还在做。", "用户刚点了「Light re"),
+            "ja": ("の 2/12 ページ目", "3、4、5、6、7、8、9、10 ページ目はまだ作成中。", "ユーザーは今「Light re")}
+    for lang, (page, unfinished, clicked) in want.items():
+        limit = LINE_CHARS_LATIN if lang == "en" else LINE_CHARS
+        pending = note_text(lang, "delete_pending", page=2, title="Slide number 2 with a long long title")
+        line = screen_line(b, s, lang=lang, notes=[pending])
+        # the page, what is unfinished and the whole note survive; the clicked text gives way, cut with a mark
+        assert len(line) <= limit and page in line and unfinished in line and pending in line and clicked in line, lang
+        assert b.canvas_id in line and line.index(unfinished) < line.index(clicked) < line.index(pending)
+        # every pair of notes: the line stays inside its budget and never loses the page or the newest note
+        keys = [k for k in NOTES[lang] if k not in ("first", "last")]
+        for older in keys:
+            for newest in keys:
+                notes = [note_text(lang, k, page=12, total=12, title="T" * 60, which="last") for k in (older, newest)]
+                line = screen_line(b, s, lang=lang, notes=notes)
+                assert len(line) <= limit and page in line and unfinished in line and notes[1] in line, (lang, older, newest)
+    assert max(len(v) for v in NOTES["en"].values()) <= 160
 
 
 # ---------------------------------------------------------------------------------------------- acting on a command
@@ -221,6 +250,21 @@ def test_deleting_a_page_waits_for_the_user_to_be_done(tmp_path):
         assert "removed these pages" in be.prompts[1]["text"] and "page-2.html" in be.prompts[1]["text"]
         assert os.path.isfile(os.path.join(hub.directory(rt.user_id, cid), "page-2.html"))          # the file is left alone
 
+        # the words were only known late and the user was already speaking again: not even queued
+        _see(rt, cid, page=0, seq=9)
+        floor.turn_marks["t2d"] = floor.speech
+        floor.user_speaks()
+        hit = cs.on_command("t2d", "删掉这一页")
+        floor.t += 5.0
+        assert hit["note"] == "delete_dropped" and cs.tick() == [] and len(b.pages) == 2
+        assert "所以没有删" in rt.reminder("zh", None, turn_id="t2d") and "所以没有删" in rt.reminder("zh", None, turn_id="t2e", user_text="嗯")
+        # ... and with the turn's own mark, speech before the words were known does not let it through later
+        floor.turn_marks["t2f"] = floor.speech
+        assert cs.on_command("t2f", "删掉这一页")["note"] == "delete_pending"
+        floor.user_speaks()
+        floor.t += 5.0
+        assert cs.tick() == [] and len(b.pages) == 2
+
         # a page that is not there: nothing happens, and the reply model is told so
         line = rt.reminder("zh", None, turn_id="t3", user_text="删掉第七页")
         floor.t += 5.0
@@ -249,6 +293,21 @@ def test_state_from_the_browser_is_ordered_owned_and_counts_as_presence(tmp_path
         rt.on_canvas_state("garbage")
         rt.on_canvas_state({"seq": 8, "canvas_id": cid, "visible": True, "page": 99})
         assert "第 2/2 页" in rt.reminder("zh", None)                    # a page past the end is read as the last one
+
+        # another user takes over the conversation: nothing of this one's screen or requests is left
+        rt.reminder("zh", None, turn_id="t1", user_text="删掉这一页")
+        floor.user_speaks()
+        cs.tick()                                                      # an outcome waiting to be told, with a title
+        cs.control("present", 1)
+        changes: list[str] = []
+        rt.add_listener(changes.append)
+        assert rt.set_user("someone-else")["status"] == "ok"
+        assert cs.state is None and cs.shown() is None and cs.lecture == "idle" and cs.lecture_canvas is None
+        assert not cs.drain_views() and not cs._pending and not cs._after and not cs._turns and not cs.events
+        assert "canvas" in changes and rt.canvas_boards() == {"boards": []} and cs.floor is floor
+        assert rt.reminder("zh", "BASE", turn_id="t9", user_text="下一页") == "BASE"
+        _see(rt, cid, page=0, seq=1)                                   # the first user's canvas is not this user's
+        assert cs.shown() is None
         await host.shutdown()
 
     asyncio.run(run())
@@ -260,7 +319,7 @@ class _Ctl(CanvasHooks):
 
     def __init__(self, rt):
         self.harness, self.closed, self.events, self.logs, self.sent = rt, False, [], [], []
-        self.t, self._sp_n, self._last_input_at = 50.0, 3, 40.0
+        self.t, self._sp_n, self._last_input_at, self._tool_sp_base = 50.0, 3, 40.0, {"t0": 2}
         self.session = SimpleNamespace(session_id="s1", instance_id="i1", log=lambda kind, **f: self.logs.append((kind, f)))
         self.sink = SimpleNamespace(send_event=self._send)
 
@@ -284,8 +343,13 @@ def test_controller_hooks_send_views_run_waiting_deletions_and_serve_pages_by_id
         ctl = _Ctl(rt)
         ctl._canvas_attach()
         assert cs.floor.speech_seq() == 3 and cs.floor.quiet_s() == 10.0 and cs.floor.suppressed() is False
+        assert cs.floor.turn_speech_seq("t0") == 2 and cs.floor.turn_speech_seq("t-unknown") is None
         ctl._proactive_scheduler = SimpleNamespace(cfg=SimpleNamespace(dnd=True))
         assert cs.floor.suppressed() is True                                              # do not disturb counts
+        ctl._proactive_scheduler, ctl._proactive_cfg = None, SimpleNamespace(dnd=True)    # ... without live outreach too
+        assert cs.floor.suppressed() is True
+        ctl._proactive_cfg = SimpleNamespace(dnd=False)
+        assert cs.floor.suppressed() is False
 
         cid = await make_canvas(rt, host, be, ["是什么", "光反应"])
         b = host.canvas_board(rt.user_id, cid)

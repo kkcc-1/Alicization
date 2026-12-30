@@ -1,4 +1,4 @@
-"""Live Canvas, the reply model's side (AC-3): delegation through ``handoff``, ``canvas_control``, the rule block."""
+"""Live Canvas, the reply model's side: delegation through ``handoff``, ``canvas_control``, the rule block."""
 
 from __future__ import annotations
 

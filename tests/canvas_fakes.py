@@ -169,6 +169,10 @@ class FakeFloor:
         self.last_sound = 0.0
         self.speech = 0
         self.is_free = True
+        self.is_suppressed = False
+        self.turn_marks: dict[str, int] = {}      # turn id -> speech count when that turn ended
+        self.assistant_end = 0.0                  # when her last reply finished playing
+        self.user_seen = 100.0                    # when the user last spoke to her or touched the page
 
     def now(self) -> float:
         return self.t
@@ -182,12 +186,21 @@ class FakeFloor:
     def speech_seq(self) -> int:
         return self.speech
 
+    def turn_speech_seq(self, turn_id: str) -> int | None:
+        return self.turn_marks.get(turn_id)
+
+    def since_assistant_s(self) -> float:
+        return self.t - self.assistant_end
+
+    def user_idle_s(self) -> float:
+        return self.t - self.user_seen
+
     def user_speaks(self) -> None:
         self.speech += 1
         self.last_sound = self.t
 
     def suppressed(self) -> bool:
-        return False
+        return self.is_suppressed
 
 
 def canvas_stack(tmp_path, canvas: dict[str, Any] | None = None, **host_kw: Any):

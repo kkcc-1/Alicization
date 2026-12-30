@@ -1096,6 +1096,9 @@ class HarnessRuntime:
             self.agent_host.detach(old_uid, self)
             self.agent_host.attach(uid, self)
             self._changed("permissions")
+            if self.canvas_session is not None:
+                self.canvas_session.reset()      # what was on the previous user's screen, what they asked for
+                self._changed("canvas")          # the panel gets this user's boards (possibly none)
         self._memory_blocks.clear()
         if hasattr(self, "_memory_revs"):
             self._memory_revs.clear()

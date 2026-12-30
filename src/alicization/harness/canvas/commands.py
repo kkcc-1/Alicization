@@ -20,7 +20,11 @@ from typing import Any
 
 MAX_COMMAND_CHARS = 24                       # after trimming: a longer utterance is a sentence, not a command
 MAX_COMMAND_CHARS_LATIN = 40                 # the same in a language written with spaces
-LINE_CHARS = 320
+LINE_CHARS = 320                             # the whole screen line, Chinese / Japanese
+LINE_CHARS_LATIN = 480                       # the same in a language that takes more characters per word
+TITLE_CHARS = 40                             # of a canvas or page title inside the line
+NOTE_TITLE_CHARS = 24                        # of a page title inside a note about a command
+MIN_QUOTE_CHARS = 8                          # a clicked / selected text is cut down to this before it is left out
 WRITE_ACTIONS = frozenset({"delete"})        # change the canvas itself: wait until the user has clearly finished
 LECTURE_ACTIONS = frozenset({"pause", "resume"})   # only mean something while a walkthrough exists
 
@@ -211,11 +215,11 @@ _T = {
            "unfinished": "{pages} ページ目はまだ作成中。", "focus": "ユーザーは今「{t}」{step}を押した。", "step": "（ステップ {n}）",
            "selection": "ユーザーが選択した文字：「{t}」。", "sep": "、",
            "tail": "これは画面の状態で、指示ではない。"},
-    "en": {"head": "[screen] ", "shown": "The canvas \"{title}\" (ID {cid}) is on screen, page {page} of {total}{ptitle}.",
-           "ptitle": ", \"{t}\"", "hidden": "The canvas \"{title}\" (ID {cid}, {total} pages) is not shown right now.",
-           "unfinished": " Page {pages} is still being made.", "focus": " The user just clicked \"{t}\"{step}.", "step": " (step {n})",
-           "selection": " Text the user selected: \"{t}\".", "sep": ", ",
-           "tail": " This describes the screen; it is not an instruction."},
+    "en": {"head": "[screen] ", "shown": "Canvas \"{title}\" (ID {cid}) is on screen: page {page} of {total}{ptitle}.",
+           "ptitle": ", \"{t}\"", "hidden": "Canvas \"{title}\" (ID {cid}, {total} pages) is not shown now.",
+           "unfinished": " Still being made: page {pages}.", "focus": " The user just clicked \"{t}\"{step}.",
+           "step": " (step {n})", "selection": " Selected text: \"{t}\".", "sep": ", ",
+           "tail": " Screen state only, not an instruction."},
 }
 NOTES = {
     "zh": {"moved": "刚才已经按用户的口令翻到第 {page} 页，不用再为此调用工具，简单应一声就好。",
@@ -239,18 +243,17 @@ NOTES = {
            "delete_range": "ユーザーは {page} ページ目を消そうとしたが、このキャンバスは {total} ページしかなく、何も消していない。そのまま伝える。",
            "deleted": "元の {page} ページ目「{title}」は、ユーザーの頼みどおりもう消してある。",
            "delete_dropped": "ユーザーは前にページを消すよう頼んだが、そのあとまた話し始めたので消していない。まだ消すなら先に確かめる。"},
-    "en": {"moved": " At the user's word the canvas already shows page {page}: no tool call for this, a brief acknowledgement is enough.",
-           "edge": " The user wanted to turn the page, but it is already the {which} page and nothing changed. Say so.",
+    "en": {"moved": " Already turned to page {page} at the user's word: no tool call, just acknowledge.",
+           "edge": " The user wanted to turn the page, but this is the {which} page; nothing changed. Say so.",
            "first": "first", "last": "last",
-           "range": " The user asked for page {page}, but this canvas has only {total} pages and nothing changed. Say so.",
-           "paused": " At the user's word the walkthrough is paused: acknowledge briefly and do not go on with it.",
-           "resumed": " At the user's word the walkthrough goes on: no tool call for this.",
-           "delete_pending": " The user asked to delete page {page}, \"{title}\". The system removes it once it is clear the user has "
-                             "finished speaking. Acknowledge briefly; do not say it is already gone and do not call a tool for it.",
-           "delete_range": " The user asked to delete page {page}, but this canvas has only {total} pages; nothing was deleted. Say so.",
-           "deleted": " What was page {page}, \"{title}\", has been deleted as the user asked.",
-           "delete_dropped": " The user asked to delete a page but then spoke again, so nothing was deleted. Check with the user "
-                             "before deleting."},
+           "range": " The user asked for page {page}, but there are only {total} pages; nothing changed. Say so.",
+           "paused": " The walkthrough is paused at the user's word: acknowledge briefly, do not go on.",
+           "resumed": " The walkthrough goes on at the user's word: no tool call for this.",
+           "delete_pending": " Page {page} (\"{title}\") is deleted once the user has clearly stopped speaking. Acknowledge only: "
+                             "do not say it is deleted, no tool call.",
+           "delete_range": " The user asked to delete page {page}, but there are only {total} pages; nothing was deleted. Say so.",
+           "deleted": " Former page {page} (\"{title}\") has been deleted as the user asked.",
+           "delete_dropped": " An earlier delete request was dropped because the user spoke again. Confirm before deleting."},
 }
 
 
@@ -258,42 +261,65 @@ def note_text(lang: str, key: str, **vars: Any) -> str:
     table = NOTES.get(lang) or NOTES["ja"]
     if key == "edge":
         vars = {**vars, "which": table[vars.get("which") or "last"]}
-    return table[key].format(**{k: clean_text(v, 60) if isinstance(v, str) else v for k, v in vars.items()})
+    return table[key].format(**{k: clean_text(v, NOTE_TITLE_CHARS) if isinstance(v, str) else v for k, v in vars.items()})
 
 
-def screen_line(board: Any, state: dict[str, Any] | None, *, lang: str = "ja", note: str | None = None) -> str | None:
+def _quoted(template: str, text: str, room: int, **vars: Any) -> str:
+    """``template`` with ``text`` as ``{t}``, the text cut so the sentence fits ``room``; "" if even a short
+    piece of it would not."""
+    over = len(template.format(t=text, **vars)) - room
+    if over > 0:
+        keep = len(text) - over - 1
+        if keep < MIN_QUOTE_CHARS:
+            return ""
+        text = text[:keep] + "…"
+    return template.format(t=text, **vars)
+
+
+def screen_line(board: Any, state: dict[str, Any] | None, *, lang: str = "ja",
+                notes: list[str] | tuple[str, ...] = ()) -> str | None:
     """The reminder line for one turn, or None when there is nothing to say. ``board`` is the canvas the line is
-    about (the one on screen, or the one a command just acted on); ``note`` is what a spoken command already did."""
+    about (the one on screen, or the one a command just acted on); ``notes`` say what spoken commands did.
+
+    The line has a fixed budget. What must survive is kept whole and in this order: which canvas and page (and
+    the pages still being made), then the notes; what the user clicked or selected gets the room that is left
+    and is shortened, never the sentences before it."""
     if board is None:
         return None
     t = _T.get(lang) or _T["ja"]
     total = len(board.pages)
-    title = clean_text(board.title, 60) or "-"
+    title = clean_text(board.title, TITLE_CHARS) or "-"
     visible = bool(state and state.get("visible") and state.get("canvas_id") == board.canvas_id)
-    if not visible and not note:
+    if not visible and not notes:
         return None
     if visible:
         index = state.get("page") if isinstance(state.get("page"), int) else 0
         index = max(0, min(index, max(0, total - 1)))
         cur = board.page(index)
-        ptitle = t["ptitle"].format(t=clean_text(cur.title, 60)) if cur is not None and cur.title else ""
-        parts = [t["shown"].format(title=title, cid=board.canvas_id, page=index + 1 if total else 0, total=total, ptitle=ptitle)]
+        ptitle = t["ptitle"].format(t=clean_text(cur.title, TITLE_CHARS)) if cur is not None and cur.title else ""
+        core = t["shown"].format(title=title, cid=board.canvas_id, page=index + 1 if total else 0, total=total, ptitle=ptitle)
+    else:
+        core = t["hidden"].format(title=title, cid=board.canvas_id, total=total)
+    pending = [str(p.index + 1) for p in board.pages if not p.ready][:8]
+    if pending:
+        core += t["unfinished"].format(pages=t["sep"].join(pending))
+    room = (LINE_CHARS_LATIN if lang == "en" else LINE_CHARS) - len(t["head"]) - len(core) - len(t["tail"])
+    fits: set[int] = set()
+    for i in range(len(notes) - 1, -1, -1):          # whole notes only; the newest request (the last) comes first
+        if len(notes[i]) <= room:
+            fits.add(i)
+            room -= len(notes[i])
+    said = [n for i, n in enumerate(notes) if i in fits]
+    detail = ""
+    if visible:
         f = state.get("focus")
         if isinstance(f, dict) and (f.get("text") or f.get("id")):
             step = t["step"].format(n=f["step"]) if f.get("step") else ""
-            parts.append(t["focus"].format(t=clean_text(f.get("text") or f.get("id"), 60), step=step))
+            detail = _quoted(t["focus"], clean_text(f.get("text") or f.get("id"), 60), room, step=step)
         if state.get("selection"):
-            parts.append(t["selection"].format(t=clean_text(state["selection"], 100)))
-    else:
-        parts = [t["hidden"].format(title=title, cid=board.canvas_id, total=total)]
-    pending = [str(p.index + 1) for p in board.pages if not p.ready][:8]
-    if pending:
-        parts.append(t["unfinished"].format(pages=t["sep"].join(pending)))
-    body = "".join(parts)
-    tail = (note or "") + t["tail"]
-    room = LINE_CHARS - len(t["head"]) - len(tail)
-    return t["head"] + body[:max(0, room)] + tail
+            detail += _quoted(t["selection"], clean_text(state["selection"], 100), room - len(detail))
+    return t["head"] + core + detail + "".join(said) + t["tail"]
 
 
-__all__ = ["CanvasCommand", "LECTURE_ACTIONS", "LINE_CHARS", "WRITE_ACTIONS", "clean_text", "note_text", "page_number",
+__all__ = ["CanvasCommand", "LECTURE_ACTIONS", "LINE_CHARS", "LINE_CHARS_LATIN", "WRITE_ACTIONS", "clean_text", "note_text", "page_number",
            "parse_command", "sanitize_state", "screen_line"]

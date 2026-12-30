@@ -53,11 +53,17 @@ class FloorView:
         """Counts every time the user starts to speak: unchanged = the user has not spoken since."""
         return int(getattr(self._ctl, "_sp_n", 0) or 0)
 
+    def turn_speech_seq(self, turn_id: str) -> int | None:
+        """``speech_seq`` as it was when that user turn ended (the tool gate's mark), None if not known."""
+        return getattr(self._ctl, "_tool_sp_base", {}).get(turn_id)
+
     def suppressed(self) -> bool:
         """No small talk now: the user asked not to be disturbed, or a crisis tier is active."""
+        # the scheduler holds the live setting, but exists only with live outreach; the config is always there
         sched = getattr(self._ctl, "_proactive_scheduler", None)
-        if bool(getattr(getattr(sched, "cfg", None), "dnd", False)):
-            return True
+        for cfg in (getattr(sched, "cfg", None), getattr(self._ctl, "_proactive_cfg", None)):
+            if bool(getattr(cfg, "dnd", False)):
+                return True
         fn = getattr(self._ctl, "_companion_effective_crisis_tier", None)
         try:
             return bool(callable(fn) and fn() >= 2)

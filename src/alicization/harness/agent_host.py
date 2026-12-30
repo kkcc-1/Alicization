@@ -214,6 +214,12 @@ class _OwnerState:
     loaded_from_store: bool = False
 
 
+def _canvas_meta(task: Any) -> dict[str, Any]:
+    """Notification meta of a canvas task's result: which canvas (harness/canvas), nothing for other tasks."""
+    cid = task.meta.get("canvas_id") if task is not None else None
+    return {"canvas_id": cid} if cid else {}
+
+
 class AgentTaskHost:
     """Server-scoped manager for multi-backend ACP tasks, sessions, activities, and reconnect recovery."""
 
@@ -1114,6 +1120,7 @@ class AgentTaskHost:
                             "batch_id": task.meta.get("batch_id"),
                             "task_elapsed_s": max(0.0, self.clock() - task.created_at),
                             "is_agent_task": True,
+                            **_canvas_meta(task),
                         },
                     },
 )
@@ -1133,6 +1140,7 @@ class AgentTaskHost:
                             "batch_id": task.meta.get("batch_id"),
                             "task_elapsed_s": max(0.0, self.clock() - task.created_at),
                             "is_agent_task": True,
+                            **_canvas_meta(task),
                         },
                     },
 )
@@ -1163,6 +1171,7 @@ class AgentTaskHost:
                         "batch_id": t.meta.get("batch_id"),
                         "task_elapsed_s": max(0.0, self.clock() - t.created_at),
                         "is_agent_task": True,
+                        **_canvas_meta(t),
                     },
                 },
 )
