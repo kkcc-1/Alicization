@@ -33,6 +33,7 @@ MODULES = [
     "debug-export.js",
     "lang-switch.js",
     "settings-store.js",
+    "canvas.js",
     "main.js",
 ]   # topological dependency order
 EXPORT_RE = re.compile(r"^export (?:const|let|var|class|async function|function) ([A-Za-z_$][\w$]*)", re.M)
@@ -79,7 +80,7 @@ def main() -> None:
     if os.path.isdir(out):
         shutil.rmtree(out)
     os.makedirs(os.path.join(out, "js"))
-    keep = ["css/main.css", "js/boot.js", "worklets/capture.js", "worklets/playback.js"]
+    keep = ["css/main.css", "css/canvas.css", "js/boot.js", "worklets/capture.js", "worklets/playback.js"]
     for rel in keep:
         os.makedirs(os.path.dirname(os.path.join(out, rel)), exist_ok=True)
         shutil.copy2(os.path.join(WEB, rel), os.path.join(out, rel))

@@ -13,6 +13,7 @@ import { createMemoryIdentity } from './memory-id.js';
 import { createRecorder, buildExport, renderDebugText, normalizeMemory, personaVersionFromYaml, headerVersion } from './debug-export.js';
 import { parseSuggestion, suggestLabel, doneLabel, parseSwitched, switchedLabel, undoLabel, undoneLabel } from './lang-switch.js';
 import { createSettingsStore } from './settings-store.js';
+import { createCanvasPanel } from './canvas.js';
 import {
   DEFAULT_UI_LANG, normalizeUiLang, t as tr, applyDomTranslations,
   localizePersonaName, localizePersonaSummary, localizeVoiceName, localizeMemoryMode,
@@ -38,6 +39,7 @@ const defaults = { aec: true, ns: true, agc: false, prebufferMs: 400, lipSync: t
                    ttsEmotion: true,
                    spatialEnabled: false, spatialAzimuthDeg: 0, spatialDistanceM: 0.6, spatialOrbit: false,
                    showReplyText: true,
+                   canvasLayout: 'main',
                    showTranslation: true,   // default ON (Chinese translation under non-Chinese replies; skipped for Chinese)
                    proactiveMode: null, proactivePreset: null, proactiveIdleS: null, proactiveDailyCap: null,
                    proactiveQuietFrom: null, proactiveQuietUntil: null, proactiveCold: null, proactiveDnd: false };
@@ -404,6 +406,20 @@ for (const [id, pKeys] of Object.entries(_PROACTIVE_FIELD_KEYS)) {
 }
 syncProactiveUi();
 
+// Live Canvas (web/js/canvas.js): pages a background task made. The panel stays hidden until a board with a
+// finished page arrives, so a server without the feature changes nothing here.
+const canvasPanel = $('canvasPanel') ? createCanvasPanel({
+  root: $('canvasPanel'),
+  send: (msg) => !!engine?.sendCanvas(msg),
+  layout: settings.canvasLayout,
+  onLayout: (name) => prefs.set('canvasLayout', name),
+  label: (key, vars) => L(key, vars),
+}) : null;
+function onCanvas({ kind, data }) {
+  canvasPanel?.onEvent(kind, data);
+  if (kind === 'boards' && !$('harnessPanel').hidden) renderHarness();      // the task list shows page progress
+}
+
 function onHarness({ kind, data }) {
   if (kind === 'tasks') harnessState.tasks = Array.isArray(data.tasks) ? data.tasks : [];
   else if (kind === 'permissions') {
@@ -452,6 +468,17 @@ function renderHarness() {
     const label = userStop ? (t.status === 'stopping' ? '停止中（你叫停的）' : '已取消（你叫停的）')
       : t.status === 'cancelled' && t.reason === 'permission_denied' ? '已拒绝，任务取消' : (TASK_STATUS_JA[t.status] || t.status);
     const st = el('span', 'status', label); st.dataset.s = userStop ? 'cancelled' : t.status;
+    const cb = canvasPanel?.boardOfTask(t.task_id);
+    if (cb && cb.pages.length) {
+      const done = cb.pages.filter((p) => p.ready).length;
+      const prog = el('span', 'canvas-progress');
+      const fillEl = el('span', 'fill'); fillEl.style.width = `${Math.round((100 * done) / cb.pages.length)}%`;
+      const bar = el('span', 'bar'); bar.append(fillEl);
+      const open = el('button', 'open', L('canvas.open')); open.type = 'button'; open.disabled = done === 0;
+      open.addEventListener('click', () => canvasPanel.open(cb.canvas_id));
+      prog.append(bar, el('span', 'count', L('canvas.pages', { done, total: cb.pages.length })), open);
+      body.append(prog);
+    }
     li.append(body, st);
     if (['queued', 'running', 'waiting_permission'].includes(t.status)) {
       const stop = el('button', 'stop', '停止'); stop.type = 'button';
@@ -522,6 +549,7 @@ function newEngine() {
   e.addEventListener('response.end', (ev) => onResponseEnd(ev.detail));
   e.addEventListener('latency', (ev) => onLatency(ev.detail));
   e.addEventListener('harness', (ev) => onHarness(ev.detail));
+  e.addEventListener('canvas', (ev) => onCanvas(ev.detail));
   e.addEventListener('translation', (ev) => onTranslation(ev.detail));
   e.addEventListener('language.suggest', (ev) => onLanguageSuggest(ev.detail));
   e.addEventListener('language.switched', (ev) => onLanguageSwitched(ev.detail));
@@ -1787,6 +1815,7 @@ function setUiLanguage(lang, { syncReply = true, persist = true } = {}) {
   activeUiLang = next;
   if (persist) prefs.set('uiLang', next);
   applyDomTranslations(next, document);
+  canvasPanel?.relabel();
   const subEl = document.querySelector('.top .brand-sub');
   if (subEl) subEl.dataset.base = L('brand.sub');
   if (pageInfo) showVersion(pageInfo);
@@ -1886,6 +1915,7 @@ if (TEST_MODE) {
     toasts: () => toastLog.slice(),
     debugText: () => lastDebugText,
     debugSessions: () => recorder.sessions.length,
+    getCanvas: () => canvasPanel,
   };
 }
 

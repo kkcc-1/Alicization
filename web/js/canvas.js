@@ -1,0 +1,548 @@
+// Alicization — Live Canvas panel: the pages a background agent made, shown next to the character.
+//
+// Protocol (plain JSON on the conversation socket, see src/alicization/core/canvas_hooks.py):
+//   server -> page   canvas.boards {boards: [{canvas_id, revision, status, title, pages: [{index, title, rev, ready}], ...}]}
+//                    canvas.page   {canvas_id, page, rev, html} | {canvas_id, page, missing: true}
+//                    canvas.view   {canvas_id, page, step?, reason}
+//   page -> server   canvas.fetch  {canvas_id, page, rev}
+//                    canvas.state  {canvas_id, page, rev, title, headings, selection, focus, mode, visible, interacted, seq}
+//                    canvas.action {action, canvas_id, page?}
+//
+// A page is untrusted (an agent wrote it, possibly from text it found on the web). It is shown in
+// <iframe sandbox="allow-scripts" srcdoc>: an opaque origin without cookies or storage, and the document the server
+// sends starts with a policy that forbids every network fetch. Two things the frame's own policy cannot stop are
+// handled here:
+//   * a frame navigating itself (location, meta refresh, a link) would carry page content to another site. This
+//     document forbids it with `frame-src 'none'` (srcdoc frames still load), added when the first page is shown;
+//     the navigation is then never sent, but the frame's document is gone.
+//   * so every shown frame is pinged; one that stops answering is rebuilt from the copy kept here, and a page that
+//     keeps leaving is replaced by a notice.
+// Everything a frame reports (title, headings, selection, what was clicked) is data for display and for the server
+// to quote; it is never trusted as a sign that the user did something. `interacted` comes only from events this
+// document saw itself.
+
+export const CANVAS_LAYOUTS = Object.freeze(['main', 'float', 'solo']);
+export const CANVAS_PAGE_W = 1280;
+export const CANVAS_PAGE_H = 720;
+export const CANVAS_FRAME_POLICY = "frame-src 'none'";
+
+const READY_TIMEOUT_MS = 6000;      // a page that never reports in is shown as failed
+const PING_MS = 2000;               // heartbeat of the shown frame
+const MAX_MISSES = 2;               // unanswered pings before the frame counts as gone
+const MAX_REBUILDS = 2;             // rebuilds of one page revision before it is replaced by a notice
+const STATE_DEBOUNCE_MS = 300;
+const MAX_FRAMES = 8;               // frames kept alive (least recently shown is dropped first)
+const NARROW_QUERY = '(max-width: 760px)';
+
+const DEFAULT_LABELS = Object.freeze({
+  'canvas.pages': '{done}/{total}',
+  'canvas.layout.main': 'Canvas',
+  'canvas.layout.float': 'Companion',
+  'canvas.layout.solo': 'Canvas only',
+  'canvas.close': 'Close',
+  'canvas.prev': 'Previous page',
+  'canvas.next': 'Next page',
+  'canvas.building': 'This page is still being made…',
+  'canvas.loading': 'Loading…',
+  'canvas.failed': 'This page could not be shown.',
+  'canvas.blocked': 'This page tried to leave the canvas and was turned off.',
+  'canvas.retry': 'Try again',
+  'canvas.steering': 'Change queued',
+  'canvas.status.running': 'In progress',
+  'canvas.status.completed': 'Done',
+  'canvas.status.failed': 'Stopped with an error',
+  'canvas.status.cancelled': 'Stopped',
+});
+
+function fill(text, vars) {
+  return String(text).replace(/\{(\w+)\}/g, (m, k) => (vars && vars[k] != null ? String(vars[k]) : m));
+}
+function clean(s, n) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim().slice(0, n); }
+function h(doc, tag, cls, text) {
+  const e = doc.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+}
+
+/** Forbid frames of this document from navigating anywhere (idempotent). */
+export function ensureFramePolicy(doc) {
+  if (doc.querySelector('meta[data-alice-canvas-policy]')) return;
+  const meta = doc.createElement('meta');
+  meta.setAttribute('http-equiv', 'Content-Security-Policy');
+  meta.setAttribute('content', CANVAS_FRAME_POLICY);
+  meta.setAttribute('data-alice-canvas-policy', '');
+  doc.head.appendChild(meta);
+}
+
+/**
+ * root:      the empty <section> the panel lives in.
+ * send(obj): put one JSON message on the socket; false when it could not be sent.
+ * layout / onLayout: the stored layout and where a change by the user is saved.
+ * label(key, vars): interface text; missing keys fall back to English.
+ * timing: {pingMs, readyTimeoutMs} overrides, for tests.
+ */
+export function createCanvasPanel({ root, send, layout = 'main', onLayout = null, label = null, timing = null,
+                                    win = globalThis.window } = {}) {
+  const doc = root.ownerDocument;
+  const pingMs = (timing && timing.pingMs) || PING_MS;
+  const readyTimeoutMs = (timing && timing.readyTimeoutMs) || READY_TIMEOUT_MS;
+  const body = doc.body;
+  const L = (key, vars) => {
+    const got = label ? label(key, vars) : null;
+    return got && got !== key ? got : fill(DEFAULT_LABELS[key] || key, vars);
+  };
+
+  // ---------------------------------------------------------------- DOM
+  root.classList.add('canvas-panel');
+  root.hidden = true;
+  const head = h(doc, 'header', 'cv-head');
+  const titleBox = h(doc, 'div', 'cv-title');
+  const nameEl = h(doc, 'span', 'cv-name');
+  const metaEl = h(doc, 'span', 'cv-meta');
+  titleBox.append(nameEl, metaEl);
+  const tools = h(doc, 'div', 'cv-tools');
+  const seg = h(doc, 'div', 'cv-seg');
+  seg.setAttribute('role', 'group');
+  const layoutBtns = CANVAS_LAYOUTS.map((name) => {
+    const b = h(doc, 'button', 'cv-seg-btn');
+    b.type = 'button';
+    b.dataset.layout = name;
+    b.addEventListener('click', () => { touch(); setLayout(name, true); });
+    seg.append(b);
+    return b;
+  });
+  const closeBtn = h(doc, 'button', 'cv-close', '×');
+  closeBtn.type = 'button';
+  closeBtn.addEventListener('click', () => { touch(); close(true); });
+  tools.append(seg, closeBtn);
+  head.append(titleBox, tools);
+  const bar = h(doc, 'div', 'cv-bar');
+  const barFill = h(doc, 'span', 'cv-fill');
+  bar.append(barFill);
+  const view = h(doc, 'div', 'cv-view');
+  const sheet = h(doc, 'div', 'cv-sheet');
+  const card = h(doc, 'div', 'cv-card');
+  const cardText = h(doc, 'p', 'cv-card-text');
+  const retryBtn = h(doc, 'button', 'cv-retry');
+  retryBtn.type = 'button';
+  retryBtn.addEventListener('click', () => { touch(); retry(); });
+  card.append(cardText, retryBtn);
+  card.hidden = true;
+  view.append(sheet, card);
+  const foot = h(doc, 'footer', 'cv-foot');
+  const prevBtn = h(doc, 'button', 'cv-nav cv-prev', '‹');
+  const nextBtn = h(doc, 'button', 'cv-nav cv-next', '›');
+  prevBtn.type = nextBtn.type = 'button';
+  prevBtn.addEventListener('click', () => { touch(); goto(S.page - 1, 'user'); });
+  nextBtn.addEventListener('click', () => { touch(); goto(S.page + 1, 'user'); });
+  const dots = h(doc, 'ol', 'cv-dots');
+  const noteEl = h(doc, 'span', 'cv-note');
+  foot.append(prevBtn, dots, nextBtn, noteEl);
+  const captionEl = h(doc, 'div', 'cv-caption');
+  captionEl.hidden = true;
+  root.replaceChildren(head, bar, view, foot, captionEl);
+
+  // ---------------------------------------------------------------- state
+  const S = {
+    boards: new Map(),        // canvas_id -> board (the newest revision seen)
+    order: [],                // canvas ids, newest first (the server's order)
+    seenReady: new Set(),     // canvases whose first finished page was already noticed
+    dismissed: new Set(),     // canvases the user closed
+    current: null,
+    page: 0,
+    layout: CANVAS_LAYOUTS.includes(layout) ? layout : 'main',
+    frames: new Map(),        // `${canvas_id}:${index}` -> frame record
+    pending: new Set(),       // `${canvas_id}:${index}:${rev}` fetches on their way
+    cues: new Map(),          // frame key -> step to mark once the frame is ready
+    interacted: false,
+    seq: 0,
+    lastState: '',
+    stats: { fetches: 0, mounts: 0, rebuilds: 0, staleBoards: 0, blocked: 0 },
+  };
+  let stateTimer = 0;
+  let pingTimer = 0;
+  let pingN = 0;
+  let drag = null;
+
+  const key = (cid, index) => `${cid}:${index}`;
+  const board = () => (S.current ? S.boards.get(S.current) || null : null);
+  const pageOf = (b, index) => (b ? b.pages.find((p) => p.index === index) || null : null);
+  const curKey = () => (S.current ? key(S.current, S.page) : '');
+  const curFrame = () => S.frames.get(curKey()) || null;
+  function touch() { S.interacted = true; scheduleState(); }
+
+  // ---------------------------------------------------------------- layout
+  const narrow = win.matchMedia ? win.matchMedia(NARROW_QUERY) : null;
+  function applyLayout() {
+    const shown = !root.hidden;
+    if (shown) body.dataset.canvas = S.layout; else delete body.dataset.canvas;
+    if (narrow && narrow.matches) body.dataset.canvasNarrow = '1'; else delete body.dataset.canvasNarrow;
+    layoutBtns.forEach((b) => {
+      b.textContent = L(`canvas.layout.${b.dataset.layout}`);
+      b.setAttribute('aria-pressed', String(b.dataset.layout === S.layout));
+    });
+    if (S.layout !== 'float') { root.style.left = ''; root.style.top = ''; root.style.right = ''; root.style.bottom = ''; }
+    fit();
+  }
+  if (narrow && narrow.addEventListener) narrow.addEventListener('change', applyLayout);
+  function setLayout(name, byUser) {
+    if (!CANVAS_LAYOUTS.includes(name)) return false;
+    S.layout = name;
+    applyLayout();
+    if (byUser && onLayout) onLayout(name);
+    scheduleState();
+    return true;
+  }
+  function fit() {
+    const w = view.clientWidth;
+    if (!w) return;
+    const k = w / CANVAS_PAGE_W;
+    sheet.style.transform = `scale(${k})`;
+    view.style.height = `${Math.round(CANVAS_PAGE_H * k)}px`;
+  }
+  const ro = win.ResizeObserver ? new win.ResizeObserver(fit) : null;
+  if (ro) ro.observe(view);
+
+  // the floating card is moved by its header
+  head.addEventListener('pointerdown', (ev) => {
+    if (S.layout !== 'float' || ev.target.closest('button')) return;
+    const r = root.getBoundingClientRect();
+    drag = { dx: ev.clientX - r.left, dy: ev.clientY - r.top };
+    head.setPointerCapture(ev.pointerId);
+  });
+  head.addEventListener('pointermove', (ev) => {
+    if (!drag) return;
+    const x = Math.max(0, Math.min(win.innerWidth - 80, ev.clientX - drag.dx));
+    const y = Math.max(0, Math.min(win.innerHeight - 40, ev.clientY - drag.dy));
+    root.style.left = `${x}px`; root.style.top = `${y}px`; root.style.right = 'auto'; root.style.bottom = 'auto';
+  });
+  const endDrag = () => { drag = null; };
+  head.addEventListener('pointerup', endDrag);
+  head.addEventListener('pointercancel', endDrag);
+  // seen by this document, so it counts as the user being here (a frame cannot produce these)
+  view.addEventListener('pointerenter', touch);
+
+  // ---------------------------------------------------------------- frames
+  function showCard(textKey, withRetry) {
+    cardText.textContent = L(textKey);
+    retryBtn.textContent = L('canvas.retry');
+    retryBtn.hidden = !withRetry;
+    card.hidden = false;
+  }
+  function dropFrame(k) {
+    const fr = S.frames.get(k);
+    if (!fr) return;
+    win.clearTimeout(fr.readyTimer);
+    fr.el.remove();
+    S.frames.delete(k);
+  }
+  function mount(k, rev, html, carry) {
+    ensureFramePolicy(doc);          // before the first frame exists; a page without a canvas is left as it was
+    const old = S.frames.get(k);
+    const el = doc.createElement('iframe');
+    el.className = 'cv-frame';
+    el.setAttribute('sandbox', 'allow-scripts');
+    el.setAttribute('referrerpolicy', 'no-referrer');
+    el.width = String(CANVAS_PAGE_W);
+    el.height = String(CANVAS_PAGE_H);
+    el.hidden = k !== curKey();
+    el.srcdoc = html;
+    const fr = { el, rev, html, token: `${k}:${rev}`, ready: false, failed: false, blocked: false, report: null,
+                 misses: 0, awaiting: false, rebuilds: carry ? carry.rebuilds : 0, shownAt: Date.now(), readyTimer: 0 };
+    fr.readyTimer = win.setTimeout(() => { if (!fr.ready && S.frames.get(k) === fr) { fr.failed = true; render(); } }, readyTimeoutMs);
+    sheet.append(el);
+    if (old) { win.clearTimeout(old.readyTimer); old.el.remove(); }
+    S.frames.set(k, fr);
+    S.stats.mounts += 1;
+    if (S.frames.size > MAX_FRAMES) {
+      const victims = [...S.frames.entries()].filter(([x]) => x !== curKey()).sort((a, b) => a[1].shownAt - b[1].shownAt);
+      if (victims.length) dropFrame(victims[0][0]);
+    }
+    return fr;
+  }
+  function lost(k, fr) {
+    if (S.frames.get(k) !== fr) return;
+    if (fr.rebuilds >= MAX_REBUILDS) {
+      fr.blocked = true;
+      fr.el.remove();
+      S.stats.blocked += 1;
+    } else {
+      S.stats.rebuilds += 1;
+      mount(k, fr.rev, fr.html, { rebuilds: fr.rebuilds + 1 });
+    }
+    render();
+  }
+  function request(cid, index, rev) {
+    const pk = `${key(cid, index)}:${rev}`;
+    if (S.pending.has(pk)) return;
+    if (send({ type: 'canvas.fetch', canvas_id: cid, page: index, rev })) {
+      S.pending.add(pk);
+      S.stats.fetches += 1;
+    }
+  }
+  function retry() {
+    const b = board();
+    const p = pageOf(b, S.page);
+    if (!b || !p || !p.ready) return;
+    dropFrame(curKey());
+    S.pending.delete(`${curKey()}:${p.rev}`);
+    render();
+  }
+  function cue(k) {
+    const fr = S.frames.get(k);
+    if (!fr || !fr.ready || !S.cues.has(k)) return;
+    fr.el.contentWindow.postMessage({ type: 'alice-canvas:cue', step: S.cues.get(k) }, '*');
+  }
+
+  function onMessage(ev) {
+    const d = ev.data;
+    if (!d || typeof d !== 'object' || typeof d.type !== 'string' || !d.type.startsWith('alice-canvas:')) return;
+    let k = '';
+    let fr = null;
+    for (const [x, f] of S.frames) if (f.el.contentWindow === ev.source) { k = x; fr = f; break; }
+    if (!fr || d.token !== fr.token) return;
+    if (d.type === 'alice-canvas:pong') { fr.awaiting = false; fr.misses = 0; return; }
+    if (d.type !== 'alice-canvas:state') return;
+    const first = !fr.ready;
+    fr.ready = true;
+    fr.failed = false;
+    win.clearTimeout(fr.readyTimer);
+    const f = d.focus && typeof d.focus === 'object' ? d.focus : null;
+    fr.report = {
+      title: clean(d.title, 80),
+      headings: (Array.isArray(d.headings) ? d.headings : []).slice(0, 6).map((x) => clean(x, 60)).filter(Boolean),
+      selection: clean(d.selection, 160),
+      steps: Number.isInteger(d.steps) ? Math.max(0, Math.min(999, d.steps)) : 0,
+      cue: Number.isInteger(d.cue) ? d.cue : 0,
+      focus: f ? { step: Number.isInteger(f.step) ? f.step : 0, id: clean(f.id, 40), text: clean(f.text, 80) } : null,
+    };
+    if (first) { cue(k); render(); }
+    if (k === curKey()) scheduleState();
+  }
+  win.addEventListener('message', onMessage);
+
+  function heartbeat() {
+    const k = curKey();
+    const fr = S.frames.get(k);
+    if (root.hidden || !fr || !fr.ready || fr.blocked) return;
+    if (fr.awaiting) {
+      fr.misses += 1;
+      if (fr.misses >= MAX_MISSES) { lost(k, fr); return; }
+    }
+    fr.awaiting = true;
+    pingN += 1;
+    try { fr.el.contentWindow.postMessage({ type: 'alice-canvas:ping', n: pingN }, '*'); } catch (e) { /* gone: counted as a miss */ }
+  }
+  pingTimer = win.setInterval(heartbeat, pingMs);
+
+  // ---------------------------------------------------------------- what the server hears about the screen
+  function scheduleState() {
+    win.clearTimeout(stateTimer);
+    stateTimer = win.setTimeout(reportState, STATE_DEBOUNCE_MS);
+  }
+  function reportState() {
+    const b = board();
+    const p = pageOf(b, S.page);
+    const fr = curFrame();
+    const rep = fr && fr.ready && !fr.blocked ? fr.report : null;
+    const msg = {
+      type: 'canvas.state',
+      canvas_id: b ? b.canvas_id : null,
+      page: b ? S.page : null,
+      rev: p ? p.rev : null,
+      title: rep ? rep.title : '',
+      headings: rep ? rep.headings : [],
+      selection: rep ? rep.selection : '',
+      focus: rep ? rep.focus : null,
+      mode: S.layout,
+      visible: !root.hidden && !doc.hidden,
+    };
+    const sig = JSON.stringify(msg);
+    if (sig === S.lastState && !S.interacted) return;
+    S.lastState = sig;
+    S.seq += 1;
+    send({ ...msg, interacted: S.interacted, seq: S.seq });
+    S.interacted = false;
+  }
+  doc.addEventListener('visibilitychange', scheduleState);
+
+  // ---------------------------------------------------------------- render
+  function render() {
+    const b = board();
+    if (!b) { root.hidden = true; applyLayout(); return; }
+    const wasHidden = root.hidden;
+    root.hidden = false;
+    if (wasHidden) applyLayout();
+    const total = b.pages.length;
+    const done = b.pages.filter((p) => p.ready).length;
+    if (S.page >= total) S.page = Math.max(0, total - 1);
+    nameEl.textContent = b.title || '';
+    metaEl.textContent = total ? `${L('canvas.pages', { done, total })} · ${L(`canvas.status.${b.status}`)}` : L(`canvas.status.${b.status}`);
+    barFill.style.width = total ? `${Math.round((100 * done) / total)}%` : '0%';
+    root.dataset.status = b.status;
+    closeBtn.title = L('canvas.close');
+    closeBtn.setAttribute('aria-label', L('canvas.close'));
+    prevBtn.setAttribute('aria-label', L('canvas.prev'));
+    nextBtn.setAttribute('aria-label', L('canvas.next'));
+    prevBtn.disabled = S.page <= 0;
+    nextBtn.disabled = S.page >= total - 1;
+    dots.replaceChildren(...b.pages.map((p) => {
+      const li = h(doc, 'li', 'cv-dot');
+      const btn = h(doc, 'button', null, String(p.index + 1));
+      btn.type = 'button';
+      btn.title = p.title || '';
+      btn.dataset.ready = p.ready ? '1' : '0';
+      if (p.index === S.page) btn.setAttribute('aria-current', 'page');
+      btn.addEventListener('click', () => { touch(); goto(p.index, 'user'); });
+      li.append(btn);
+      return li;
+    }));
+    const queued = (b.steers || []).filter((s) => s.state === 'pending').length;
+    noteEl.textContent = queued ? L('canvas.steering') : '';
+
+    const p = pageOf(b, S.page);
+    const k = curKey();
+    let fr = S.frames.get(k) || null;
+    if (p && p.ready && (!fr || fr.rev !== p.rev)) request(b.canvas_id, p.index, p.rev);
+    for (const [x, f] of S.frames) f.el.hidden = x !== k || f.blocked || f.failed;
+    card.hidden = true;
+    if (!p || !p.ready) { if (!fr) showCard('canvas.building', false); }
+    else if (!fr) showCard('canvas.loading', false);
+    else if (fr.blocked) showCard('canvas.blocked', false);
+    else if (fr.failed) showCard('canvas.failed', true);
+    if (fr) fr.shownAt = Date.now();
+    fit();
+  }
+
+  // ---------------------------------------------------------------- server events
+  function onBoards(data) {
+    const list = Array.isArray(data && data.boards) ? data.boards : [];
+    const ids = [];
+    for (const raw of list) {
+      if (!raw || typeof raw.canvas_id !== 'string') continue;
+      ids.push(raw.canvas_id);
+      const have = S.boards.get(raw.canvas_id);
+      if (have && Number(raw.revision) < Number(have.revision)) { S.stats.staleBoards += 1; continue; }
+      const pages = (Array.isArray(raw.pages) ? raw.pages : [])
+        .map((p) => ({ index: Number(p.index), title: clean(p.title, 80), rev: Number(p.rev) || 0, ready: !!p.ready }))
+        .filter((p) => Number.isInteger(p.index) && p.index >= 0);
+      S.boards.set(raw.canvas_id, { canvas_id: raw.canvas_id, revision: Number(raw.revision) || 0, status: String(raw.status || 'running'),
+        title: clean(raw.title, 80), task_id: raw.task_id || null, pages, plan: Array.isArray(raw.plan) ? raw.plan : [],
+        steers: Array.isArray(raw.steers) ? raw.steers : [], progress: raw.progress || { done: 0, total: 0 } });
+    }
+    // the snapshot is the server's whole list for this user: what is not in it is gone
+    for (const cid of [...S.boards.keys()]) {
+      if (ids.includes(cid)) continue;
+      S.boards.delete(cid);
+      for (const k of [...S.frames.keys()]) if (k.startsWith(`${cid}:`)) dropFrame(k);
+    }
+    S.order = ids;
+    // a canvas whose first page just finished comes to the front (unless the user closed it)
+    for (const cid of S.order) {
+      const b = S.boards.get(cid);
+      if (!b || !b.pages.some((p) => p.ready) || S.seenReady.has(cid)) continue;
+      S.seenReady.add(cid);
+      if (!S.dismissed.has(cid) && (!S.current || S.order.indexOf(cid) <= S.order.indexOf(S.current))) {
+        S.current = cid;
+        S.page = b.pages.findIndex((p) => p.ready);
+      }
+    }
+    if (S.current && !S.boards.has(S.current)) S.current = null;
+    render();
+    scheduleState();
+  }
+  function onPage(d) {
+    if (!d || typeof d.canvas_id !== 'string' || !Number.isInteger(d.page)) return;
+    const k = key(d.canvas_id, d.page);
+    const b = S.boards.get(d.canvas_id);
+    const p = pageOf(b, d.page);
+    if (d.missing || typeof d.html !== 'string') {
+      for (const pk of [...S.pending]) if (pk.startsWith(`${k}:`)) S.pending.delete(pk);
+      if (k === curKey() && !S.frames.has(k)) showCard('canvas.failed', true);
+      return;
+    }
+    S.pending.delete(`${k}:${d.rev}`);
+    if (!p || p.rev !== d.rev) { render(); return; }          // overtaken by a newer revision: ask again
+    mount(k, d.rev, d.html, null);
+    render();
+  }
+  function onView(d) {
+    if (!d || typeof d.canvas_id !== 'string' || !S.boards.has(d.canvas_id)) return;
+    S.dismissed.delete(d.canvas_id);
+    S.current = d.canvas_id;
+    const k = key(d.canvas_id, Number.isInteger(d.page) ? d.page : S.page);
+    if (Number.isInteger(d.step) && d.step > 0) S.cues.set(k, d.step); else S.cues.delete(k);
+    goto(Number.isInteger(d.page) ? d.page : S.page, d.reason || 'server');
+    if (S.cues.has(k)) cue(k);
+    else { const fr = S.frames.get(k); if (fr && fr.ready) fr.el.contentWindow.postMessage({ type: 'alice-canvas:cue', step: 0 }, '*'); }
+  }
+  function goto(index, _why) {
+    const b = board();
+    if (!b || !Number.isInteger(index) || index < 0 || index >= b.pages.length) return false;
+    S.page = index;
+    render();
+    scheduleState();
+    return true;
+  }
+  function close(byUser) {
+    if (S.current && byUser) {
+      S.dismissed.add(S.current);
+      send({ type: 'canvas.action', action: 'close', canvas_id: S.current, page: S.page });
+    }
+    S.current = null;
+    render();
+    scheduleState();
+  }
+  function open(cid) {
+    if (!S.boards.has(cid)) return false;
+    S.dismissed.delete(cid);
+    S.current = cid;
+    const b = S.boards.get(cid);
+    S.page = Math.max(0, b.pages.findIndex((p) => p.ready));
+    render();
+    scheduleState();
+    return true;
+  }
+
+  applyLayout();
+
+  return {
+    onEvent(kind, data) {
+      if (kind === 'boards') onBoards(data);
+      else if (kind === 'page') onPage(data);
+      else if (kind === 'view') onView(data);
+    },
+    open, close, goto, setLayout,
+    /** One line of what she is saying, for the layout without the character. */
+    caption(text) { captionEl.textContent = clean(text, 200); captionEl.hidden = !captionEl.textContent; },
+    /** The board of a background task, for the task list (progress, open button). */
+    boardOfTask(taskId) {
+      for (const b of S.boards.values()) if (b.task_id === taskId || b.canvas_id === taskId) return b;
+      return null;
+    },
+    relabel() { applyLayout(); render(); },
+    /** The socket went away or the user changed: nothing shown belongs to the next session. */
+    reset() {
+      for (const k of [...S.frames.keys()]) dropFrame(k);
+      S.boards.clear(); S.order = []; S.pending.clear(); S.cues.clear(); S.seenReady.clear(); S.dismissed.clear();
+      S.current = null; S.page = 0; S.lastState = '';
+      render();
+    },
+    snapshot() {
+      const fr = curFrame();
+      return { current: S.current, page: S.page, layout: S.layout, shown: !root.hidden, frames: S.frames.size,
+               stats: { ...S.stats }, title: nameEl.textContent,
+               frame: fr ? { rev: fr.rev, ready: fr.ready, failed: fr.failed, blocked: fr.blocked, rebuilds: fr.rebuilds,
+                             report: fr.report } : null };
+    },
+    frameElement(cid, index) { const fr = S.frames.get(key(cid, index)); return fr ? fr.el : null; },
+    destroy() {
+      win.clearInterval(pingTimer); win.clearTimeout(stateTimer);
+      win.removeEventListener('message', onMessage);
+      if (ro) ro.disconnect();
+      for (const k of [...S.frames.keys()]) dropFrame(k);
+      root.hidden = true; delete body.dataset.canvas; delete body.dataset.canvasNarrow;
+    },
+  };
+}

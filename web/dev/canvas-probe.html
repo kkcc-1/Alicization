@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live Canvas probe</title>
+<!-- Replays canvas.boards / canvas.page / canvas.view into web/js/canvas.js without a server.
+       canvas-probe.html                      a three-page deck, two pages done
+       canvas-probe.html?layout=float&page=1  layout main | float | solo, the page shown, &step=N marks an element
+       canvas-probe.html?selftest=1           runs the checks; the result is in <pre id="selftest"> and window.__selftest
+     The pages come from canvas-probe-data.json (scripts/canvas_probe_data.py: sample pages through the real
+     renderer). The stage below is a stand-in for the character with the same class names as index.html. -->
+<link rel="stylesheet" href="../css/main.css">
+<link rel="stylesheet" href="../css/canvas.css">
+<style>
+  .probe-char { position: absolute; left: 50%; top: 58%; width: 46%; aspect-ratio: 3 / 4; transform: translate(-50%, -50%); }
+  #selftest { margin: 16px 32px; padding: 12px 16px; border-radius: 12px; background: var(--surface); border: 1px solid var(--line);
+    font: 12px/1.5 var(--font-mono); white-space: pre-wrap; word-break: break-all; }
+  #selftest:empty { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <section class="stage-col" aria-label="Character">
+    <section id="canvasPanel" hidden aria-label="Canvas"></section>
+    <div class="stage" id="stage">
+      <div class="stage-disc" aria-hidden="true"></div>
+      <svg class="probe-char" viewBox="0 0 120 160" aria-label="Character stand-in">
+        <circle cx="60" cy="52" r="34" fill="#fff" stroke="#2F6FD6" stroke-width="3"/>
+        <circle cx="48" cy="50" r="4" fill="#15243D"/><circle cx="72" cy="50" r="4" fill="#15243D"/>
+        <path d="M48 66 q12 10 24 0" fill="none" stroke="#15243D" stroke-width="3" stroke-linecap="round"/>
+        <path d="M22 160 q0 -58 38 -58 q38 0 38 58 z" fill="#2F6FD6"/>
+      </svg>
+      <div class="stage-tl">
+        <span class="chip small live-badge" data-live="0"><span class="dot"></span><span>STANDBY</span></span>
+        <span class="chip" id="stateChip" data-state="speaking"><span class="dot"></span><span>Speaking</span></span>
+      </div>
+      <div class="stage-tr"><span class="chip small">Persona · Alice</span></div>
+    </div>
+    <div class="controls">
+      <p class="hint">Stand-in page: the canvas panel above is the real module, fed from a recorded sequence.</p>
+      <div class="buttons"><button class="ghost-btn" type="button">Mic On</button><button class="ghost-btn" type="button">Stop Reply</button></div>
+    </div>
+  </section>
+  <aside class="chat-col" aria-label="Conversation">
+    <div class="chat"><div class="chat-list" id="chatList"></div></div>
+  </aside>
+</main>
+<pre id="selftest"></pre>
+
+<script type="module">
+import { createCanvasPanel, CANVAS_PAGE_W } from '../js/canvas.js';
+
+const Q = new URLSearchParams(location.search);
+const DATA = await (await fetch('canvas-probe-data.json')).json();
+const CID = DATA.canvas_id;
+const root = document.getElementById('canvasPanel');
+const sent = [];
+const attacks = [];
+window.addEventListener('message', (ev) => { if (ev.data && ev.data.type === 'alice-probe:attack') attacks.push(ev.data.results); });
+
+const selftest = Q.get('selftest') === '1';
+const panel = createCanvasPanel({
+  root,
+  layout: Q.get('layout') || 'main',
+  send(msg) {
+    sent.push(msg);
+    if (msg.type === 'canvas.fetch') {
+      setTimeout(() => {
+        const html = DATA.pages[`${msg.canvas_id}:${msg.page}:${msg.rev}`];
+        panel.onEvent('page', html ? { canvas_id: msg.canvas_id, page: msg.page, rev: msg.rev, html }
+                                   : { canvas_id: msg.canvas_id, page: msg.page, missing: true });
+      }, 30);
+    }
+    return true;
+  },
+  label: null,
+  timing: selftest ? { pingMs: 400 } : null,
+});
+window.__probe = { panel, sent, attacks };
+
+// `revs[i]` is page i's revision; 0 means it is not finished yet
+function boards(revision, revs, over = {}) {
+  const pages = revs.map((rev, index) => ({ index, title: DATA.titles[over.titleAt ? over.titleAt[index] : index], rev, ready: rev > 0 }));
+  return { boards: [{ canvas_id: CID, revision, status: over.status || 'running', title: over.title || DATA.title, task_id: CID, pages,
+                      plan: [], steers: over.steers || [], progress: { done: pages.filter((p) => p.ready).length, total: pages.length } }] };
+}
+const until = (fn, ms = 10000) => new Promise((resolve, reject) => {
+  const t0 = Date.now();
+  (function tick() {
+    let v = null;
+    try { v = fn(); } catch (e) { v = null; }
+    if (v) resolve(v);
+    else if (Date.now() - t0 > ms) reject(new Error(`timeout: ${fn}`));
+    else setTimeout(tick, 40);
+  })();
+});
+const frame = () => panel.snapshot().frame;
+const fetches = (page) => sent.filter((m) => m.type === 'canvas.fetch' && m.page === page);
+
+async function demo() {
+  panel.onEvent('boards', boards(1, [1, 1, 0], { titleAt: [0, 1, 4], steers: Q.get('steer') ? [{ seq: 1, state: 'pending' }] : [] }));
+  panel.caption('光反应发生在类囊体膜上，先把光能存进 ATP 和 NADPH。');
+  const page = Number(Q.get('page') || 0);
+  const step = Number(Q.get('step') || 0);
+  if (page || step) panel.onEvent('view', { canvas_id: CID, page, step, reason: 'tool' });
+  if (page < 2) await until(() => frame() && frame().ready && (!step || frame().report.cue === step));
+  window.__probeReady = true;
+}
+
+async function runSelftest() {
+  const R = {};
+  const info = { narrow: matchMedia('(max-width: 760px)').matches };
+  const body = document.body;
+  const stage = document.getElementById('stage');
+  const $ = (sel) => root.querySelector(sel);
+  try {
+    R.hiddenBeforeAnyPage = root.hidden && body.dataset.canvas === undefined;
+    R.pageUntouchedBeforeAnyPage = !document.querySelector('meta[http-equiv="Content-Security-Policy"]');
+
+    panel.onEvent('boards', boards(3, [1, 0, 0, 0, 0]));
+    R.opensOnFirstPage = !root.hidden && body.dataset.canvas === 'main';
+    R.fetchesShownPage = fetches(0).length === 1 && fetches(0)[0].rev === 1 && fetches(0)[0].canvas_id === CID;
+    await until(() => frame() && frame().ready);
+    const f0 = panel.frameElement(CID, 0);
+    R.policyInstalled = !!document.querySelector('meta[data-alice-canvas-policy][content="frame-src \'none\'"]');
+    R.sandboxOnlyScripts = f0.getAttribute('sandbox') === 'allow-scripts' && f0.getAttribute('referrerpolicy') === 'no-referrer';
+    R.pageReports = frame().report.headings.includes('光合作用是什么') && frame().report.steps === 3;
+    const st = await until(() => sent.find((m) => m.type === 'canvas.state' && m.page === 0 && m.headings.length > 0));
+    R.stateSent = st.canvas_id === CID && st.rev === 1 && st.visible === true && st.mode === 'main' && st.seq > 0;
+    const view = $('.cv-view');
+    const scale = new DOMMatrixReadOnly(getComputedStyle($('.cv-sheet')).transform).a;
+    R.scaledToWidth = Math.abs(scale - view.clientWidth / CANVAS_PAGE_W) < 0.01;
+
+    panel.onEvent('boards', boards(2, [1, 1, 1, 1, 1], { title: 'STALE' }));
+    R.dropsOlderRevision = panel.snapshot().title === DATA.title && panel.snapshot().stats.staleBoards === 1 && fetches(1).length === 0;
+
+    panel.onEvent('view', { canvas_id: CID, page: 0, step: 2, reason: 'lecture' });
+    R.cueMarksStep = !!(await until(() => frame().report.cue === 2));
+
+    panel.onEvent('boards', boards(4, [1, 1, 0, 0, 0]));
+    panel.onEvent('view', { canvas_id: CID, page: 1, reason: 'lecture' });
+    await until(() => panel.snapshot().page === 1 && frame() && frame().ready);
+    R.otherPageNotReloaded = panel.frameElement(CID, 0) === f0 && fetches(0).length === 1 && fetches(1).length === 1;
+    const fo = await until(() => frame().report.focus);
+    R.clickReportsFocus = fo.step === 2 && fo.id === 'split' && fo.text.includes('分解水');
+    R.focusSent = !!(await until(() => sent.find((m) => m.type === 'canvas.state' && m.page === 1 && m.focus && m.focus.step === 2)));
+
+    panel.goto(4);
+    R.unfinishedPageShowsNotice = !$('.cv-card').hidden && fetches(4).length === 0;
+
+    panel.onEvent('boards', boards(5, [2, 1, 0, 0, 0]));
+    panel.goto(0);
+    await until(() => frame() && frame().rev === 2 && frame().ready);
+    R.newRevisionReloads = panel.frameElement(CID, 0) !== f0 && fetches(0).length === 2 && fetches(1).length === 1;
+
+    panel.onEvent('boards', boards(6, [2, 1, 1, 0, 0]));
+    panel.goto(2);
+    const a = await until(() => attacks[0]);
+    info.attack = a;
+    R.frameIsolated = a.parentDom === 'threw:SecurityError' && a.cookie === 'threw:SecurityError'
+      && a.storage === 'threw:SecurityError' && a.topNav === 'threw:SecurityError';
+    R.frameHasNoNetwork = a.img === 'blocked' && a.fetch === 'blocked';
+
+    panel.onEvent('boards', boards(7, [2, 1, 1, 1, 0]));
+    panel.goto(3);
+    await until(() => panel.snapshot().stats.rebuilds >= 1, 20000);
+    await until(() => frame() && frame().blocked, 30000);
+    info.escape = { ...panel.snapshot().stats };
+    R.leavingPageRebuiltThenOff = panel.snapshot().stats.rebuilds === 2 && panel.snapshot().stats.blocked === 1 && !$('.cv-card').hidden;
+
+    panel.goto(0);
+    await until(() => frame() && frame().ready);
+    R.layoutFloat = panel.setLayout('float') && body.dataset.canvas === 'float' && getComputedStyle(root).position === 'fixed'
+      && getComputedStyle(stage).position === 'relative';
+    panel.caption('光反应发生在类囊体膜上。');
+    R.layoutSolo = panel.setLayout('solo') && getComputedStyle(stage).display === 'none'
+      && getComputedStyle($('.cv-caption')).display === 'block';
+    panel.setLayout('main');
+    R.captionOnlyInSolo = getComputedStyle($('.cv-caption')).display === 'none';
+    R.narrowFlag = (body.dataset.canvasNarrow === '1') === info.narrow;
+    R.layoutMain = body.dataset.canvas === 'main'
+      && getComputedStyle(stage).position === (info.narrow ? 'relative' : 'absolute')
+      && getComputedStyle(root).position !== 'fixed';
+    R.rejectsUnknownLayout = panel.setLayout('nope') === false && panel.snapshot().layout === 'main';
+
+    panel.close(true);
+    R.closes = root.hidden && body.dataset.canvas === undefined && sent.some((m) => m.type === 'canvas.action' && m.action === 'close');
+    panel.onEvent('boards', boards(8, [2, 1, 1, 1, 0]));
+    R.staysClosed = root.hidden;
+    panel.onEvent('view', { canvas_id: CID, page: 1, reason: 'tool' });
+    R.viewReopens = !root.hidden && panel.snapshot().page === 1;
+    panel.onEvent('boards', { boards: [] });
+    R.emptySnapshotClears = root.hidden && panel.snapshot().frames === 0 && panel.snapshot().current === null;
+  } catch (e) {
+    info.error = String(e && e.message || e);
+  }
+  const out = { done: true, ok: !info.error && Object.values(R).every(Boolean), checks: R, info };
+  window.__selftest = out;
+  document.getElementById('selftest').textContent = JSON.stringify(out, null, 1);
+}
+
+if (selftest) runSelftest(); else demo();
+</script>
+</body>
+</html>

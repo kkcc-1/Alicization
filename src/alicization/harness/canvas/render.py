@@ -9,8 +9,9 @@ The page was written by a background agent, possibly from text it found on the w
   style stay allowed - a page is self-contained by contract.
 * ``<script data-alice-lib="NAME"></script>`` is replaced with the vendored library's source (``libs``); an
   unknown name becomes a comment.
-* A small bridge script reports what is visible (headings, the user's text selection) to the parent and takes
-  highlight requests. It carries no capability: the parent checks ``event.source`` and treats what it gets as data.
+* A small bridge script reports what is visible (headings, the user's text selection, the element the user
+  clicked) to the parent and marks the element a narration cue names. It carries no capability: it runs in the
+  page's own realm, so the parent checks ``event.source`` and treats everything it gets as untrusted data.
 """
 
 from __future__ import annotations
@@ -27,15 +28,29 @@ _DOCTYPE = re.compile(r"^\s*(?:<\?xml[^>]*\?>\s*)?<!doctype[^>]*>", re.I)
 _LIB = re.compile(r"<script\b[^>]*\bdata-alice-lib\s*=\s*[\"']?([A-Za-z0-9._-]{1,40})[\"']?[^>]*>\s*</script\s*>", re.I)
 _BODY_END = re.compile(r"</body\s*>", re.I)
 
-# Runs inside the frame. Posts {type: "alice-canvas:state", ...} on load, on selection change and on scroll end;
-# answers {type: "alice-canvas:highlight", text} by outlining the first heading that contains the text.
+# Runs inside the frame. Semantic hooks a page may carry (both optional):
+#   data-step="N"       the N-th thing the narration talks about on this page (1-based)
+#   data-alice-id="x"   an element the user may point at
+# To the parent:  {type: "alice-canvas:state", token, title, headings, selection, steps, cue, focus}
+#                 on load, on selection change, on scroll end and after a click; `focus` is what was clicked
+#                 ({step, id, text}). {type: "alice-canvas:pong", token, n} answers a ping.
+# From the parent: {type: "alice-canvas:cue", step | id | text} marks the matching element(s) and scrolls to them
+#                 (and sets <html data-alice-step="N"> so a page can style its own reveal);
+#                 {type: "alice-canvas:ping", n}.
 BRIDGE_JS = r"""
 (function () {
-  var MAX = 6, timer = 0, token = %(token)s;
+  var MAX = 6, timer = 0, token = %(token)s, cue = 0, focus = null;
+  var MARKS = "h1,h2,h3,[data-alice-label],[data-step],[data-alice-id]";
   function txt(s, n) { return (s || "").replace(/\s+/g, " ").trim().slice(0, n); }
   function visible(el) {
     var r = el.getBoundingClientRect();
     return r.bottom > 0 && r.top < (window.innerHeight || 0) && r.width > 0 && r.height > 0;
+  }
+  function stepOf(el) { var n = parseInt(el.getAttribute("data-step"), 10); return n > 0 && n < 1000 ? n : 0; }
+  function steps() {
+    var els = document.querySelectorAll("[data-step]"), top = 0;
+    for (var i = 0; i < els.length; i++) top = Math.max(top, stepOf(els[i]));
+    return top;
   }
   function state() {
     var hs = [], els = document.querySelectorAll("h1,h2,h3,[data-alice-label]");
@@ -44,24 +59,47 @@ BRIDGE_JS = r"""
     }
     var sel = "";
     try { sel = txt(String(window.getSelection ? window.getSelection() : ""), 160); } catch (e) {}
-    parent.postMessage({ type: "alice-canvas:state", token: token, title: txt(document.title, 80),
-                         headings: hs, selection: sel }, "*");
+    parent.postMessage({ type: "alice-canvas:state", token: token, title: txt(document.title, 80), headings: hs,
+                         selection: sel, steps: steps(), cue: cue, focus: focus }, "*");
   }
   function soon() { clearTimeout(timer); timer = setTimeout(state, 200); }
+  function mark(pick) {
+    var els = document.querySelectorAll(MARKS), first = null;
+    for (var i = 0; i < els.length; i++) {
+      var on = pick(els[i]);
+      if (on) { els[i].setAttribute("data-alice-cue", ""); first = first || els[i]; } else els[i].removeAttribute("data-alice-cue");
+    }
+    if (first) { try { first.scrollIntoView({ block: "nearest", behavior: "smooth" }); } catch (e) {} }
+  }
+  var css = document.createElement("style");
+  css.textContent = "[data-alice-cue]{outline:3px solid #f5a524;outline-offset:4px;border-radius:6px}";
+  (document.head || document.documentElement).appendChild(css);
   window.addEventListener("load", soon);
   document.addEventListener("selectionchange", soon);
   window.addEventListener("scroll", soon, { passive: true });
   window.addEventListener("resize", soon);
+  document.addEventListener("click", function (ev) {
+    var el = ev.target && ev.target.closest ? ev.target.closest(MARKS) : null;
+    focus = el ? { step: stepOf(el), id: txt(el.getAttribute("data-alice-id"), 40),
+                   text: txt(el.getAttribute("data-alice-label") || el.textContent, 80) } : null;
+    soon();
+  }, true);
   window.addEventListener("message", function (ev) {
     var d = ev.data || {};
-    if (ev.source !== parent || d.type !== "alice-canvas:highlight") return;
-    var want = txt(d.text, 60).toLowerCase(), els = document.querySelectorAll("h1,h2,h3,[data-alice-label]");
-    for (var i = 0; i < els.length; i++) {
-      var on = want && txt(els[i].textContent, 200).toLowerCase().indexOf(want) >= 0;
-      els[i].style.outline = on ? "3px solid #f5a524" : "";
-      els[i].style.outlineOffset = on ? "4px" : "";
-      if (on) { try { els[i].scrollIntoView({ block: "center", behavior: "smooth" }); } catch (e) {} want = ""; }
-    }
+    if (ev.source !== parent) return;
+    if (d.type === "alice-canvas:ping") { parent.postMessage({ type: "alice-canvas:pong", token: token, n: d.n }, "*"); return; }
+    if (d.type !== "alice-canvas:cue") return;
+    var step = parseInt(d.step, 10) || 0, id = txt(d.id, 40), want = txt(d.text, 60).toLowerCase();
+    cue = step;
+    if (step) document.documentElement.setAttribute("data-alice-step", String(step));
+    else document.documentElement.removeAttribute("data-alice-step");
+    mark(function (el) {
+      if (step) return stepOf(el) === step;
+      if (id) return el.getAttribute("data-alice-id") === id;
+      if (want) { var hit = txt(el.textContent, 200).toLowerCase().indexOf(want) >= 0; if (hit) want = ""; return hit; }
+      return false;
+    });
+    soon();
   });
   soon();
 })();

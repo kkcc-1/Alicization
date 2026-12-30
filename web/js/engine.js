@@ -550,6 +550,11 @@ export class DuplexEngine extends EventTarget {
     return this.sendJson(msg);
   }
 
+  /** canvas.fetch / canvas.state / canvas.action (web/js/canvas.js). Not logged: canvas.state is frequent. */
+  sendCanvas(msg) {
+    return this.sendJson(msg, true);
+  }
+
   sendProactiveConfig(patch) {
     return this.sendJson({ type: 'proactive.config', ...(patch || {}) });
   }
@@ -867,6 +872,11 @@ export class DuplexEngine extends EventTarget {
       case 'harness.notifications':
         S.harness = Object.assign(S.harness || {}, { [HARNESS_PANELS[ev.type]]: ev });
         this._emit('harness', { kind: HARNESS_PANELS[ev.type], data: ev });
+        break;
+      case 'canvas.boards':
+      case 'canvas.page':
+      case 'canvas.view':
+        this._emit('canvas', { kind: ev.type.slice('canvas.'.length), data: ev });
         break;
       case 'spatial.pose':
         // Server pose hint applies ONLY when the user explicitly opted into headphone HRTF mode.

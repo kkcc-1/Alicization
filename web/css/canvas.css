@@ -1,0 +1,103 @@
+/* Alicization — Live Canvas panel (web/js/canvas.js). Uses the tokens of main.css.
+   body[data-canvas] is set only while the panel is shown:
+     main   the canvas takes the stage; the character sits in the lower left corner
+     float  the character keeps the stage; the canvas is a floating card
+     solo   only the canvas, with one line of what she is saying */
+
+.canvas-panel { display: flex; flex-direction: column; min-width: 0; border-radius: var(--radius-card); background: var(--surface);
+  border: 1px solid var(--line); overflow: hidden; }
+.canvas-panel[hidden] { display: none; }
+
+.cv-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px 10px 20px; }
+.cv-title { min-width: 0; display: flex; align-items: baseline; gap: 10px; }
+.cv-name { font-family: var(--font-display); font-size: 16px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cv-meta { flex: 0 0 auto; font-size: 12px; color: var(--ink-2); white-space: nowrap; }
+.cv-tools { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; }
+.cv-seg { display: flex; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; }
+.cv-seg-btn { height: 30px; padding: 0 12px; border: 0; background: transparent; color: var(--ink-2); font: inherit; font-size: 12px; cursor: pointer; }
+.cv-seg-btn + .cv-seg-btn { border-left: 1px solid var(--line); }
+.cv-seg-btn[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); font-weight: 500; }
+.cv-close { width: 30px; height: 30px; border-radius: 50%; border: 1px solid var(--line); background: var(--surface); color: var(--ink-2);
+  font-size: 18px; line-height: 1; cursor: pointer; }
+
+.cv-bar { height: 3px; background: var(--line); }
+.cv-fill { display: block; height: 100%; width: 0; background: var(--accent); transition: width .3s ease; }
+.canvas-panel[data-status="completed"] .cv-fill { background: var(--speak-dot); }
+.canvas-panel[data-status="failed"] .cv-fill, .canvas-panel[data-status="cancelled"] .cv-fill { background: var(--stop-dot); }
+@media (prefers-reduced-motion: reduce) { .cv-fill { transition: none; } }
+
+/* a page is laid out at 1280x720 and scaled to the panel's width (canvas.js sets the scale and the height) */
+.cv-view { position: relative; width: 100%; aspect-ratio: 16 / 9; overflow: hidden; background: var(--ground); }
+.cv-sheet { position: absolute; left: 0; top: 0; width: 1280px; height: 720px; transform-origin: 0 0; }
+.cv-frame { position: absolute; inset: 0; width: 1280px; height: 720px; border: 0; background: #fff; }
+.cv-frame[hidden] { display: none; }
+.cv-card { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
+  padding: 24px; text-align: center; background: var(--ground); color: var(--ink-2); font-size: 14px; }
+.cv-card[hidden] { display: none; }
+.cv-card-text { margin: 0; }
+.cv-retry { height: 34px; padding: 0 16px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--ink);
+  font: inherit; font-size: 13px; cursor: pointer; }
+.cv-retry[hidden] { display: none; }
+
+.cv-foot { display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 8px 14px; }
+.cv-nav { flex: 0 0 auto; width: 32px; height: 32px; border-radius: 50%; border: 1px solid var(--line); background: var(--surface); color: var(--ink);
+  font-size: 18px; line-height: 1; cursor: pointer; }
+.cv-nav:disabled { opacity: .35; cursor: default; }
+.cv-dots { flex: 0 1 auto; display: flex; gap: 6px; margin: 0; padding: 0; list-style: none; overflow-x: auto; scrollbar-width: none; }
+.cv-dot button { min-width: 28px; height: 28px; padding: 0 6px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface);
+  color: var(--ink-2); font: inherit; font-size: 12px; cursor: pointer; }
+.cv-dot button[data-ready="0"] { border-style: dashed; opacity: .55; }
+.cv-dot button[aria-current="page"] { background: var(--accent); border-color: var(--accent); color: #fff; opacity: 1; }
+.cv-note { margin-left: auto; font-size: 12px; color: var(--think-fg); white-space: nowrap; }
+.cv-caption { display: none; padding: 10px 20px 14px; border-top: 1px solid var(--line); font-family: var(--font-ja); font-size: 15px;
+  line-height: 1.55; color: var(--ink); }
+
+/* the task list: page progress of a task that makes a canvas */
+.task .canvas-progress { display: flex; align-items: center; gap: 8px; margin-top: 2px; font-size: 11px; color: var(--ink-2); }
+.task .canvas-progress .bar { flex: 1 1 60px; max-width: 140px; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.task .canvas-progress .fill { display: block; height: 100%; background: var(--accent); }
+.task .canvas-progress .open { height: 22px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface);
+  color: var(--accent); font: inherit; font-size: 11px; cursor: pointer; }
+.task .canvas-progress .open:disabled { color: var(--ink-3, var(--ink-2)); cursor: default; opacity: .6; }
+
+/* the live-room view has its own stage layout: no canvas there */
+body[data-view-mode="live"] .canvas-panel { display: none; }
+
+/* ---- main: the character moves to the lower left corner, over the controls row and the panel's footer ---------- */
+body[data-canvas="main"]:not([data-view-mode="live"]) .stage-col { position: relative; }
+body[data-canvas="main"]:not([data-view-mode="live"]) .stage { position: absolute; left: 0; bottom: 0; width: 150px; height: 176px; z-index: 5;
+  border-radius: 20px; box-shadow: 0 8px 24px rgba(21, 36, 61, .16); }
+body[data-canvas="main"]:not([data-view-mode="live"]) .stage .stage-tr,
+body[data-canvas="main"]:not([data-view-mode="live"]) .stage .stage-tl > :not(#stateChip),
+body[data-canvas="main"]:not([data-view-mode="live"]) .stage .meter,
+body[data-canvas="main"]:not([data-view-mode="live"]) .stage .live-toolbar,
+body[data-canvas="main"]:not([data-view-mode="live"]) .stage .live-hud-restore { display: none; }
+body[data-canvas="main"]:not([data-view-mode="live"]) .stage .stage-tl { left: 8px; top: 8px; }
+body[data-canvas="main"]:not([data-view-mode="live"]) .stage .stage-disc { width: 130px; height: 130px; top: 58%; }
+body[data-canvas="main"]:not([data-view-mode="live"]) .stage-col > .controls { min-height: 128px; padding-left: 166px; }
+body[data-canvas="main"]:not([data-view-mode="live"]) .stage-col > .controls .hint { display: none; }
+body[data-canvas="main"]:not([data-view-mode="live"]) .cv-foot { padding-left: 166px; }
+
+/* ---- float: a card over the page, moved by its header ---------------------------------------------------------- */
+body[data-canvas="float"]:not([data-view-mode="live"]) .canvas-panel { position: fixed; right: 24px; bottom: 24px; width: min(480px, 92vw);
+  z-index: 40; border-radius: 20px; box-shadow: 0 16px 40px rgba(21, 36, 61, .22); }
+body[data-canvas="float"]:not([data-view-mode="live"]) .cv-head { cursor: move; touch-action: none; padding: 8px 10px 8px 14px; }
+body[data-canvas="float"]:not([data-view-mode="live"]) .cv-seg-btn { padding: 0 9px; }
+body[data-canvas="float"]:not([data-view-mode="live"]) .cv-meta { display: none; }
+
+/* ---- solo: no character, one line of her words ------------------------------------------------------------------ */
+body[data-canvas="solo"]:not([data-view-mode="live"]) .stage { display: none; }
+body[data-canvas="solo"]:not([data-view-mode="live"]) .cv-caption:not([hidden]) { display: block; }
+
+/* ---- narrow screens: stacked; in `main` the character becomes a strip under the canvas -------------------------- */
+@media (max-width: 760px) {
+  .canvas-panel { border-radius: 24px; }
+  .cv-head { padding: 10px 10px 8px 14px; }
+  .cv-meta { display: none; }
+  .cv-seg-btn { padding: 0 9px; }
+  body[data-canvas="main"]:not([data-view-mode="live"]) .stage { position: relative; left: auto; bottom: auto; width: 100%; height: 132px;
+    border-radius: 24px; box-shadow: none; }
+  body[data-canvas="main"]:not([data-view-mode="live"]) .stage-col > .controls { min-height: 0; padding-left: 8px; }
+  body[data-canvas="main"]:not([data-view-mode="live"]) .cv-foot { padding-left: 14px; }
+  body[data-canvas="float"]:not([data-view-mode="live"]) .canvas-panel { right: 8px; bottom: 8px; width: calc(100vw - 16px); }
+}
