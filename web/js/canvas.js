@@ -471,6 +471,8 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
       for (const k of [...S.frames.keys()]) if (k.startsWith(`${cid}:`)) dropFrame(k);
       // (a fetch of it that is on its way counts no more: should the canvas come back, its pages are asked for anew)
       for (const pk of [...S.pending]) if (pk.startsWith(`${cid}:`)) S.pending.delete(pk);
+      // (... and it comes back as a canvas that arrives: shown by itself, unless the user had put it away)
+      S.seenReady.delete(cid);
     }
     S.order = ids;
     if (S.current && !S.boards.has(S.current)) S.current = null;   // (before the next step: a canvas that is gone holds no place)
@@ -586,9 +588,9 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
       render();
     },
     /** A new session is up: its server has not heard what is on this screen. It is told once it has sent the
-     *  boards (which a server with the canvas on does when a session begins), and not before. Its views are
-     *  counted from the start, and what was asked of the session before it gets no answer any more: a page that
-     *  was on its way is asked for again when the boards come. */
+     *  boards (which a server with the canvas on does once the session has named its user), and not before. Its
+     *  views are counted from the start, and what was asked of the session before it gets no answer any more: a
+     *  page that was on its way is asked for again when the boards come. */
     resendState() { S.lastState = ''; S.live = false; S.viewSeq = 0; S.pending.clear(); },
     snapshot() {
       const fr = curFrame();

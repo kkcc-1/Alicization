@@ -349,6 +349,13 @@ async function runSelftest() {
     info.lostFetch = { had, now: rev2(), lost, reasked };
     R.pageOnItsWayWhenTheSocketWentIsAskedForAgain = lost && reasked;
 
+    // a list without the canvas and then one with it again (a server that spoke for nobody in particular before
+    // it knew whose session this is): the canvas is shown again by itself
+    panel.onEvent('boards', { boards: [] });
+    const wentAway = root.hidden;
+    panel.onEvent('boards', boards(43, [2, 1]));
+    R.canvasThatComesBackIsShownAgain = wentAway && !root.hidden && panel.snapshot().current === CID;
+
     panel.reset();
     R.resetClears = root.hidden && panel.snapshot().frames === 0 && getComputedStyle($('.cv-caption')).display === 'none'
       && $('.cv-caption').textContent === '';
