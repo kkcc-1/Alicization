@@ -1,0 +1,71 @@
+# Portable Standalone Deployment: Proactive Companion AI + ACP Background Agents + Live Canvas.
+#
+# Extends deploy_v28_proactive_companion_acp.yaml with the live canvas (docs/live-canvas.md): pages a background
+# agent builds are shown next to the character while it works, she says how it is going when the conversation is
+# quiet, walks the user through the pages, and the user turns, stops and changes them by voice.
+#
+# Reply workers: the ones of the parent configs (qwen38 by default), which do not think while they speak. The
+# canvas has only been accepted with those; see "Think-while-speaking" in docs/live-canvas.md before pairing it
+# with deploy_v28_tws.yaml.
+#
+# Benchmark isolation: NEVER reference this file in benchmark runs. ALICIZATION_BENCH=1 refuses this config at startup.
+extends: deploy_v28_proactive_companion_acp.yaml
+name: deploy_v28_proactive_companion_canvas
+
+controller:
+  harness:
+    canvas:
+      enabled: true
+      # Canvas working directories default to <background_agents.default_cwd>/canvas, the snapshots of finished
+      # pages to a directory next to background_agents.state_path. Set `root` / `store` to move them.
+
+      # false: every page a background agent writes is asked about by voice, like any other write of an agent.
+      # true: a write whose every path is inside the task's own canvas directory is allowed without asking
+      # (shell, network and paths elsewhere still ask). See "Safety" in docs/live-canvas.md before turning it on.
+      auto_allow_scoped_writes: false
+
+      max_pages: 30
+      max_page_bytes: 1500000
+      scan_ms: 400
+
+      # "How it is going", said on her own while the pages are being made.
+      progress:
+        enabled: true
+        first_after_s: 15.0        # a task younger than this only reports its result
+        min_gap_s: 25.0            # between two progress lines
+        quiet_ms: 3000.0           # silence since the user last spoke
+        gap_ms: 2000.0             # since her previous reply finished playing
+        max_per_task: 4
+        visible_gap_factor: 2.0    # the user is looking at the canvas: talk less
+        stall_s: 90.0              # nothing new for this long: at most one "still working"
+        absent_after_s: 180.0      # no word and no touch of the page for this long: say nothing
+
+      # Short spoken commands (next page, go to page 3, delete this page) act without the reply model.
+      commands:
+        enabled: true
+        write_hold_ms: 1200.0      # a command that changes the canvas waits for this much silence after it
+
+      # A change asked for while pages are being written.
+      steer:
+        mode: boundary             # boundary = when the page being written is finished; now = at once
+        boundary_wait_s: 12.0      # no page finished by then: at once anyway
+
+      # The walkthrough of the pages.
+      lecture:
+        page_gap_ms: 1200.0
+        resume_quiet_ms: 2500.0    # quiet after an interruption was answered, before it goes on
+        auto_resume: true          # false = ask once whether to go on
+        revision_wait_s: 20.0      # after a change request: how long the page being told is waited for
+
+      # The page builder inside the server (backend "canvas_runner"): asks a chat model for the pages directly,
+      # several at a time and with thinking off, instead of handing the canvas to Claude Code / Codex. Off here.
+      # To use it, name an OpenAI-compatible endpoint, e.g.
+      #   runner:
+      #     enabled: true
+      #     llm: {base_url: "http://127.0.0.1:18882/v1", model: "<served model name>"}
+      # Under background_agents.require_subscription (on in the parent config) an endpoint that needs an API key
+      # (llm.api_key_env) is not offered.
+      runner:
+        enabled: false
+        concurrency: 3
+        extra_body: {enable_thinking: false}

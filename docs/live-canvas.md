@@ -1,0 +1,214 @@
+# Live Canvas
+
+<p align="right">
+  <a href="../README.md">← Back to README</a>
+</p>
+
+With the canvas on, ALICE can put pages on the screen next to her character while she talks: slides, a diagram,
+a comparison table. A background agent writes the pages. They appear one at a time as each is finished, she says
+how the work is going when the conversation is quiet, she can walk you through them, and you can turn pages,
+stop her, or ask for changes by voice while the work is still running.
+
+The canvas is off by default. Turned off, nothing of it reaches the reply model: the tool list, the rules and
+the per-turn reminder are byte-identical to a build without the feature.
+
+The logic is covered by unit tests with scripted agents and a scripted model endpoint, and the panel by a
+browser test. It has not yet been run end to end with live voice; see [Known limits](#known-limits).
+
+## Turning it on
+
+Start the server with [`configs/pipeline/deploy_v28_proactive_companion_canvas.yaml`](../configs/pipeline/deploy_v28_proactive_companion_canvas.yaml).
+It extends `deploy_v28_proactive_companion_acp.yaml` and adds one block, `controller.harness.canvas`. In your
+own config, the smallest form is:
+
+```yaml
+controller:
+  harness:
+    background_agents:
+      enabled: true          # the canvas needs background agents
+    canvas:
+      enabled: true
+```
+
+The server refuses to start with the canvas on when `ALICIZATION_BENCH=1` is set, and when
+`background_agents` is off. Unknown keys and out-of-range values in the block stop the start as well.
+
+## Using it
+
+Ask for something to look at: "make me a few slides on photosynthesis", 「光合作用を図で説明して」. She
+hands the work to a background agent and answers at once. The panel opens and fills in page by page.
+
+| You say | What happens |
+| :--- | :--- |
+| "next page", 「下一页」, 「次のページ」, "go to page 3", 「回到第一页」 | The page turns at once, without waiting for the reply model. |
+| "delete this page", 「把第三页删掉」 | The page is removed after a short silence (`commands.write_hold_ms`), so that "delete page three... no, wait" removes nothing. |
+| "walk me through it", 「讲一下」 | She tells the pages one point at a time. The panel follows and marks the element each point is about. |
+| "stop", 「停」, 「等一下」, 「ストップ」 during a walkthrough | The walkthrough is put on hold. The pages still being made keep being made. Said again while it is on hold, "stop" is about the work itself and is handled as `stale_results.stop_agent` says. |
+| "continue", 「继续」, 「続けて」 | The walkthrough goes on from the point that was cut short. |
+| A question in the middle of a walkthrough | She answers it. After `lecture.resume_quiet_ms` of quiet the walkthrough goes on (or she asks whether to go on, with `auto_resume: false`). |
+| "make the titles bigger", "skip the history part" | A change request. See [Changing pages while they are made](#changing-pages-while-they-are-made). |
+| "stop, go to page 3" | The walkthrough is put on hold and the rest of the sentence is carried out. |
+
+A spoken command is only recognised when it is the whole utterance. "What is on the next page?" is a question
+and goes to the reply model as usual. The panel has its own buttons for the same actions; whatever you click or
+select on a page is passed to the reply model with your next sentence, so "explain this one" works.
+
+## How it works
+
+- **A canvas is a directory.** Each canvas task gets its own working directory. The agent keeps
+  `manifest.json` up to date and writes one self-contained HTML file per page (1280×720 design size). The
+  rules it works by are appended to its instruction; they are in
+  [`harness/canvas/artifacts.py`](../src/alicization/harness/canvas/artifacts.py).
+- **The server decides when a page is finished**, not the agent. A watcher looks at the directory every
+  `scan_ms`. A page is published once its file is a closed document and has stopped changing, or right away in
+  the last look after the agent's turn ends. A published page is stored by content hash, so the panel can still
+  show a canvas after its directory is gone.
+- **The reply model has two handles.** The existing `handoff` tool takes `deliverable: "canvas"` to start a
+  canvas and `task_id` to change one. One new tool, `canvas_control` (`show`, `hide`, `goto`, `next`, `prev`,
+  `present`, `pause`, `resume`), moves what is on screen. Every turn the model also gets one line saying what
+  the user is looking at.
+- **Progress** is said only when it would not be in the way: you have been quiet for `progress.quiet_ms`, her
+  last reply ended `progress.gap_ms` ago, the task is older than `progress.first_after_s`, and there is news.
+  It stops after `progress.max_per_task` lines and when nobody has spoken or touched the page for
+  `progress.absent_after_s`. Do-not-disturb and the crisis guard silence it.
+- **The walkthrough** is driven by the server, one point per reply. A point that you interrupt is picked up
+  again, and a page that was changed in the meantime is told again from its top.
+
+### Changing pages while they are made
+
+A change asked for while the agent is writing does not throw away the page it is in the middle of. By default
+(`steer.mode: boundary`) the request waits until that page is finished, at most `steer.boundary_wait_s`, and
+then replaces the running turn with an instruction that lists the finished pages and says to leave alone
+whatever the request is not about. Several requests made in the meantime go into one instruction.
+`steer.mode: now` replaces the turn at once. A request made before the agent has even started goes in with its
+first instruction. After the work has ended, a change is one more turn in the same agent session.
+
+Whether a page really changed is not taken on the agent's word. A new revision is published only for a file
+whose bytes differ.
+
+### The built-in page builder
+
+A coding agent takes a while to produce its first page: it starts a process, plans and reads before it writes.
+For plain pages the server can ask a chat model directly instead. With
+
+```yaml
+    canvas:
+      runner:
+        enabled: true
+        llm: {base_url: "http://127.0.0.1:18882/v1", model: "<served model name>"}
+        concurrency: 3
+        extra_body: {enable_thinking: false}
+```
+
+a backend named `canvas_runner` is added. It makes one call for the list of pages, then one call per page,
+`concurrency` at a time, the first page first. `extra_body` is sent with every request and by default turns
+thinking off. New canvases go to this builder unless the reply model names another agent; it takes canvases
+only. A change request is read before the next page is begun: pages not written yet follow the new wish, and of
+the written ones only those the wish is about are written again.
+
+`llm` is any OpenAI-compatible chat endpoint (the settings of `harness/llm.py`). Without `base_url` and `model`
+the builder is not offered. Where `background_agents.require_subscription` is on, an endpoint that needs an API
+key (`llm.api_key_env`) is not offered either.
+
+## Configuration
+
+All keys live under `controller.harness.canvas`. The values shown are the defaults.
+
+| Key | Default | Meaning |
+| :--- | :--- | :--- |
+| `enabled` | `false` | The switch for everything below. |
+| `root` | `<background_agents.default_cwd>/canvas` | Where canvas working directories are created. Must be inside `background_agents.allowed_cwd_roots` when that is set. |
+| `store` | next to `background_agents.state_path` | Snapshots of finished pages. |
+| `auto_allow_scoped_writes` | `false` | See [Safety](#safety). |
+| `max_pages` | `30` | Pages per canvas. Further ones are ignored. |
+| `max_page_bytes` | `1500000` | A larger page file is ignored. |
+| `scan_ms` | `400` | How often a canvas directory is looked at (at least 50). |
+| `progress.enabled` | `true` | Progress lines said on her own. |
+| `progress.first_after_s` | `15` | A task younger than this only reports its result. |
+| `progress.min_gap_s` | `25` | Between two progress lines. |
+| `progress.quiet_ms` | `3000` | Silence since you last spoke. |
+| `progress.gap_ms` | `2000` | Since her previous reply finished playing. |
+| `progress.max_per_task` | `4` | Lines per run of work. |
+| `progress.visible_gap_factor` | `2.0` | The gap is multiplied by this while you are looking at the canvas. |
+| `progress.stall_s` | `90` | Nothing new for this long: at most one "still working". |
+| `progress.absent_after_s` | `180` | No word and no touch of the page for this long: nothing is said. |
+| `commands.enabled` | `true` | Spoken page commands that act without the reply model. A "stop" during a walkthrough holds it either way. |
+| `commands.write_hold_ms` | `1200` | Silence after a deleting command before it acts. |
+| `steer.mode` | `boundary` | `boundary` or `now`. |
+| `steer.boundary_wait_s` | `12` | The longest a change waits for a page to be finished. |
+| `lecture.page_gap_ms` | `1200` | Free floor between two pages of a walkthrough. |
+| `lecture.resume_quiet_ms` | `2500` | Quiet after an interruption was answered, before the walkthrough goes on. |
+| `lecture.auto_resume` | `true` | `false`: ask once whether to go on. |
+| `lecture.revision_wait_s` | `20` | After a change request, how long the page being told is waited for. |
+| `runner.enabled` | `false` | The built-in page builder. |
+| `runner.llm` | none | Preset name or `{base_url, model, api_key_env, ...}`. An inline `api_key` is rejected. |
+| `runner.concurrency` | `3` | Pages requested at the same time. |
+| `runner.extra_body` | `{enable_thinking: false}` | Sent with every request. |
+
+A chart library can be offered to pages by putting `NAME.min.js` into `web/vendor/canvas-libs/`. A page asks
+for it with `<script data-alice-lib="NAME"></script>` and the server inlines it. None ships with the repository.
+
+## Protocol
+
+The canvas adds six event types to the existing `/ws` connection. There is no HTTP route for pages.
+
+| Direction | Event | Fields |
+| :--- | :--- | :--- |
+| server → page | `canvas.boards` | `boards: [{canvas_id, revision, status, title, pages: [{index, title, rev, ready}], plan, steers, ...}]`. Sent whenever a board changes. |
+| page → server | `canvas.fetch` | `canvas_id, page, rev` |
+| server → page | `canvas.page` | `canvas_id, page, rev, html`, or `canvas_id, page, missing: true` |
+| server → page | `canvas.view` | `canvas_id, page?, step?, visible?, reason`. `reason` is `lecture`, `tool`, `command` or `steer`. |
+| page → server | `canvas.state` | `canvas_id, page, rev, title, headings, selection, focus, mode, visible, interacted, seq` |
+| page → server | `canvas.action` | `action, canvas_id, page?`. Sent by the panel's own buttons. |
+
+Inside a page, the agent marks what the narration is about with `data-step="N"` (1-based, one per note in the
+manifest) and anything you might point at with `data-alice-id="slug"`. A small script the server adds to each
+page talks to the panel by `postMessage`: `alice-canvas:cue` from the panel marks and scrolls to a step,
+`alice-canvas:state` from the page reports headings, your selection and the element you clicked.
+
+## Safety
+
+Pages are written by a model, so the browser treats them as untrusted.
+
+- A page is loaded into `<iframe sandbox="allow-scripts" srcdoc>`: an opaque origin with no cookies, no
+  storage and no access to the app around it.
+- The document starts with a Content-Security-Policy of `default-src 'none'` that allows inline script and
+  style and `data:` / `blob:` media only. A page cannot load or send anything over the network.
+- Text that comes back from a page (titles, headings, your selection, the element you clicked) is treated as
+  data: it is cut short, stripped of control and bracket characters and quoted before the reply model sees it.
+  The page's body text never goes to the reply model. The presenter notes in `manifest.json` do, during a
+  walkthrough, the way an agent's result does.
+- The watcher reads regular files inside the canvas directory only. Symlinks, other file types and names that
+  are not plain page names are skipped.
+- A background agent still asks before it writes, as it does for any task. `auto_allow_scoped_writes: true`
+  answers one kind of request without asking: a file write or edit whose every path resolves inside the task's
+  own canvas directory. Shell commands, network access, paths elsewhere and requests whose details are
+  incomplete still ask. With it off, each page write is asked about by voice, which is slow for a deck of
+  pages; whether to turn it on is your call, and the overlay ships with it off.
+- The built-in page builder runs no tools. It writes only `manifest.json` and page files into the canvas
+  directory it was given.
+
+## Think-while-speaking
+
+The canvas was built and tested with the reply workers that do not think while they speak (`qwen38`). Nothing
+in `harness/canvas/` imports the reply model's code or the controller, and the canvas reaches the model only
+through tool schemas, tool results, notification envelopes and the per-turn reminder, so no change is expected
+for the think-while-speaking workers of `deploy_v28_tws.yaml`. That pairing has not been tested yet.
+
+## Known limits
+
+- It has not been run end to end. The tests use scripted agents, a scripted model endpoint and a scripted floor. No
+  run with live voice, a real agent and a real reply model has been made, so wording, timing and tool choice
+  by `qwen38` are unmeasured.
+- Spoken commands were written from examples, not calibrated on real ASR output. Misheard commands fall
+  through to the reply model, which can still call `canvas_control`.
+- The built-in page builder's prompts have only met a scripted endpoint. Page quality and first-page time
+  with a real model are unmeasured. It does not delete the file of a page that was dropped from the deck; the
+  page simply stops being listed.
+- Desktop-hosted agents (Electron client) cannot make a canvas: their files are on your computer, where
+  the server cannot watch them. A canvas goes to an agent on the server instead.
+- The panel was tested in current Chrome only.
+- When the reply worker answers a bare "stop" with its fixed line, the hint that you can say "continue" is not
+  spoken (it is in the reminder the model would have read).
+- One canvas is shown at a time. Pages are not scrolled while presented, and a canvas holds at most
+  `max_pages` pages.
