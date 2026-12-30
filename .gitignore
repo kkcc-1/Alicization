@@ -26,3 +26,6 @@ configs/pipeline/local/
 /deploy-rtx5090-*/
 /tmp/
 /cache/
+
+# local review-loop state (never committed)
+.humanize/
