@@ -44,6 +44,16 @@ def test_the_page_and_the_hosted_build_load_the_canvas_module():
         assert lang_marker in _read("web", "js", "i18n.js")
 
 
+def test_every_task_status_has_words_in_the_panel():
+    from alicization.harness.ledger import STATUSES
+
+    panel, strings = _read("web", "js", "canvas.js"), _read("web", "js", "i18n.js")
+    for status in sorted(STATUSES):
+        key = f"'canvas.status.{status}': '"
+        assert panel.count(key) == 1, status                 # the panel's own (English) words
+        assert strings.count(key) == 3, status               # en, zh, ja
+
+
 def test_probe_pages_are_what_the_renderer_produces():
     r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "canvas_probe_data.py"), "--check"],
                        capture_output=True, text=True, env={**os.environ, "PYTHONPATH": os.path.join(ROOT, "src")})

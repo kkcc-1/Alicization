@@ -263,11 +263,32 @@ async function runSelftest() {
     R.staleAnswerAskedAgain = panel.snapshot().page === 0 && again[0].page === 1 && again[1].page === 0 && $('.cv-card').hidden;
     net.stale = null;
 
+    // a page gets a new revision while its old one is being fetched: the answer for the old one ("missing", only
+    // the newest is served) leaves the request for the new one alone, and that one is not sent twice
+    panel.onEvent('boards', boards(32, [1, 1], { ids: [0, 1] }));
+    net.stale = (m) => m.id === '1' && m.rev === 1;
+    panel.goto(1);
+    panel.onEvent('boards', boards(33, [1, 2], { ids: [0, 1] }));
+    await sleep(300);
+    info.revFetches = fetches(1).slice(-3).map((m) => m.rev);
+    R.oldAnswerLeavesTheNewRequestAlone = fetches(1).filter((m) => m.rev === 2).length === 1;
+    net.stale = null;
+
     // the canvas that is open leaves the list in the same snapshot in which another one has its first page: that
     // one opens
-    panel.onEvent('boards', { boards: [{ canvas_id: 'other', revision: 1, status: 'running', title: 'Other', task_id: 'other',
+    const other = (revision, status) => ({ boards: [{ canvas_id: 'other', revision, status, title: 'Other', task_id: 'other',
       pages: [{ index: 0, id: '0', title: 'x', rev: 1, ready: true }], plan: [], steers: [], progress: { done: 1, total: 1 } }] });
+    panel.onEvent('boards', other(1, 'running'));
     R.nextCanvasOpensWhenTheOpenOneIsGone = !root.hidden && panel.snapshot().current === 'other';
+
+    // every status a task can have is told in words; one the panel never heard of shows nothing, not its key
+    const words = ['queued', 'running', 'waiting_permission', 'stopping', 'completed', 'failed', 'cancelled', 'brand_new'].map((status, i) => {
+      panel.onEvent('boards', other(2 + i, status));
+      return $('.cv-meta').textContent;
+    });
+    info.statusWords = words;
+    R.everyStatusHasWords = words.every((t) => !t.includes('canvas.status')) && words.slice(0, 7).every((t) => t.startsWith('1/1 · ') && t.length > 6)
+      && new Set(words.slice(0, 7)).size === 7 && words[7] === '1/1';
     panel.reset();
     R.resetClears = root.hidden && panel.snapshot().frames === 0 && getComputedStyle($('.cv-caption')).display === 'none'
       && $('.cv-caption').textContent === '';

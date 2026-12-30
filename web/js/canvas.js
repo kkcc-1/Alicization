@@ -48,7 +48,10 @@ const DEFAULT_LABELS = Object.freeze({
   'canvas.blocked': 'This page tried to leave the canvas and was turned off.',
   'canvas.retry': 'Try again',
   'canvas.steering': 'Change queued',
+  'canvas.status.queued': 'Getting ready',
   'canvas.status.running': 'In progress',
+  'canvas.status.waiting_permission': 'Waiting for your OK',
+  'canvas.status.stopping': 'Stopping…',
   'canvas.status.completed': 'Done',
   'canvas.status.failed': 'Stopped with an error',
   'canvas.status.cancelled': 'Stopped',
@@ -385,7 +388,10 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
     const done = b.pages.filter((p) => p.ready).length;
     if (S.page >= total) S.page = Math.max(0, total - 1);
     nameEl.textContent = b.title || '';
-    metaEl.textContent = total ? `${L('canvas.pages', { done, total })} · ${L(`canvas.status.${b.status}`)}` : L(`canvas.status.${b.status}`);
+    // (a status there are no words for, one the server learned later, shows nothing rather than its key)
+    const statusKey = `canvas.status.${b.status}`;
+    const words = [total ? L('canvas.pages', { done, total }) : '', L(statusKey) === statusKey ? '' : L(statusKey)];
+    metaEl.textContent = words.filter(Boolean).join(' · ');
     barFill.style.width = total ? `${Math.round((100 * done) / total)}%` : '0%';
     root.dataset.status = b.status;
     closeBtn.title = L('canvas.close');
@@ -477,7 +483,9 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
     const p = b ? b.pages.find((x) => x.id === (typeof d.id === 'string' ? d.id : (pageOf(b, d.page) || {}).id)) || null : null;
     const k = key(d.canvas_id, p ? p.id : `?${d.page}`);
     if (d.missing || typeof d.html !== 'string') {
-      for (const pk of [...S.pending]) if (pk.startsWith(`${k}:`)) S.pending.delete(pk);
+      // the request this answers is over; one for another revision of the page may still be on its way
+      if (Number.isInteger(d.rev)) S.pending.delete(`${k}:${d.rev}`);
+      else for (const pk of [...S.pending]) if (pk.startsWith(`${k}:`)) S.pending.delete(pk);
       // asked at a position, or for a revision, that is not the page's any more (a page before it was removed while
       // the request was on its way): the answer says nothing about the page as it is now, so it is asked for again
       if (p && p.ready && (d.page !== p.index || (Number.isInteger(d.rev) && d.rev !== p.rev))) { render(); return; }
