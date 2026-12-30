@@ -159,3 +159,74 @@ PAGE = "<!doctype html><html><head><title>{title}</title></head><body><h1>{title
 def write(path: str, text: str) -> None:
     with open(path, "w", encoding="utf-8") as f:
         f.write(text)
+
+
+class FakeFloor:
+    """Stands in for ``core.canvas_hooks.FloorView``: a clock and the user's speech, moved by the test."""
+
+    def __init__(self) -> None:
+        self.t = 100.0
+        self.last_sound = 0.0
+        self.speech = 0
+        self.is_free = True
+
+    def now(self) -> float:
+        return self.t
+
+    def free(self) -> bool:
+        return self.is_free
+
+    def quiet_s(self) -> float:
+        return self.t - self.last_sound
+
+    def speech_seq(self) -> int:
+        return self.speech
+
+    def user_speaks(self) -> None:
+        self.speech += 1
+        self.last_sound = self.t
+
+    def suppressed(self) -> bool:
+        return False
+
+
+def canvas_stack(tmp_path, canvas: dict[str, Any] | None = None, **host_kw: Any):
+    """A real ``HarnessRuntime`` with the canvas on, over a real ``AgentTaskHost`` and a scripted backend.
+    Returns (runtime, host, hub, backend, floor)."""
+    from alicization.harness.agent_host import AgentTaskHost
+    from alicization.harness.canvas.hub import CanvasHub
+    from alicization.harness.runtime import HarnessRuntime
+
+    be = FakeBackend()
+    ws = tmp_path / "ws"
+    ws.mkdir(exist_ok=True)
+    cv = {"enabled": True, "scan_ms": 50, **(canvas or {})}
+    hub = CanvasHub(cv, root=str(ws / "canvas"), store_dir=str(tmp_path / "store"),
+                    state_path=str(tmp_path / "agents.sqlite3"))
+    host = AgentTaskHost(FakeRegistry(be), state_path=str(tmp_path / "agents.sqlite3"), default_cwd=str(ws),
+                         allowed_cwd_roots=[str(ws)], canvas=hub, **host_kw)
+    rt = HarnessRuntime({"enabled": True, "canvas": cv, "background_agents": {"enabled": True}}, agent_host=host)
+    host.attach(rt.user_id, rt)
+    floor = FakeFloor()
+    rt.canvas_session.floor = floor
+    return rt, host, hub, be, floor
+
+
+async def make_canvas(rt, host, be, titles: list[str], ready: int | None = None, notes: Any = None) -> str:
+    """Start a canvas through the host and let its agent write ``titles`` (the first ``ready`` finished)."""
+    import json
+    import os
+
+    r = host.submit_handoff(rt.user_id, "pages", title="Deck", deliverable="canvas")
+    cid = r["canvas_id"]
+    await until(lambda: be.prompts)
+    d = be.cwd_of(be.prompts[-1]["session"])
+    n = len(titles) if ready is None else ready
+    write(os.path.join(d, "manifest.json"), json.dumps({"title": "光合作用入门", "pages": [
+        {"file": f"page-{i + 1}.html", "title": t, **({"notes": notes} if notes is not None else {})}
+        for i, t in enumerate(titles)]}))
+    for i, t in enumerate(titles[:n]):
+        write(os.path.join(d, f"page-{i + 1}.html"), PAGE.format(title=t, body="<p>…</p>"))
+    b = host.canvas_board(rt.user_id, cid)
+    await until(lambda: len(b.pages) == len(titles) and sum(p.ready for p in b.pages) == n)
+    return cid

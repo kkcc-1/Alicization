@@ -73,6 +73,7 @@ class HarnessHooks:
         for kind in PANEL_EVENTS:
             await self._harness_push(kind)
         if getattr(h, "canvas_on", False):
+            self._canvas_attach()                   # core/canvas_hooks.py
             await self._harness_push("canvas")      # harness/canvas: this user's boards, if any
 
     async def _harness_close(self) -> None:
@@ -110,6 +111,8 @@ class HarnessHooks:
             await self._emit("harness.notifications", **h.notifications.snapshot())
         elif kind == "canvas":
             await self._canvas_push()               # core/canvas_hooks.py
+        elif kind == "canvas_view":
+            await self._canvas_push_views()
 
     # ------------------------------------------------------------------ client actions (web panel)
     async def on_task_stop(self, task_id: str) -> dict[str, Any]:
@@ -840,6 +843,9 @@ class HarnessHooks:
                                      response_id=resp.response_id,
                                      history=st.get("base_items") if st.get("reason") else None,
                                      turn_text=self._harness_turn_words(resp.turn_id) if real else "",
+                                     # (harness/canvas: everything this reply has said so far, earlier tool rounds included)
+                                     **({"reply_text": "".join(c.text for c in resp.clauses[:mark]) + round_text}
+                                        if getattr(h, "canvas_on", False) else {}),
                                      **({"no_dedupe": True} if st.get("repair") and getattr(self, "_repair", None) is not None
                                         and self._repair.cfg.redo_dedupe else {}))
                 if verdict == "run":
@@ -1670,6 +1676,8 @@ class HarnessHooks:
             self._commit_to_harness(h, item)
             return
         if item.status != "unclear":
+            if getattr(h, "canvas_on", False):
+                self._canvas_user_text(item.turn_id, item.text)   # core/canvas_hooks.py
             pg = getattr(h, "presence_gate", None)
             if pg is not None:
                 pg.mark_user_active()
@@ -1755,6 +1763,8 @@ class HarnessHooks:
         while not self.closed:
             await asyncio.sleep(h.cfg.poll_ms / 1000.0)
             try:
+                if getattr(h, "canvas_on", False):
+                    self._canvas_tick()             # core/canvas_hooks.py
                 await self.maybe_announce()
             except asyncio.CancelledError:
                 raise

@@ -1,0 +1,177 @@
+"""Live Canvas, the reply model's side (AC-3): delegation through ``handoff``, ``canvas_control``, the rule block."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+
+from alicization.core.tool_gate import ToolsConfig, tool_class
+from alicization.harness.agent_host import AgentTaskHost
+from alicization.harness.canvas.tools import ASKED_FIRST, CANVAS_RULES
+from alicization.harness.runtime import HarnessRuntime
+from alicization.harness.tools import Receipt
+
+from canvas_fakes import FakeBackend, FakeRegistry, canvas_stack, make_canvas, until
+
+
+def _ctx(rt, turn="t1", real=True, said="", heard="スライドを作って"):
+    return rt.make_context(turn_id=turn, real_user_turn=real, turn_started_at=0.0, user_text=heard, reply_text=said)
+
+
+def _dirs(hub):
+    return [os.path.join(dp, d) for dp, ds, _ in os.walk(hub.root) for d in ds] if os.path.isdir(hub.root) else []
+
+
+def test_the_only_new_tool_is_canvas_control_and_rules_follow_the_switch(tmp_path):
+    rt, host, hub, be, _ = canvas_stack(tmp_path)
+    plain_host = AgentTaskHost(FakeRegistry(FakeBackend()), state_path=":memory:", default_cwd=str(tmp_path / "ws"),
+                               allowed_cwd_roots=[str(tmp_path / "ws")])
+    off = HarnessRuntime({"enabled": True, "background_agents": {"enabled": True}}, agent_host=plain_host)
+    assert rt.canvas_on and not off.canvas_on and off.canvas_session is None
+    assert set(rt.registry.names) - set(off.registry.names) == {"canvas_control"}
+    assert rt.registry.names[:len(off.registry.names)] == off.registry.names          # nothing moved, one appended
+
+    control, handoff = rt.registry.get("canvas_control"), rt.registry.get("handoff")
+    assert control.side_effect == "pure" and tool_class("canvas_control", ToolsConfig(), side_effect="pure") == "pure"
+    assert control.parameters["properties"]["action"]["enum"] == ["show", "hide", "goto", "next", "prev", "present",
+                                                                  "pause", "resume"]
+    # creating is a write for the tool gate: it waits until the user has finished and did not take it back
+    assert handoff.side_effect is None and tool_class("handoff", ToolsConfig(), side_effect=None) == "write"
+    assert handoff.parameters["properties"]["deliverable"] == {
+        "type": "string", "enum": ["canvas"], "description": handoff.parameters["properties"]["deliverable"]["description"]}
+    assert "deliverable" not in off.registry.get("handoff").parameters["properties"]
+
+    assert rt.rules_text() == off.rules_text() + "\n" + CANVAS_RULES
+    assert "キャンバス" not in off.rules_text() and "deliverable" not in off.rules_text()
+
+
+def test_handoff_starts_a_canvas_at_once_and_follow_ups_stay_on_it(tmp_path):
+    async def run():
+        rt, host, hub, be, _ = canvas_stack(tmp_path)
+        tool, res = await rt.registry.call("handoff", {"instruction": "光合成のスライドを三枚", "deliverable": "canvas"}, _ctx(rt))
+        assert isinstance(res, Receipt) and res.status == "accepted"                    # nothing was waited for
+        got = json.loads(res.content())
+        cid = got["canvas_id"]
+        assert got["task_id"] == res.task_id and cid and not be.prompts                 # the agent has not even started
+        assert host.canvas_board(rt.user_id, cid) is not None and os.path.isdir(hub.directory(rt.user_id, cid))
+        await until(lambda: be.prompts)
+        assert "[Canvas rules]" in be.prompts[0]["text"]
+        sid = be.prompts[0]["session"]
+        be.finish(sid, "done")
+        await until(lambda: host.get_task(rt.user_id, cid).status == "completed")
+
+        # a change: the canvas id, then the id of that change's own turn. Neither makes a new canvas.
+        _, r2 = await rt.registry.call("handoff", {"instruction": "二枚目の題を短く", "task_id": cid}, _ctx(rt, "t2"))
+        got2 = json.loads(r2.content())
+        assert got2["status"] == "accepted" and got2["canvas_id"] == cid and got2["task_id"] != cid
+        await until(lambda: len(be.prompts) == 2)
+        assert be.prompts[1]["session"] == sid and "[Canvas]" in be.prompts[1]["text"]
+        be.finish(sid, "done")
+        await until(lambda: host.get_task(rt.user_id, got2["task_id"]).status == "completed")
+        _, r3 = await rt.registry.call("handoff", {"instruction": "色を青に", "task_id": got2["task_id"]}, _ctx(rt, "t3"))
+        assert json.loads(r3.content())["canvas_id"] == cid
+        assert [b.canvas_id for b in host.canvas_boards(rt.user_id)] == [cid] and len(_dirs(hub)) == 2   # <owner>/<cid>
+        await until(lambda: len(be.prompts) == 3)
+        await host.shutdown()
+
+    asyncio.run(run())
+
+
+def test_creation_is_refused_without_the_user_or_after_a_question(tmp_path):
+    async def run():
+        rt, host, hub, be, _ = canvas_stack(tmp_path)
+        args = {"instruction": "光合成のスライド", "deliverable": "canvas"}
+        _, r = await rt.registry.call("handoff", args, _ctx(rt, real=False))           # an announcement turn
+        assert r.status == "rejected"
+
+        # the reply asked the user something and started the work in the same breath: not started, in code
+        for said in ("何枚くらいがいい？", "要做几页呢?先做着吧。"):
+            _, r = await rt.registry.call("handoff", args, _ctx(rt, said=said))
+            body = json.loads(r.content())
+            assert r.status == "not_run" and body["reason"] == ASKED_FIRST and "not started" in body["note"]
+        # ... a question does not hold back a change to a canvas that exists, nor ordinary background work
+        cid = await make_canvas(rt, host, be, ["一", "二"])
+        _, r = await rt.registry.call("handoff", {"instruction": "直して", "task_id": cid, "deliverable": "canvas"},
+                                      _ctx(rt, said="これでいい？"))
+        assert r.status == "accepted"
+        assert len(host.canvas_boards(rt.user_id)) == 1 and not rt.ledger.tasks()
+        # ... and once the user has answered (a reply that asks nothing), it starts
+        _, r = await rt.registry.call("handoff", args, _ctx(rt, "t9", said="わかった、三枚で作るね。"))
+        assert r.status == "accepted" and len(host.canvas_boards(rt.user_id)) == 2
+        await host.shutdown()
+
+    asyncio.run(run())
+
+
+def test_unknown_deliverable_remote_backend_and_canvas_off_make_nothing(tmp_path):
+    async def run():
+        rt, host, hub, be, _ = canvas_stack(tmp_path)
+        _, r = await rt.registry.call("handoff", {"instruction": "x", "deliverable": "poster"}, _ctx(rt))
+        assert r.status == "error" and "deliverable" in r.error                         # the schema's enum
+        assert host.submit_handoff(rt.user_id, "x", deliverable="poster")["status"] == "rejected"
+
+        # a desktop-hosted agent writes on the user's machine: the server could not show its pages
+        host._resolve_backend = lambda owner, name=None, **kw: (be, "remote:desk-1")
+        _, r = await rt.registry.call("handoff", {"instruction": "x", "deliverable": "canvas"}, _ctx(rt))
+        assert r.status == "rejected" and "desktop" in r.error
+        assert not _dirs(hub) and not host.canvas_boards(rt.user_id) and not be.prompts
+
+        ws = tmp_path / "ws"
+        plain_host = AgentTaskHost(FakeRegistry(FakeBackend()), state_path=":memory:", default_cwd=str(ws),
+                                   allowed_cwd_roots=[str(ws)])
+        off = HarnessRuntime({"enabled": True, "background_agents": {"enabled": True}}, agent_host=plain_host)
+        _, r = await off.registry.call("handoff", {"instruction": "x", "deliverable": "canvas"}, _ctx(off))
+        assert r.status == "rejected" and "not enabled" in r.error and not plain_host.owner_tasks(off.user_id)
+        assert off.registry.get("canvas_control") is None
+        await host.shutdown()
+        await plain_host.shutdown()
+
+    asyncio.run(run())
+
+
+def test_canvas_control_shows_hides_turns_pages_and_runs_the_walkthrough(tmp_path):
+    async def run():
+        rt, host, hub, be, _ = canvas_stack(tmp_path)
+        cs = rt.canvas_session
+        changes: list[str] = []
+        rt.add_listener(changes.append)
+        call = lambda **a: rt.registry.call("canvas_control", a, _ctx(rt))               # noqa: E731
+        _, r = await call(action="show")
+        assert r.status == "not_found"                                                  # nothing to show yet
+        cid = await make_canvas(rt, host, be, ["是什么", "光反应", "暗反应"], ready=2)
+
+        _, r = await call(action="show")
+        assert r.status == "ok" and r.data == {"canvas_id": cid, "page": 1, "total": 3, "title": "是什么", "ready": True}
+        assert cs.drain_views() == [{"canvas_id": cid, "reason": "tool", "page": 0, "visible": True}]
+        assert "canvas_view" in changes                                                 # the controller sends them
+        _, r = await call(action="goto", page=3)
+        assert r.status == "ok" and r.data["page"] == 3 and r.data["ready"] is False    # shown as "being made"
+        _, r = await call(action="next")
+        assert r.status == "out_of_range" and r.data["total"] == 3 and cs.state["page"] == 2
+        _, r = await call(action="prev")
+        assert r.status == "ok" and r.data["page"] == 2
+        _, r = await call(action="goto")
+        assert r.status == "error"
+        _, r = await call(action="goto", page=0)
+        assert r.status == "error"                                                      # the schema: pages start at 1
+        _, r = await call(action="jump")
+        assert r.status == "error"
+
+        _, r = await call(action="pause")
+        assert r.status == "not_active"                                                 # no walkthrough to pause
+        _, r = await call(action="present", page=1)
+        assert r.status == "ok" and r.data["lecture"] == "playing" and cs.lecture_canvas == cid
+        _, r = await call(action="pause")
+        assert r.status == "ok" and cs.lecture == "paused"
+        _, r = await call(action="resume")
+        assert r.status == "ok" and cs.lecture == "playing"
+
+        cs.drain_views()
+        _, r = await call(action="hide")
+        assert r.status == "ok" and cs.drain_views() == [{"canvas_id": cid, "reason": "tool", "visible": False}]
+        assert cs.shown() is None
+        await host.shutdown()
+
+    asyncio.run(run())
+

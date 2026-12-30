@@ -26,6 +26,14 @@ def test_config_defaults_are_off_and_strict():
     assert c["enabled"] is False and c["auto_allow_scoped_writes"] is False
     assert c["progress"]["min_gap_s"] == 25.0 and c["progress"]["quiet_ms"] == 3000.0
     assert c["steer"] == {"mode": "boundary", "boundary_wait_s": 12.0}
+    assert c["progress"]["absent_after_s"] == 180.0 and c["commands"] == {"enabled": True, "write_hold_ms": 1200.0}
+    assert c["runner"] == {"enabled": False, "llm": None, "concurrency": 3, "extra_body": {"enable_thinking": False}}
+    for bad in ({"progress": {"visible_gap_factor": 0}}, {"runner": {"concurrency": 0}}, {"runner": {"nope": 1}},
+                {"runner": {"llm": {"base_url": "http://x", "model": "m", "api_key": "sk-inline"}}},
+                {"commands": {"write_hold_ms": -1}}):
+        with pytest.raises(ValueError):
+            canvas_config(bad)
+    assert canvas_config({"runner": {"llm": {"base_url": "http://x/v1", "model": "m"}}})["runner"]["llm"]["model"] == "m"
     with pytest.raises(ValueError):
         canvas_config({"nope": 1})
     with pytest.raises(ValueError):
@@ -50,7 +58,7 @@ def test_board_revision_moves_only_on_visible_change():
     assert b.sync_pages([{"file": "page-1.html", "title": "One", "notes": "say hi"}], 3.0) and b.revision == 2
     # notes are never visible: changing only them keeps the revision
     assert not b.sync_pages([{"file": "page-1.html", "title": "One", "notes": "say more"}], 4.0)
-    assert b.pages[0].notes == "say more" and b.revision == 2
+    assert b.pages[0].notes == ["say more"] and b.revision == 2
     p = b.publish_page("page-1.html", "d1", 10, 5.0)
     assert p is not None and p.rev == 1 and p.ready and b.revision == 3
     assert b.publish_page("page-1.html", "d1", 10, 6.0) is None and b.revision == 3      # same content
@@ -60,8 +68,33 @@ def test_board_revision_moves_only_on_visible_change():
     assert b.milestones[-1].kind == "step_done"
     pub = b.public()
     assert "notes" not in json.dumps(pub) and "page-1.html" not in json.dumps(pub) and "d2" not in json.dumps(pub)
-    assert pub["progress"] == {"done": 1, "total": 1} and pub["pages"][0] == {"index": 0, "title": "One", "rev": 2,
-                                                                                 "ready": True}
+    assert pub["progress"] == {"done": 1, "total": 1} and pub["pages"][0] == {"index": 0, "id": "p1", "title": "One",
+                                                                                 "rev": 2, "ready": True}
+    # notes: a list (one beat per data-step) is kept as it is, a string is cut at sentence ends
+    b.sync_pages([{"file": "page-1.html", "title": "One", "notes": ["先说定义。", "", "再看公式", 7]}], 9.0)
+    assert b.pages[0].notes == ["先说定义。", "再看公式", "7"]
+    b.sync_pages([{"file": "page-1.html", "title": "One", "notes": "先说定义。再看公式！Then the chart. Done"}], 9.5)
+    assert b.pages[0].notes == ["先说定义。", "再看公式！", "Then the chart.", "Done"]
+    # a page keeps its id when the order changes; a removed page is never listed again; ids are not reused
+    b.sync_pages([{"file": "page-0.html", "title": "Zero"}, {"file": "page-1.html", "title": "One"}], 10.0)
+    assert [(p.index, p.page_id, p.file) for p in b.pages] == [(0, "p2", "page-0.html"), (1, "p1", "page-1.html")]
+    assert b.pages[1].rev == 2 and b.pages[1].notes == ["先说定义。", "再看公式！", "Then the chart.", "Done"]
+    rev = b.revision
+    assert b.delete_page(0, 11.0).file == "page-0.html" and b.delete_page(5, 11.0) is None and b.revision == rev + 1
+    assert not b.sync_pages([{"file": "page-0.html", "title": "Zero"}, {"file": "page-1.html", "title": "One"}], 12.0)
+    assert [(p.index, p.page_id) for p in b.pages] == [(0, "p1")] and b.milestones[-1].kind == "page_deleted"
+    b.sync_pages([{"file": "page-1.html", "title": "One"}, {"file": "page-9.html", "title": "Nine"}], 13.0)
+    assert b.pages[1].page_id == "p3"
+    again = Board.from_json(b.to_json())
+    assert again.deleted_files == ["page-0.html"] and again.next_page_seq == 4 and again.pages[0].notes == b.pages[0].notes
+    assert [p.page_id for p in again.pages] == ["p1", "p3"]
+    old_row = json.loads(b.to_json())
+    for row in old_row["pages"]:
+        row.pop("page_id")
+        row["notes"] = "一句。两句。"
+    old_row.pop("next_page_seq"), old_row.pop("deleted_files")
+    legacy = Board.from_json(json.dumps(old_row))                # a board stored before pages had ids
+    assert [p.page_id for p in legacy.pages] == ["p1", "p2"] and legacy.pages[0].notes == ["一句。", "两句。"]
     again = Board.from_json(b.to_json())
     assert again.revision == b.revision and again.pages[0].digest == "d2" and again.milestones[0].mid == "page:page-1.html:1"
 
@@ -257,8 +290,10 @@ def test_host_publishes_pages_as_they_finish(tmp_path):
         assert b.title == "光合作用入门" and b.progress() == (1, 3) and not b.pages[1].ready
         assert cid in rt.canvas_changes
         revs.append(b.revision)
-        doc, rev = host.canvas_document("u1", cid, 0)
+        doc, rev, pid = host.canvas_document("u1", cid, 0)
         assert rev == 1 and "是什么" in doc and doc.startswith("<!doctype html><meta http-equiv")
+        assert pid == b.pages[0].page_id == b.public()["pages"][0]["id"] and f'"{cid}:{pid}:1"' in doc
+        assert host.canvas_document("u1", cid, 0, page_id="p999") is None            # another page sits there now
         assert host.canvas_document("u1", cid, 1) is None                             # not finished: nothing to show
         assert host.canvas_document("u2", cid, 0) is None                             # another user: nothing
         assert host.canvas_document("u1", cid, 0, rev=7) is None

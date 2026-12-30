@@ -64,6 +64,7 @@ function setUserId(id) {
   if (!memId.adopt(id)) return false;
   userId = memId.userId;
   renderMemoryChip();
+  canvasPanel?.reset();          // another user's canvases are not this one's
   return true;
 }
 function renderMemoryChip() {
@@ -516,6 +517,7 @@ function newEngine() {
     const suffix = ev.detail.instanceId ? ` · ${ev.detail.instanceId}` : '';
     setConn('connected', '', { key: 'nav.connConnected', suffix });
     showPlaybackBuffer(e);
+    canvasPanel?.resendState();    // a new session has not heard what is on this screen
   });
   e.addEventListener('audio', (ev) => {
     const { context, playbackNode } = ev.detail;
@@ -1516,6 +1518,7 @@ function onSessionEnded() {
   brainUi.live = false; brainUi.pending = null;
   personaState.live = false; personaState.pending = false; personaState.serverLabel = null;
   renderSwitchBar(); renderPersonaChip();
+  canvasPanel?.reset();          // the next session sends its own boards; nothing shown belongs to it
 }
 // Before a session: the switch bar and the built-in cards from the HTTP endpoints (older servers: 404 -> hidden).
 async function fetchJson(path) {
@@ -1708,6 +1711,8 @@ function setLastLine(who, text, append) {
   else { lastLine.who = who; lastLine.text = text; }
   lastLine.rid = who === 'assistant' ? currentSpeaking() : null;
   pipSync();
+  // the canvas layout without the character shows her words under the page
+  canvasPanel?.caption(lastLine.who === 'assistant' ? lastLine.text : '');
 }
 function currentSpeaking() { return engine?.currentResponse?.id || null; }
 

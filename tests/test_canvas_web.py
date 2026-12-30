@@ -82,7 +82,7 @@ def test_probe_selftest_in_headless_chrome(site, tmp_path, width, height, narrow
     failed = sorted(k for k, v in out["checks"].items() if not v)
     assert not failed, (failed, out["info"])
     assert out["info"]["narrow"] is narrow
-    assert len(out["checks"]) >= 29
+    assert len(out["checks"]) >= 38
     # nothing a page did reached this server: no sub-resource, no fetch, no navigation of a frame or of the top page
     leaked = [p for p in site.seen if "leak" in p]
     assert leaked == [], leaked

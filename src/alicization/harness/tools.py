@@ -49,9 +49,11 @@ class Receipt:
     task_id: str
     status: str = "accepted"              # accepted | queued | rejected
     note: str | None = None
+    extra: dict[str, Any] = field(default_factory=dict)   # more facts for the model (a canvas task: canvas_id)
 
     def content(self) -> str:
         d: dict[str, Any] = {"status": self.status, "task_id": self.task_id}
+        d.update(self.extra)
         if self.note:
             d["note"] = self.note
         return json.dumps(d, ensure_ascii=False)
@@ -74,6 +76,7 @@ class ToolContext:
     history: list[dict[str, Any]] = field(default_factory=list)   # typed items before this turn (reason: think)
     turn_text: str = ""                   # this turn's own words (reason: the question = unanswered words + these)
     no_dedupe: bool = False               # controller.repair: a re-issued lookup is never answered by web_search.dedupe_s
+    reply_text: str = ""                  # what the reply already said to the user in the round this call came with
 
 
 RunFn = Callable[[dict[str, Any], ToolContext], Awaitable["ToolResult | Receipt"]]

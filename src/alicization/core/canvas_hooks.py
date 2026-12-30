@@ -49,8 +49,15 @@ class FloorView:
         pg = getattr(getattr(self._ctl, "harness", None), "presence_gate", None)
         return float(pg.user_idle_s()) if pg is not None else 0.0
 
+    def speech_seq(self) -> int:
+        """Counts every time the user starts to speak: unchanged = the user has not spoken since."""
+        return int(getattr(self._ctl, "_sp_n", 0) or 0)
+
     def suppressed(self) -> bool:
-        """No small talk now: a crisis tier is active."""
+        """No small talk now: the user asked not to be disturbed, or a crisis tier is active."""
+        sched = getattr(self._ctl, "_proactive_scheduler", None)
+        if bool(getattr(getattr(sched, "cfg", None), "dnd", False)):
+            return True
         fn = getattr(self._ctl, "_companion_effective_crisis_tier", None)
         try:
             return bool(callable(fn) and fn() >= 2)
@@ -68,6 +75,34 @@ class CanvasHooks:
     async def _canvas_push(self) -> None:
         if self._canvas_on() and not self.closed:
             await self._emit("canvas.boards", **self.harness.canvas_boards())
+
+    def _canvas_attach(self) -> None:
+        """Give the conversation's canvas the one object it may read the floor through."""
+        cs = getattr(self.harness, "canvas_session", None) if self._canvas_on() else None
+        if cs is not None:
+            cs.floor = FloorView(self)
+
+    async def _canvas_push_views(self) -> None:
+        """``canvas.view``: what the panel should show now (a spoken command or ``canvas_control`` asked)."""
+        cs = getattr(self.harness, "canvas_session", None) if self._canvas_on() else None
+        if cs is None or self.closed:
+            return
+        for ev in cs.drain_views():
+            await self._emit("canvas.view", **ev)
+
+    def _canvas_tick(self) -> None:
+        """Once per harness poll: run what waited for the user to be clearly done (a page deletion)."""
+        cs = getattr(self.harness, "canvas_session", None) if self._canvas_on() else None
+        if cs is None:
+            return
+        for done in cs.tick():
+            self.session.log("canvas.command", **done)
+
+    def _canvas_user_text(self, turn_id: str | None, text: str | None) -> None:
+        """A user turn's words at commit: the fallback for a brain whose reply started before they were known."""
+        cs = getattr(self.harness, "canvas_session", None) if self._canvas_on() else None
+        if cs is not None and turn_id and text:
+            cs.on_command(turn_id, text)
 
     async def on_canvas_message(self, raw: dict[str, Any]) -> None:
         """One ``canvas.*`` client message. Unknown or malformed ones are answered with ``error``, never raised."""
@@ -88,21 +123,22 @@ class CanvasHooks:
 
     async def _canvas_fetch(self, raw: dict[str, Any]) -> None:
         h = self.harness
-        cid, page, rev = raw.get("canvas_id"), raw.get("page"), raw.get("rev")
+        cid, page, rev, pid = raw.get("canvas_id"), raw.get("page"), raw.get("rev"), raw.get("id")
         if not isinstance(cid, str) or isinstance(page, bool) or not isinstance(page, int):
             await self._emit("error", code="bad_event", message="canvas.fetch needs canvas_id and page")
             return
-        doc = h.agent_host.canvas_document(h.user_id, cid, page, rev if isinstance(rev, int) else None)
+        rev = rev if isinstance(rev, int) and not isinstance(rev, bool) else None
+        pid = pid[:40] if isinstance(pid, str) and pid else None
+        doc = h.agent_host.canvas_document(h.user_id, cid, page, rev, pid)
         if doc is None:
-            await self._emit("canvas.page", canvas_id=cid, page=page, rev=rev if isinstance(rev, int) else None,
-                             missing=True)
+            await self._emit("canvas.page", canvas_id=cid, page=page, rev=rev, missing=True, **({"id": pid} if pid else {}))
             return
-        html, got = doc
+        html, got, got_id = doc
         # not through _emit: the session log must not carry the page itself
-        self.session.log("canvas.page", canvas_id=cid, page=page, rev=got, chars=len(html))
+        self.session.log("canvas.page", canvas_id=cid, page=page, rev=got, id=got_id, chars=len(html))
         await self.sink.send_event({"type": "canvas.page", "session_id": self.session.session_id,
                                     "instance_id": self.session.instance_id, "t": self.clock(),
-                                    "canvas_id": cid, "page": page, "rev": got, "html": html})
+                                    "canvas_id": cid, "page": page, "rev": got, "id": got_id, "html": html})
 
     def _canvas_state(self, raw: dict[str, Any]) -> None:
         """What the user sees (page, headings, selection): kept for the next turn's reminder."""

@@ -676,6 +676,10 @@ class HarnessRuntime:
         from alicization.harness.canvas import canvas_config
         self.canvas_cfg = canvas_config(self.cfg.canvas)
         self.canvas_on = bool(self.canvas_cfg["enabled"] and getattr(agent_host, "canvas", None) is not None)
+        self.canvas_session: Any = None          # what is on this user's screen (harness/canvas/session.py)
+        if self.canvas_on:
+            from alicization.harness.canvas.session import CanvasSession
+            self.canvas_session = CanvasSession(self, self.canvas_cfg)
         if registry is None:
             from alicization.harness.builtin import build_registry
             registry = build_registry(self)
@@ -1437,6 +1441,9 @@ class HarnessRuntime:
             rules = without_notification_rules(rules)
         if self.background_agents_on or self.client_agents_on:
             rules = rules + "\n" + ROUTING_L2_RULE
+        if self.canvas_on:
+            from alicization.harness.canvas.tools import CANVAS_RULES
+            rules = rules + "\n" + CANVAS_RULES
         return rules
 
     def reason_on(self) -> bool:
@@ -1460,8 +1467,24 @@ class HarnessRuntime:
 
     def reminder(self, lang: str, default: str | None, *, turn_id: str | None = None,
                  user_text: str | None = None) -> str | None:
-        """The system turn right before the user turn: the per-turn retrieved memories (if any), then the
-        persona spec's reminder when a prompt provider has one (else ``default``, today's language reminder)."""
+        """The system turn right before the user turn (``_reminder_core``), plus, with the canvas on, one line
+        about what is on the user's screen. The controller asks for it once the user's words of the turn are
+        known and before the reply is written, which is also when a short spoken canvas command acts."""
+        out = self._reminder_core(lang, default, turn_id=turn_id, user_text=user_text)
+        cs = self.canvas_session
+        if cs is None:
+            return out
+        try:
+            line = cs.reminder(lang, turn_id, user_text)
+        except Exception:  # noqa: BLE001 - the canvas must never cost the user a reply
+            log.exception("canvas reminder failed")
+            line = None
+        return f"{out}\n{line}" if (out and line) else (line or out)
+
+    def _reminder_core(self, lang: str, default: str | None, *, turn_id: str | None = None,
+                       user_text: str | None = None) -> str | None:
+        """The per-turn retrieved memories (if any), then the persona spec's reminder when a prompt provider has
+        one (else ``default``, today's language reminder)."""
         self._check_external_memory_change(lang)
         lines = list(self._retrieved)
         refs = getattr(self, "_retrieved_refs", None) or []
@@ -1755,11 +1778,11 @@ class HarnessRuntime:
     def make_context(self, *, turn_id: str, real_user_turn: bool, turn_started_at: float, user_text: str = "",
                      reply_language: str = "ja", response_id: str = "",
                      history: list[dict[str, Any]] | None = None, turn_text: str = "",
-                     no_dedupe: bool = False) -> ToolContext:
+                     no_dedupe: bool = False, reply_text: str = "") -> ToolContext:
         return ToolContext(runtime=self, session_id=self.session_id, turn_id=turn_id, real_user_turn=real_user_turn,
                            turn_started_at=turn_started_at, now=self.now(), reply_language=reply_language,
                            user_text=user_text, response_id=response_id, history=list(history or []),
-                           turn_text=turn_text, no_dedupe=no_dedupe)
+                           turn_text=turn_text, no_dedupe=no_dedupe, reply_text=reply_text)
 
     # ------------------------------------------------------------------ helpers for tools
     def notify(self, kind: str, task_id: str | None, status: str, payload: dict[str, Any],
@@ -2565,6 +2588,15 @@ class HarnessRuntime:
         """A canvas board of this user changed (AgentTaskHost): the panel gets a fresh ``canvas.boards``."""
         if self.canvas_on:
             self._changed("canvas")
+
+    def on_canvas_state(self, raw: Any) -> None:
+        """``canvas.state`` from the browser: what the user sees, for the next turn's reminder."""
+        if self.canvas_session is not None:
+            self.canvas_session.on_state(raw)
+
+    def on_canvas_action(self, raw: Any) -> dict[str, Any] | None:
+        """``canvas.action`` from the panel's own buttons."""
+        return self.canvas_session.on_action(raw) if self.canvas_session is not None else None
 
     def canvas_boards(self) -> dict[str, Any]:
         """``canvas.boards``: this user's most recent canvases, newest first (what the browser may know)."""

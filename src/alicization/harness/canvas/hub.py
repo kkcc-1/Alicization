@@ -180,17 +180,37 @@ class CanvasHub:
     def scan(self, owner: str, canvas_id: str, final: bool = False) -> list[Page]:
         return self.apply(owner, canvas_id, self.scan_io(owner, canvas_id, final=final))
 
-    def document(self, owner: str, canvas_id: str, index: int, rev: int | None = None) -> tuple[str, int] | None:
-        """(frame document, rev) of one finished page, or None. Only the newest revision is served: a request for
-        an older ``rev`` gets None and the browser asks again with the board it has by then."""
+    def document(self, owner: str, canvas_id: str, index: int, rev: int | None = None,
+                 page_id: str | None = None) -> tuple[str, int, str] | None:
+        """(frame document, rev, page id) of one finished page, or None. Only the newest revision is served: a
+        request for an older ``rev``, or for a position that holds another page by now (``page_id``), gets None
+        and the browser asks again with the board it has by then."""
         b = self.get(owner, canvas_id)
         p = b.page(index) if b is not None else None
-        if p is None or not p.ready or (rev is not None and int(rev) != p.rev):
+        if p is None or not p.ready or (rev is not None and int(rev) != p.rev) or (page_id and page_id != p.page_id):
             return None
         data = self.store.get(owner, canvas_id, p.digest)
         if data is None:
             return None
-        return render_page(data, token=f"{canvas_id}:{index}:{p.rev}", libs=self.libs), p.rev
+        return render_page(data, token=f"{canvas_id}:{p.page_id}:{p.rev}", libs=self.libs), p.rev, p.page_id
+
+    def delete_page(self, owner: str, canvas_id: str, index: int) -> Page | None:
+        """The user removed a page (0-based). The file is left alone; the board never lists it again."""
+        b = self.get(owner, canvas_id)
+        gone = b.delete_page(index, self.clock()) if b is not None else None
+        if gone is not None:
+            self.save(b)
+        return gone
+
+    def follow_up_note(self, owner: str, canvas_id: str) -> str:
+        """What a follow-up instruction into a canvas session is given on top of the user's words."""
+        b = self.get(owner, canvas_id)
+        lines = ["[Canvas] This is a change to the pages you built in this directory, shown live to the user. "
+                 "Edit only the pages it affects, keep every other file byte-identical, keep manifest.json in step."]
+        if b is not None and b.deleted_files:
+            lines.append("The user removed these pages. Do not bring them back and take them out of manifest.json: "
+                         + ", ".join(b.deleted_files[-20:]) + ".")
+        return "\n".join(lines)
 
     def close(self) -> None:
         with contextlib.suppress(Exception):

@@ -56,6 +56,7 @@ const DATA = await (await fetch('canvas-probe-data.json')).json();
 const CID = DATA.canvas_id;
 const root = document.getElementById('canvasPanel');
 const sent = [];
+const net = { down: false };
 const attacks = [];
 window.addEventListener('message', (ev) => { if (ev.data && ev.data.type === 'alice-probe:attack') attacks.push(ev.data.results); });
 
@@ -64,12 +65,14 @@ const panel = createCanvasPanel({
   root,
   layout: Q.get('layout') || 'main',
   send(msg) {
+    if (net.down) return false;          // the socket is away: the panel is told so
     sent.push(msg);
     if (msg.type === 'canvas.fetch') {
       setTimeout(() => {
-        const html = DATA.pages[`${msg.canvas_id}:${msg.page}:${msg.rev}`];
-        panel.onEvent('page', html ? { canvas_id: msg.canvas_id, page: msg.page, rev: msg.rev, html }
-                                   : { canvas_id: msg.canvas_id, page: msg.page, missing: true });
+        // the sample pages are stored by page id (the probe's ids are the pages' first positions)
+        const html = DATA.pages[`${msg.canvas_id}:${msg.id}:${msg.rev}`];
+        panel.onEvent('page', html ? { canvas_id: msg.canvas_id, page: msg.page, rev: msg.rev, id: msg.id, html }
+                                   : { canvas_id: msg.canvas_id, page: msg.page, id: msg.id, missing: true });
       }, 30);
     }
     return true;
@@ -79,9 +82,13 @@ const panel = createCanvasPanel({
 });
 window.__probe = { panel, sent, attacks };
 
-// `revs[i]` is page i's revision; 0 means it is not finished yet
+// `revs[i]` is the revision of the page at position i (0 = not finished yet); `over.ids[i]` says which page that
+// is, for a board whose pages were removed or reordered (default: page i is at position i)
 function boards(revision, revs, over = {}) {
-  const pages = revs.map((rev, index) => ({ index, title: DATA.titles[over.titleAt ? over.titleAt[index] : index], rev, ready: rev > 0 }));
+  const pages = revs.map((rev, index) => {
+    const id = over.ids ? over.ids[index] : index;
+    return { index, id: String(id), title: DATA.titles[over.titleAt ? over.titleAt[index] : id], rev, ready: rev > 0 };
+  });
   return { boards: [{ canvas_id: CID, revision, status: over.status || 'running', title: over.title || DATA.title, task_id: CID, pages,
                       plan: [], steers: over.steers || [], progress: { done: pages.filter((p) => p.ready).length, total: pages.length } }] };
 }
@@ -96,7 +103,9 @@ const until = (fn, ms = 10000) => new Promise((resolve, reject) => {
   })();
 });
 const frame = () => panel.snapshot().frame;
-const fetches = (page) => sent.filter((m) => m.type === 'canvas.fetch' && m.page === page);
+const fetches = (id) => sent.filter((m) => m.type === 'canvas.fetch' && m.id === String(id));
+const states = () => sent.filter((m) => m.type === 'canvas.state');
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function demo() {
   panel.onEvent('boards', boards(1, [1, 1, 0], { titleAt: [0, 1, 4], steers: Q.get('steer') ? [{ seq: 1, state: 'pending' }] : [] }));
@@ -184,14 +193,59 @@ async function runSelftest() {
       && getComputedStyle(root).position !== 'fixed';
     R.rejectsUnknownLayout = panel.setLayout('nope') === false && panel.snapshot().layout === 'main';
 
+    // the server can put the canvas away and bring it back (canvas_control hide / show)
+    panel.onEvent('view', { canvas_id: CID, visible: false, reason: 'tool' });
+    R.viewHides = root.hidden && body.dataset.canvas === undefined && panel.snapshot().current === CID;
+    R.hiddenStateSent = !!(await until(() => states().find((m) => m.visible === false)));
+    panel.onEvent('view', { canvas_id: CID, page: 1, reason: 'tool' });
+    R.viewShowsAgain = !root.hidden && panel.snapshot().page === 1;
+    await until(() => frame() && frame().ready);
+
+    // a report that could not be sent is not remembered as sent; a new session gets the whole state again
+    await sleep(450);
+    net.down = true;
+    panel.setLayout('float');
+    await sleep(450);
+    net.down = false;
+    panel.goto(1);
+    R.unsentStateRetried = !!(await until(() => states().find((m) => m.mode === 'float')));
+    panel.setLayout('main');
+    await sleep(450);
+    const nStates = states().length;
+    panel.resendState();
+    R.resendsState = !!(await until(() => states().length === nStates + 1)) && states()[nStates].mode === 'main';
+
+    // the user removed the first page: the page being looked at keeps its frame, the removed one loses its
+    const f1 = panel.frameElement(CID, 1);
+    const framesBefore = panel.snapshot().frames;
+    const fetched1 = fetches(1).length;
+    panel.onEvent('boards', boards(8, [1, 1, 1, 0], { ids: [1, 2, 3, 4] }));
+    R.movedPageKeepsFrame = panel.snapshot().page === 0 && panel.frameElement(CID, 0) === f1 && fetches(1).length === fetched1
+      && frame().ready && frame().report.headings.includes('光反应');
+    R.removedPageFrameDropped = panel.snapshot().frames === framesBefore - 1;
+
     panel.close(true);
     R.closes = root.hidden && body.dataset.canvas === undefined && sent.some((m) => m.type === 'canvas.action' && m.action === 'close');
-    panel.onEvent('boards', boards(8, [2, 1, 1, 1, 0]));
+    panel.onEvent('boards', boards(9, [2, 1, 1, 1, 0]));
     R.staysClosed = root.hidden;
     panel.onEvent('view', { canvas_id: CID, page: 1, reason: 'tool' });
     R.viewReopens = !root.hidden && panel.snapshot().page === 1;
     panel.onEvent('boards', { boards: [] });
     R.emptySnapshotClears = root.hidden && panel.snapshot().frames === 0 && panel.snapshot().current === null;
+
+    // a position that now holds another page is fetched as that page, never shown from the old one's frame
+    panel.onEvent('boards', boards(20, [1, 1]));
+    panel.open(CID);
+    await until(() => frame() && frame().ready && frame().report.headings.includes('光合作用是什么'));
+    const fetchedB = fetches(1).length;
+    panel.onEvent('boards', boards(21, [1], { ids: [1] }));
+    await until(() => frame() && frame().ready && frame().report.headings.includes('光反应'));
+    const last = fetches(1)[fetches(1).length - 1];
+    R.samePositionOtherPageFetched = panel.snapshot().page === 0 && panel.snapshot().frames === 1
+      && fetches(1).length === fetchedB + 1 && last.page === 0;
+    panel.reset();
+    R.resetClears = root.hidden && panel.snapshot().frames === 0 && getComputedStyle($('.cv-caption')).display === 'none'
+      && $('.cv-caption').textContent === '';
   } catch (e) {
     info.error = String(e && e.message || e);
   }

@@ -14,6 +14,7 @@ replaced or interrupted announcement.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -31,6 +32,23 @@ def _short(text: Any, limit: int) -> str:
     return s[:limit]
 
 
+MAX_BEATS = 12            # spoken beats kept per page
+BEAT_CHARS = 300
+_SENTENCE_END = re.compile(r"(?<=[。！？!?])\s*|(?<=\.)\s+|\n+")
+
+
+def normalize_notes(raw: Any) -> list[str]:
+    """A page's narration as short beats (a beat is one or two sentences: one spoken turn). The manifest gives
+    a list, one beat per ``data-step``; a single string is split at sentence ends."""
+    if isinstance(raw, (list, tuple)):
+        parts = [_short(x, BEAT_CHARS) for x in raw if isinstance(x, (str, int, float))]
+    elif isinstance(raw, str):
+        parts = [_short(x, BEAT_CHARS) for x in _SENTENCE_END.split(raw)]
+    else:
+        parts = []
+    return [x for x in parts if x][:MAX_BEATS]
+
+
 @dataclass
 class PlanStep:
     id: str
@@ -43,11 +61,12 @@ class Page:
     index: int                # 0-based position in the manifest
     file: str
     title: str = ""
-    notes: str = ""           # what to say when walking through this page (never shown, never sent to the browser)
+    notes: list[str] = field(default_factory=list)   # narration beats (never shown, never sent to the browser)
     rev: int = 0              # 0 = listed but not finished yet
     digest: str = ""
     size: int = 0
     ready: bool = False
+    page_id: str = ""         # stays with the page when its position changes (the browser's cache key)
 
 
 @dataclass
@@ -83,6 +102,8 @@ class Board:
     milestones: list[Milestone] = field(default_factory=list)
     created_at: float = 0.0
     updated_at: float = 0.0
+    next_page_seq: int = 1
+    deleted_files: list[str] = field(default_factory=list)   # pages the user removed: never listed again
 
     # ------------------------------------------------------------------ mutators (each returns True if visible)
     def _bump(self, at: float) -> None:
@@ -141,15 +162,19 @@ class Board:
         """The manifest's page list (order, file, title, notes). Finished pages keep their rev / digest."""
         by_file = {p.file: p for p in self.pages}
         new: list[Page] = []
-        for i, row in enumerate(listed):
+        for row in listed:
             f = str(row.get("file") or "")
-            if not f:
+            if not f or f in self.deleted_files or any(p.file == f for p in new):
                 continue
             old = by_file.get(f)
-            p = Page(index=i, file=f, title=_short(row.get("title"), TITLE_CHARS) or (old.title if old else ""),
-                     notes=str(row.get("notes") or (old.notes if old else ""))[:2000],
+            pid = old.page_id if old else ""
+            if not pid:
+                pid = f"p{self.next_page_seq}"
+                self.next_page_seq += 1
+            p = Page(index=len(new), file=f, title=_short(row.get("title"), TITLE_CHARS) or (old.title if old else ""),
+                     notes=normalize_notes(row.get("notes")) or (old.notes if old else []),
                      rev=old.rev if old else 0, digest=old.digest if old else "",
-                     size=old.size if old else 0, ready=old.ready if old else False)
+                     size=old.size if old else 0, ready=old.ready if old else False, page_id=pid)
             new.append(p)
         if [(p.file, p.title, p.index) for p in new] == [(p.file, p.title, p.index) for p in self.pages]:
             # notes are not visible: keep them fresh without a revision
@@ -159,6 +184,20 @@ class Board:
         self.pages = new
         self._bump(at)
         return True
+
+    def delete_page(self, index: int, at: float) -> Page | None:
+        """The user removed a page. Its file stays on disk (the agent's directory is not edited from here) but is
+        never listed again, whatever the manifest says; the remaining pages close the gap."""
+        if not 0 <= index < len(self.pages):
+            return None
+        gone = self.pages.pop(index)
+        if gone.file not in self.deleted_files:
+            self.deleted_files.append(gone.file)
+        for i, p in enumerate(self.pages):
+            p.index = i
+        self._mile(f"deleted:{gone.file}", "page_deleted", gone.title or f"page {index + 1}", at, index)
+        self._bump(at)
+        return gone
 
     def publish_page(self, file: str, digest: str, size: int, at: float, title: str = "") -> Page | None:
         """A page file is complete and its content differs from the last published one: rev + 1."""
@@ -213,7 +252,8 @@ class Board:
             "canvas_id": self.canvas_id, "revision": self.revision, "status": self.status, "title": self.title,
             "task_id": self.active_task,
             "plan": [{"id": s.id, "text": s.text, "status": s.status} for s in self.plan],
-            "pages": [{"index": p.index, "title": p.title, "rev": p.rev, "ready": p.ready} for p in self.pages],
+            "pages": [{"index": p.index, "id": p.page_id, "title": p.title, "rev": p.rev, "ready": p.ready}
+                      for p in self.pages],
             "steers": [{"seq": s.seq, "text": s.text, "state": s.state} for s in self.steers[-4:]],
             "progress": {"done": done, "total": total},
             "updated_at": self.updated_at,
@@ -226,15 +266,20 @@ class Board:
     def from_json(cls, text: str) -> "Board":
         d = json.loads(text)
         b = cls(canvas_id=d["canvas_id"], owner_id=d["owner_id"])
-        for k in ("title", "status", "revision", "active_task", "created_at", "updated_at"):
+        for k in ("title", "status", "revision", "active_task", "created_at", "updated_at", "next_page_seq"):
             if k in d:
                 setattr(b, k, d[k])
         b.task_ids = list(d.get("task_ids") or [])
+        b.deleted_files = [str(x) for x in d.get("deleted_files") or []]
         b.plan = [PlanStep(**x) for x in d.get("plan") or []]
-        b.pages = [Page(**x) for x in d.get("pages") or []]
+        b.pages = [Page(**{**x, "notes": normalize_notes(x.get("notes"))}) for x in d.get("pages") or []]
+        for p in b.pages:                        # a board stored before pages had ids
+            if not p.page_id:
+                p.page_id = f"p{b.next_page_seq}"
+                b.next_page_seq += 1
         b.steers = [Steer(**x) for x in d.get("steers") or []]
         b.milestones = [Milestone(**x) for x in d.get("milestones") or []]
         return b
 
 
-__all__ = ["Board", "Milestone", "Page", "PlanStep", "Steer"]
+__all__ = ["Board", "Milestone", "Page", "PlanStep", "Steer", "normalize_notes"]

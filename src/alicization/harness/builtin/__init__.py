@@ -75,6 +75,9 @@ def build_registry(runtime: "HarnessRuntime") -> ToolRegistry:
     if getattr(runtime, "reason_cfg", None) is not None:
         from alicization.harness.reason import reason_tools
         tools += reason_tools(runtime)          # think (controller.harness.reason)
+    if getattr(runtime, "canvas_on", False):
+        from alicization.harness.canvas.tools import canvas_tools
+        tools += canvas_tools(runtime)          # canvas_control (controller.harness.canvas)
     wanted = runtime.cfg.tools
     if wanted is not None:
         known = {t.name for t in tools}

@@ -28,6 +28,17 @@ PROGRESS_DEFAULTS: dict[str, Any] = {
     "max_per_task": 4,            # anti-nagging cap
     "visible_gap_factor": 2.0,    # the user is looking at the canvas: progress is on screen, talk less
     "stall_s": 90.0,              # no milestone for this long: at most one "still working" line
+    "absent_after_s": 180.0,      # no word and no touch of the page for this long: nobody is listening, say nothing
+}
+COMMAND_DEFAULTS: dict[str, Any] = {
+    "enabled": True,              # short spoken commands (next page, pause, delete page 3) act without the model
+    "write_hold_ms": 1200.0,      # a command that changes the canvas waits for this much silence after it
+}
+RUNNER_DEFAULTS: dict[str, Any] = {
+    "enabled": False,             # the built-in page builder (backend "canvas_runner"); needs `llm`
+    "llm": None,                  # harness LLM config (a preset name or {base_url, model, api_key_env, ...})
+    "concurrency": 3,             # pages generated at the same time
+    "extra_body": {"enable_thinking": False},   # sent with every request: first page speed over deliberation
 }
 STEER_DEFAULTS: dict[str, Any] = {
     "mode": "boundary",           # boundary = apply when the page being written is finished; now = replace at once
@@ -52,6 +63,8 @@ CANVAS_DEFAULTS: dict[str, Any] = {
     "progress": {},
     "steer": {},
     "lecture": {},
+    "commands": {},
+    "runner": {},
 }
 
 
@@ -94,8 +107,34 @@ def canvas_config(raw: dict[str, Any] | None) -> dict[str, Any]:
     c["steer"] = _sub(c["steer"], STEER_DEFAULTS, "steer")
     if c["steer"]["mode"] not in ("boundary", "now"):
         raise ValueError(f"controller.harness.canvas.steer.mode must be boundary or now, got {c['steer']['mode']!r}")
+    if c["progress"]["visible_gap_factor"] < 1:
+        raise ValueError("controller.harness.canvas.progress.visible_gap_factor must be >= 1, got "
+                         f"{c['progress']['visible_gap_factor']!r}")
     c["lecture"] = _sub(c["lecture"], LECTURE_DEFAULTS, "lecture")
+    c["commands"] = _sub(c["commands"], COMMAND_DEFAULTS, "commands")
+    c["runner"] = _runner(c["runner"])
     return c
 
 
-__all__ = ["CANVAS_DEFAULTS", "LECTURE_DEFAULTS", "PROGRESS_DEFAULTS", "STEER_DEFAULTS", "canvas_config"]
+def _runner(raw: Any) -> dict[str, Any]:
+    d = dict(raw or {})
+    unknown = sorted(set(d) - set(RUNNER_DEFAULTS))
+    if unknown:
+        raise ValueError(f"unknown controller.harness.canvas.runner keys: {unknown}")
+    r = {**RUNNER_DEFAULTS, **d}
+    r["enabled"] = bool(r["enabled"])
+    if isinstance(r["concurrency"], bool) or not isinstance(r["concurrency"], int) or r["concurrency"] < 1:
+        raise ValueError(f"controller.harness.canvas.runner.concurrency must be an integer >= 1, got {r['concurrency']!r}")
+    if not isinstance(r["extra_body"], dict):
+        raise ValueError("controller.harness.canvas.runner.extra_body must be a mapping")
+    r["extra_body"] = dict(r["extra_body"])
+    if r["llm"] is not None and not isinstance(r["llm"], (str, dict)):
+        raise ValueError("controller.harness.canvas.runner.llm must be a preset name or a mapping")
+    if r["llm"] is not None:
+        from alicization.harness.llm import LLMConfig
+        LLMConfig.from_dict(r["llm"])            # unknown keys or an inline api key raise here, at start-up
+    return r
+
+
+__all__ = ["CANVAS_DEFAULTS", "COMMAND_DEFAULTS", "LECTURE_DEFAULTS", "PROGRESS_DEFAULTS", "RUNNER_DEFAULTS",
+           "STEER_DEFAULTS", "canvas_config"]

@@ -43,10 +43,15 @@ CONTRACT = """\
   network. Draw with HTML / CSS / inline SVG / canvas. For a chart library write exactly
   <script data-alice-lib="NAME"></script> (available: {libs}) and use its global afterwards.
 - Keep manifest.json up to date: {{"title": "...", "pages": [{{"file": "page-1.html", "title": "...",
-  "notes": "2-4 sentences a presenter would say on this page"}}]}}. Write the manifest first with every planned
-  page, then finish the pages one by one, in order. A page appears on the user's screen the moment its file is
+  "notes": ["what a presenter says first, one or two short sentences", "what comes next", "..."]}}]}}.
+  Write the manifest first with every planned page, then write page-1.html at once, before any longer planning,
+  and finish the pages one by one, in order. A page appears on the user's screen the moment its file is
   complete, so finish each file in one write instead of leaving it half done.
+- The presenter talks through "notes" one entry at a time. Mark the element entry N is about with
+  data-step="N" (1-based, one step per entry), and give any element the user may point at a short
+  data-alice-id="slug". The page is 16:9 and is not scrolled while it is presented.
 - When asked to change something, edit only the pages it affects and keep every other file byte-identical.
+  To add, remove or reorder pages, change manifest.json first.
 - End with one or two spoken-style sentences saying what you made. No paths, no code."""
 
 
@@ -124,7 +129,7 @@ class CanvasWatcher:
                 if name in seen:
                     continue
                 seen.add(name)
-                rows.append({"file": name, "title": str(row.get("title") or ""), "notes": str(row.get("notes") or "")})
+                rows.append({"file": name, "title": str(row.get("title") or ""), "notes": row.get("notes")})
             title = str(m.get("title") or "")
         else:
             title = ""

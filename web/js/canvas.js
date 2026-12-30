@@ -152,12 +152,13 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
     current: null,
     page: 0,
     layout: CANVAS_LAYOUTS.includes(layout) ? layout : 'main',
-    frames: new Map(),        // `${canvas_id}:${index}` -> frame record
-    pending: new Set(),       // `${canvas_id}:${index}:${rev}` fetches on their way
+    frames: new Map(),        // `${canvas_id}:${page id}` -> frame record (the id stays with a page that moves)
+    pending: new Set(),       // `${canvas_id}:${page id}:${rev}` fetches on their way
     cues: new Map(),          // frame key -> step to mark once the frame is ready
     interacted: false,
     seq: 0,
     lastState: '',
+    hidden: false,            // the server asked to put the canvas away (canvas.view visible:false)
     stats: { fetches: 0, mounts: 0, rebuilds: 0, staleBoards: 0, blocked: 0 },
   };
   let stateTimer = 0;
@@ -165,10 +166,11 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
   let pingN = 0;
   let drag = null;
 
-  const key = (cid, index) => `${cid}:${index}`;
+  const key = (cid, pid) => `${cid}:${pid}`;
   const board = () => (S.current ? S.boards.get(S.current) || null : null);
   const pageOf = (b, index) => (b ? b.pages.find((p) => p.index === index) || null : null);
-  const curKey = () => (S.current ? key(S.current, S.page) : '');
+  const keyAt = (cid, index) => { const p = pageOf(S.boards.get(cid), index); return p ? key(cid, p.id) : ''; };
+  const curKey = () => (S.current ? keyAt(S.current, S.page) : '');
   const curFrame = () => S.frames.get(curKey()) || null;
   function touch() { S.interacted = true; scheduleState(); }
 
@@ -273,10 +275,10 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
     }
     render();
   }
-  function request(cid, index, rev) {
-    const pk = `${key(cid, index)}:${rev}`;
+  function request(cid, p) {
+    const pk = `${key(cid, p.id)}:${p.rev}`;
     if (S.pending.has(pk)) return;
-    if (send({ type: 'canvas.fetch', canvas_id: cid, page: index, rev })) {
+    if (send({ type: 'canvas.fetch', canvas_id: cid, page: p.index, rev: p.rev, id: p.id })) {
       S.pending.add(pk);
       S.stats.fetches += 1;
     }
@@ -360,9 +362,10 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
     };
     const sig = JSON.stringify(msg);
     if (sig === S.lastState && !S.interacted) return;
-    S.lastState = sig;
     S.seq += 1;
-    send({ ...msg, interacted: S.interacted, seq: S.seq });
+    // not sent (the socket is down): nothing is remembered, so the next report goes out in full
+    if (!send({ ...msg, interacted: S.interacted, seq: S.seq })) return;
+    S.lastState = sig;
     S.interacted = false;
   }
   doc.addEventListener('visibilitychange', scheduleState);
@@ -370,7 +373,7 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
   // ---------------------------------------------------------------- render
   function render() {
     const b = board();
-    if (!b) { root.hidden = true; applyLayout(); return; }
+    if (!b || S.hidden) { root.hidden = true; applyLayout(); return; }
     const wasHidden = root.hidden;
     root.hidden = false;
     if (wasHidden) applyLayout();
@@ -404,7 +407,7 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
     const p = pageOf(b, S.page);
     const k = curKey();
     let fr = S.frames.get(k) || null;
-    if (p && p.ready && (!fr || fr.rev !== p.rev)) request(b.canvas_id, p.index, p.rev);
+    if (p && p.ready && (!fr || fr.rev !== p.rev)) request(b.canvas_id, p);
     for (const [x, f] of S.frames) f.el.hidden = x !== k || f.blocked || f.failed;
     card.hidden = true;
     if (!p || !p.ready) { if (!fr) showCard('canvas.building', false); }
@@ -423,11 +426,21 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
       if (!raw || typeof raw.canvas_id !== 'string') continue;
       ids.push(raw.canvas_id);
       const have = S.boards.get(raw.canvas_id);
-      if (have && Number(raw.revision) < Number(have.revision)) { S.stats.staleBoards += 1; continue; }
+      const revision = Number(raw.revision);
+      if (!Number.isFinite(revision)) continue;                 // not a board this panel can order: keep what it has
+      if (have && revision < have.revision) { S.stats.staleBoards += 1; continue; }
+      const onPageId = have && raw.canvas_id === S.current ? (pageOf(have, S.page) || {}).id : null;
       const pages = (Array.isArray(raw.pages) ? raw.pages : [])
-        .map((p) => ({ index: Number(p.index), title: clean(p.title, 80), rev: Number(p.rev) || 0, ready: !!p.ready }))
+        .map((p) => ({ index: Number(p.index), id: clean(p.id, 40) || `i${Number(p.index)}`, title: clean(p.title, 80),
+                       rev: Number.isInteger(p.rev) && p.rev > 0 ? p.rev : 0, ready: !!p.ready }))
         .filter((p) => Number.isInteger(p.index) && p.index >= 0);
-      S.boards.set(raw.canvas_id, { canvas_id: raw.canvas_id, revision: Number(raw.revision) || 0, status: String(raw.status || 'running'),
+      // a page that moved keeps its frame, a page that is gone loses it: frames follow the page id, not the position
+      const live = new Set(pages.map((p) => key(raw.canvas_id, p.id)));
+      for (const k of [...S.frames.keys()]) if (k.startsWith(`${raw.canvas_id}:`) && !live.has(k)) dropFrame(k);
+      for (const k of [...S.cues.keys()]) if (k.startsWith(`${raw.canvas_id}:`) && !live.has(k)) S.cues.delete(k);
+      const moved = onPageId ? pages.find((p) => p.id === onPageId) : null;
+      if (moved) S.page = moved.index;                          // the page the user is on moved: stay on it
+      S.boards.set(raw.canvas_id, { canvas_id: raw.canvas_id, revision, status: String(raw.status || 'running'),
         title: clean(raw.title, 80), task_id: raw.task_id || null, pages, plan: Array.isArray(raw.plan) ? raw.plan : [],
         steers: Array.isArray(raw.steers) ? raw.steers : [], progress: raw.progress || { done: 0, total: 0 } });
     }
@@ -445,6 +458,7 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
       S.seenReady.add(cid);
       if (!S.dismissed.has(cid) && (!S.current || S.order.indexOf(cid) <= S.order.indexOf(S.current))) {
         S.current = cid;
+        S.hidden = false;
         S.page = b.pages.findIndex((p) => p.ready);
       }
     }
@@ -454,9 +468,10 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
   }
   function onPage(d) {
     if (!d || typeof d.canvas_id !== 'string' || !Number.isInteger(d.page)) return;
-    const k = key(d.canvas_id, d.page);
     const b = S.boards.get(d.canvas_id);
-    const p = pageOf(b, d.page);
+    // the answer names the page it is (id); the position it was asked at may belong to another page by now
+    const p = b ? b.pages.find((x) => x.id === (typeof d.id === 'string' ? d.id : (pageOf(b, d.page) || {}).id)) || null : null;
+    const k = key(d.canvas_id, p ? p.id : `?${d.page}`);
     if (d.missing || typeof d.html !== 'string') {
       for (const pk of [...S.pending]) if (pk.startsWith(`${k}:`)) S.pending.delete(pk);
       if (k === curKey() && !S.frames.has(k)) showCard('canvas.failed', true);
@@ -469,9 +484,14 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
   }
   function onView(d) {
     if (!d || typeof d.canvas_id !== 'string' || !S.boards.has(d.canvas_id)) return;
+    if (d.visible === false) {
+      if (S.current === d.canvas_id) { S.hidden = true; render(); scheduleState(); }
+      return;
+    }
+    S.hidden = false;
     S.dismissed.delete(d.canvas_id);
-    S.current = d.canvas_id;
-    const k = key(d.canvas_id, Number.isInteger(d.page) ? d.page : S.page);
+    if (S.current !== d.canvas_id) { S.current = d.canvas_id; S.page = 0; }
+    const k = keyAt(d.canvas_id, Number.isInteger(d.page) ? d.page : S.page);
     if (Number.isInteger(d.step) && d.step > 0) S.cues.set(k, d.step); else S.cues.delete(k);
     goto(Number.isInteger(d.page) ? d.page : S.page, d.reason || 'server');
     if (S.cues.has(k)) cue(k);
@@ -491,11 +511,13 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
       send({ type: 'canvas.action', action: 'close', canvas_id: S.current, page: S.page });
     }
     S.current = null;
+    S.hidden = false;
     render();
     scheduleState();
   }
   function open(cid) {
     if (!S.boards.has(cid)) return false;
+    S.hidden = false;
     S.dismissed.delete(cid);
     S.current = cid;
     const b = S.boards.get(cid);
@@ -526,9 +548,12 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
     reset() {
       for (const k of [...S.frames.keys()]) dropFrame(k);
       S.boards.clear(); S.order = []; S.pending.clear(); S.cues.clear(); S.seenReady.clear(); S.dismissed.clear();
-      S.current = null; S.page = 0; S.lastState = '';
+      S.current = null; S.page = 0; S.lastState = ''; S.hidden = false; S.interacted = false;
+      captionEl.textContent = ''; captionEl.hidden = true;
       render();
     },
+    /** A new session is up: the server has not heard what is on this screen. */
+    resendState() { S.lastState = ''; scheduleState(); },
     snapshot() {
       const fr = curFrame();
       return { current: S.current, page: S.page, layout: S.layout, shown: !root.hidden, frames: S.frames.size,
@@ -536,7 +561,7 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
                frame: fr ? { rev: fr.rev, ready: fr.ready, failed: fr.failed, blocked: fr.blocked, rebuilds: fr.rebuilds,
                              report: fr.report } : null };
     },
-    frameElement(cid, index) { const fr = S.frames.get(key(cid, index)); return fr ? fr.el : null; },
+    frameElement(cid, index) { const fr = S.frames.get(keyAt(cid, index)); return fr ? fr.el : null; },
     destroy() {
       win.clearInterval(pingTimer); win.clearTimeout(stateTimer);
       win.removeEventListener('message', onMessage);

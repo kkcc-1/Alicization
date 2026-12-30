@@ -662,6 +662,8 @@ class AgentTaskHost:
                     return {"status": "rejected", "error": cwd_err}
             follow_tid = self._mint_task_id()
             eff_title = (title or instruction).strip()[:60]
+            if existing.meta.get("canvas_id") and self.canvas is not None:
+                instruction = f"{instruction}\n\n{self.canvas.follow_up_note(owner_id, existing.meta['canvas_id'])}"
             if replace and existing.meta.get("session_id"):
                 # Suppress spurious "cancelled" voice notification on the superseded turn of the same session.
                 ex_sid = existing.meta.get("session_id")
@@ -1329,8 +1331,20 @@ class AgentTaskHost:
     def canvas_board(self, owner_id: str, canvas_id: str | None) -> Any:
         return self.canvas.get(owner_id or "default", canvas_id) if self.canvas is not None else None
 
-    def canvas_document(self, owner_id: str, canvas_id: str, index: int, rev: int | None = None) -> Any:
-        return self.canvas.document(owner_id or "default", canvas_id, index, rev) if self.canvas is not None else None
+    def canvas_document(self, owner_id: str, canvas_id: str, index: int, rev: int | None = None,
+                        page_id: str | None = None) -> Any:
+        if self.canvas is None:
+            return None
+        return self.canvas.document(owner_id or "default", canvas_id, index, rev, page_id)
+
+    def delete_canvas_page(self, owner_id: str, canvas_id: str, index: int) -> Any:
+        """Remove one page (0-based) from a canvas at the user's word; the page that was removed, or None."""
+        if self.canvas is None:
+            return None
+        gone = self.canvas.delete_page(owner_id or "default", canvas_id, index)
+        if gone is not None:
+            self._notify_canvas(owner_id or "default", canvas_id)
+        return gone
 
     # ------------------------------------------------------------------ control APIs
     def owner_tasks(self, owner_id: str) -> list[Task]:

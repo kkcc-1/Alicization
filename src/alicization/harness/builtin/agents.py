@@ -29,6 +29,14 @@ def agent_tools(rt: "HarnessRuntime") -> list[Tool]:
     async def handoff(args: dict[str, Any], ctx: ToolContext) -> Receipt | ToolResult:
         if not ctx.real_user_turn:
             return ToolResult("rejected", error="only a real user request can start background work")
+        deliverable = args.get("deliverable")
+        if deliverable is not None:
+            # harness/canvas: pages shown live. Never reached without controller.harness.canvas (no such argument)
+            if not getattr(rt, "canvas_on", False):
+                return ToolResult("rejected", error="the canvas is not enabled here")
+            from alicization.harness.canvas.tools import asked_first, asked_first_result
+            if asked_first(ctx, args):
+                return asked_first_result()      # the reply just asked the user something: wait for the answer
         instruction = args["instruction"].strip()
         heard = (ctx.user_text or "").strip()
         # Optional overlay-only recent user utterance context (default 0 so desk.yaml stays byte-identical).
@@ -61,12 +69,16 @@ def agent_tools(rt: "HarnessRuntime") -> list[Tool]:
                 origin_turn=ctx.turn_id,
                 origin_session=ctx.session_id,
                 batch_id=batch_id,
+                **({"deliverable": deliverable} if deliverable is not None else {}),
 )
             st = r.get("status")
             if st in ("accepted", "queued"):
-                return Receipt(str(r["task_id"]), st, note=str(r.get("note") or ""))
+                return Receipt(str(r["task_id"]), st, note=str(r.get("note") or ""),
+                               **({"extra": {"canvas_id": str(r["canvas_id"])}} if r.get("canvas_id") else {}))
             return ToolResult(str(st or "error"), {k: v for k, v in r.items() if k not in ("status", "error")},
                               error=r.get("error"))
+        if deliverable is not None:
+            return ToolResult("rejected", error="a canvas needs the background agent host")
         task_id = rt.ledger.create("agent", title, status="queued", backend=getattr(rt.backend, "name", ""))
         rt.spawn(rt.run_handoff(task_id, instruction))
         return Receipt(task_id, "accepted", note="the result will arrive later as a notification")
@@ -145,6 +157,9 @@ def agent_tools(rt: "HarnessRuntime") -> list[Tool]:
             handoff_props["backend"] = bprop
             handoff_props["task_id"] = {"type": "string", "description": "既存タスクと同じセッションに追加・修正するとき指定"}
             handoff_props["replace"] = {"type": "boolean", "description": "動いている手順を止めて新しい条件に差し替えるとき true"}
+            if getattr(rt, "canvas_on", False):
+                handoff_props["deliverable"] = {"type": "string", "enum": ["canvas"],
+                                                "description": "画面に出すページ（スライド・図解）を作るとき canvas"}
         tools[:0] = [Tool(
             "handoff",
             "コードを書く、ファイルを調べる、深く調べるなど時間のかかる作業を、後ろで動くエージェント（Claude Code など）に頼む。"
