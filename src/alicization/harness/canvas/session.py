@@ -332,6 +332,9 @@ class CanvasSession:
         """The floor is free and the next notification is about to be picked: maybe the walkthrough's next beat.
         Queues it as a notification of its own kind, moves the page view to what it is about, returns it."""
         lec, q = self.lecture, self.rt.notifications
+        if self._beat and lec.state != "speaking":
+            # (a backstop: whatever holds, moves or ends the walkthrough takes its unspoken beat back itself)
+            self._drop_beat(detach=lec.cur is None)
         if self.floor is None or lec.cur is None:
             return None
         cid = lec.cur.canvas_id
