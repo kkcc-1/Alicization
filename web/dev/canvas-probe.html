@@ -56,7 +56,7 @@ const DATA = await (await fetch('canvas-probe-data.json')).json();
 const CID = DATA.canvas_id;
 const root = document.getElementById('canvasPanel');
 const sent = [];
-const net = { down: false };
+const net = { down: false, stale: null };   // stale(msg): the server finds another page at that position by then
 const attacks = [];
 window.addEventListener('message', (ev) => { if (ev.data && ev.data.type === 'alice-probe:attack') attacks.push(ev.data.results); });
 
@@ -70,9 +70,9 @@ const panel = createCanvasPanel({
     if (msg.type === 'canvas.fetch') {
       setTimeout(() => {
         // the sample pages are stored by page id (the probe's ids are the pages' first positions)
-        const html = DATA.pages[`${msg.canvas_id}:${msg.id}:${msg.rev}`];
+        const html = net.stale && net.stale(msg) ? null : DATA.pages[`${msg.canvas_id}:${msg.id}:${msg.rev}`];
         panel.onEvent('page', html ? { canvas_id: msg.canvas_id, page: msg.page, rev: msg.rev, id: msg.id, html }
-                                   : { canvas_id: msg.canvas_id, page: msg.page, id: msg.id, missing: true });
+                                   : { canvas_id: msg.canvas_id, page: msg.page, rev: msg.rev, id: msg.id, missing: true });
       }, 30);
     }
     return true;
@@ -243,6 +243,23 @@ async function runSelftest() {
     const last = fetches(1)[fetches(1).length - 1];
     R.samePositionOtherPageFetched = panel.snapshot().page === 0 && panel.snapshot().frames === 1
       && fetches(1).length === fetchedB + 1 && last.page === 0;
+
+    // a page before the one being fetched is removed while the request is on its way: the server finds another
+    // page at the old position and answers "missing"; the panel asks again where the page is now
+    panel.onEvent('boards', boards(30, [1, 1], { ids: [1, 0] }));
+    net.stale = (m) => m.id === '0' && m.page === 1;
+    panel.goto(1);
+    panel.onEvent('boards', boards(31, [1], { ids: [0] }));
+    await until(() => frame() && frame().ready && frame().report.headings.includes('光合作用是什么'));
+    const again = fetches(0).slice(-2);
+    R.staleAnswerAskedAgain = panel.snapshot().page === 0 && again[0].page === 1 && again[1].page === 0 && $('.cv-card').hidden;
+    net.stale = null;
+
+    // the canvas that is open leaves the list in the same snapshot in which another one has its first page: that
+    // one opens
+    panel.onEvent('boards', { boards: [{ canvas_id: 'other', revision: 1, status: 'running', title: 'Other', task_id: 'other',
+      pages: [{ index: 0, id: '0', title: 'x', rev: 1, ready: true }], plan: [], steers: [], progress: { done: 1, total: 1 } }] });
+    R.nextCanvasOpensWhenTheOpenOneIsGone = !root.hidden && panel.snapshot().current === 'other';
     panel.reset();
     R.resetClears = root.hidden && panel.snapshot().frames === 0 && getComputedStyle($('.cv-caption')).display === 'none'
       && $('.cv-caption').textContent === '';

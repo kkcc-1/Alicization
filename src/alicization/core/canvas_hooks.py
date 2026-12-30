@@ -7,8 +7,9 @@ that reads the controller's speech state for it.
 
 Client messages (plain JSON next to the protocol, like ``proactive.*``):
 
-* ``canvas.fetch {canvas_id, page, rev?}`` -> ``canvas.page {canvas_id, page, rev, html}`` (or ``error``). The
-  page is looked up under this conversation's user id only, so one user can never fetch another's canvas.
+* ``canvas.fetch {canvas_id, page, rev?, id?}`` -> ``canvas.page {canvas_id, page, rev, id, html}``, or the same
+  with ``missing: true`` and no ``html`` when that page is not there (any more) as asked for. The page is looked
+  up under this conversation's user id only, so one user can never fetch another's canvas.
 
 Server events: ``canvas.boards {boards: [...]}`` - a full snapshot of this user's recent canvases whenever one of
 them changes (the browser keeps the highest ``revision`` per canvas and drops anything older).

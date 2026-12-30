@@ -451,6 +451,7 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
       for (const k of [...S.frames.keys()]) if (k.startsWith(`${cid}:`)) dropFrame(k);
     }
     S.order = ids;
+    if (S.current && !S.boards.has(S.current)) S.current = null;   // (before the next step: a canvas that is gone holds no place)
     // a canvas whose first page just finished comes to the front (unless the user closed it)
     for (const cid of S.order) {
       const b = S.boards.get(cid);
@@ -462,7 +463,6 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
         S.page = b.pages.findIndex((p) => p.ready);
       }
     }
-    if (S.current && !S.boards.has(S.current)) S.current = null;
     render();
     scheduleState();
   }
@@ -474,6 +474,9 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
     const k = key(d.canvas_id, p ? p.id : `?${d.page}`);
     if (d.missing || typeof d.html !== 'string') {
       for (const pk of [...S.pending]) if (pk.startsWith(`${k}:`)) S.pending.delete(pk);
+      // asked at a position, or for a revision, that is not the page's any more (a page before it was removed while
+      // the request was on its way): the answer says nothing about the page as it is now, so it is asked for again
+      if (p && p.ready && (d.page !== p.index || (Number.isInteger(d.rev) && d.rev !== p.rev))) { render(); return; }
       if (k === curKey() && !S.frames.has(k)) showCard('canvas.failed', true);
       return;
     }
