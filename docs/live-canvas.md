@@ -154,12 +154,15 @@ The canvas adds six event types to the existing `/ws` connection. There is no HT
 
 | Direction | Event | Fields |
 | :--- | :--- | :--- |
-| server → page | `canvas.boards` | `boards: [{canvas_id, revision, status, title, pages: [{index, title, rev, ready}], plan, steers, ...}]`. Sent whenever a board changes. |
-| page → server | `canvas.fetch` | `canvas_id, page, rev` |
-| server → page | `canvas.page` | `canvas_id, page, rev, html`, or `canvas_id, page, missing: true` |
-| server → page | `canvas.view` | `canvas_id, page?, step?, visible?, reason`. `reason` is `lecture`, `tool`, `command` or `steer`. |
+| server → page | `canvas.boards` | `boards: [{canvas_id, revision, status, title, pages: [{index, id, title, rev, ready}], plan, steers, ...}]`. Sent whenever a board changes. |
+| page → server | `canvas.fetch` | `canvas_id, page, rev, id` |
+| server → page | `canvas.page` | `canvas_id, page, rev, id, html`, or `canvas_id, page, rev, id, missing: true` |
+| server → page | `canvas.view` | `canvas_id, page?, step?, visible?, reason`. `reason` is `lecture`, `tool` or `command`. |
 | page → server | `canvas.state` | `canvas_id, page, rev, title, headings, selection, focus, mode, visible, interacted, seq` |
 | page → server | `canvas.action` | `action, canvas_id, page?`. Sent by the panel's own buttons. |
+
+`page` is a position (0-based) and changes when pages are removed or reordered. `id` names the page itself and
+stays the same, so a request for a position that holds another page by now is answered with `missing`.
 
 Inside a page, the agent marks what the narration is about with `data-step="N"` (1-based, one per note in the
 manifest) and anything you might point at with `data-alice-id="slug"`. A small script the server adds to each
@@ -204,7 +207,7 @@ for the think-while-speaking workers of `deploy_v28_tws.yaml`. That pairing has 
   through to the reply model, which can still call `canvas_control`.
 - The built-in page builder's prompts have only met a scripted endpoint. Page quality and first-page time
   with a real model are unmeasured. It does not delete the file of a page that was dropped from the deck; the
-  page simply stops being listed.
+  page simply stops being listed, and its file name is not given to another page.
 - Desktop-hosted agents (Electron client) cannot make a canvas: their files are on your computer, where
   the server cannot watch them. A canvas goes to an agent on the server instead.
 - The panel was tested in current Chrome only.

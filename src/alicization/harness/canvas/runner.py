@@ -16,6 +16,9 @@ the model is asked what the wish changes: pages not written yet take their new t
 and of the pages already written only the ones the wish is about are written again. The others keep their bytes.
 A turn on a canvas that already has pages works the same way: its instruction is the wish.
 
+A page's file name is given once and never to another page: the board remembers by file name which pages the
+user removed, and the file of a page that left the deck may still be in the directory.
+
 The model endpoint is OpenAI-compatible (``harness/llm.py``); nothing here imports a model or the controller.
 """
 
@@ -49,6 +52,7 @@ PAGE_TOKENS = 8000                       # a page is longer than a chat answer (
 PAGE_TIMEOUT_S = 180.0                   # ... and takes longer (used unless llm.timeout_s is set)
 KEEP_CHARS = 60_000                      # how much of a page's present content is shown to the model that changes it
 BRIEF_CHARS = 4000                       # how much of the first request is kept with the deck
+_PAGE_NO = re.compile(r"^page-(\d+)\.html$")
 _OPEN = re.compile(r"<!doctype\s+html|<html[\s>]", re.I)
 _CLOSE = re.compile(r"</html\s*>", re.I)
 
@@ -94,6 +98,7 @@ class _Job:
     task: Any = None
     requests: list[str] = field(default_factory=list)   # the change requests this turn has read, oldest first
     planned: int = 0                                     # how many of them the page list reflects
+    rewrite: set[str] = field(default_factory=set)       # written pages a request is about: changed, not made anew
     cancelled: bool = False
 
 
@@ -119,8 +124,27 @@ def brief_of(text: str) -> str:
     return (head.strip() + ("\n\n" + added.strip() if more else "")).strip()
 
 
+def _page_no(name: Any) -> int:
+    m = _PAGE_NO.match(name) if isinstance(name, str) else None
+    return int(m.group(1)) if m else 0
+
+
+def next_page_no(directory: str, deck: dict[str, Any] | None = None) -> int:
+    """The number for the next new page: above every number a page of this canvas ever had. The deck keeps
+    count (``next_page``), because a page can be gone without a trace (taken out of the list before it was
+    written); the directory is looked at as well, because a file can be there that the deck does not know of
+    (a deck from before the count was kept, a manifest that could not be read)."""
+    seen = [0]
+    with contextlib.suppress(OSError):
+        seen += [_page_no(n) for n in os.listdir(directory)]
+    if deck is not None:
+        seen += [_page_no(p["file"]) for p in deck["pages"]] + [deck["next_page"] - 1]
+    return max(seen) + 1
+
+
 def read_manifest(directory: str) -> dict[str, Any] | None:
-    """The deck as it is on disk: {"title", "style", "brief", "pages": [{"file", "title", "notes"}]}, or None."""
+    """The deck as it is on disk: {"title", "style", "brief", "next_page", "pages": [{"file", "title", "notes"}]},
+    or None."""
     try:
         with open(os.path.join(directory, MANIFEST), encoding="utf-8") as f:
             d = json.load(f)
@@ -130,8 +154,10 @@ def read_manifest(directory: str) -> dict[str, Any] | None:
         return None
     pages = [{"file": p["file"], "title": str(p.get("title") or ""), "notes": normalize_notes(p.get("notes"))}
              for p in d["pages"] if isinstance(p, dict) and _safe_name(p.get("file"))]
+    n = d.get("next_page")
     return {"title": str(d.get("title") or ""), "style": str(d.get("style") or ""),
-            "brief": str(d.get("brief") or ""), "pages": pages}
+            "brief": str(d.get("brief") or ""),
+            "next_page": n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else 1, "pages": pages}
 
 
 def page_html(text: str, finish_reason: str | None = None) -> str:
@@ -148,7 +174,8 @@ def page_html(text: str, finish_reason: str | None = None) -> str:
 
 class CanvasRunnerBackend:
     """See the module docstring. ``runner_cfg``: ``controller.harness.canvas.runner`` (validated). ``libs``: the
-    chart libraries pages may ask for. ``transport``: an ``httpx`` transport, for tests."""
+    chart libraries pages may ask for. ``max_pages``: how many pages a canvas shows (``canvas.max_pages``); a deck
+    is never longer than that or than ``MAX_PAGES``. ``transport``: an ``httpx`` transport, for tests."""
 
     name = NAME
     pid = None
@@ -156,7 +183,9 @@ class CanvasRunnerBackend:
     session_mode = None
     canvas_only = True                   # it makes pages and nothing else: the host gives it no other task
 
-    def __init__(self, runner_cfg: dict[str, Any], *, libs: list[str] | tuple[str, ...] = (), transport: Any = None):
+    def __init__(self, runner_cfg: dict[str, Any], *, libs: list[str] | tuple[str, ...] = (),
+                 max_pages: int = MAX_PAGES, transport: Any = None):
+        self.max_pages = max(1, min(MAX_PAGES, int(max_pages)))
         raw = runner_cfg["llm"]
         base = LLMConfig.from_dict(raw)
         cfg = dataclasses.replace(base, extra_body={**(base.extra_body or {}), **(runner_cfg.get("extra_body") or {})})
@@ -268,8 +297,8 @@ class CanvasRunnerBackend:
         try:
             deck = read_manifest(d)
             if deck is None:
-                deck = await self._plan(brief)
-                self._write(d, MANIFEST, _manifest_json(deck))
+                deck = await self._plan(brief, d)
+                self._put(job, d, MANIFEST, _manifest_json(deck))
                 todo = [p["file"] for p in deck["pages"]]
             else:
                 job.requests.append(brief)           # a turn on a deck that exists: its instruction is the wish
@@ -279,16 +308,21 @@ class CanvasRunnerBackend:
                 job.requests += s.inbox              # between steps: what the user asked for in the meantime
                 s.inbox.clear()
                 if len(job.requests) > job.planned:
-                    deck, again = await self._replan(deck, job.requests[job.planned:], todo, d)
+                    deck, again, rewrite = await self._replan(deck, job.requests[job.planned:], todo, d)
                     job.planned = len(job.requests)
-                    self._write(d, MANIFEST, _manifest_json(deck))
+                    job.rewrite |= rewrite
+                    self._put(job, d, MANIFEST, _manifest_json(deck))
                     listed = [p["file"] for p in deck["pages"]]
                     todo = [f for f in listed if f in todo or f in again]
                 if not todo:
+                    if s.inbox:
+                        continue                     # (it came while the model was asked about the one before)
                     break
                 left = await self._build(s, job, deck, todo)
                 made += [f for f in todo if f not in left and f not in made]
                 todo = left                          # not begun: a request came in, the page list is looked at first
+            listed = [p["file"] for p in deck["pages"]]
+            made = [f for f in made if f in listed]  # (a page written and then taken out of the deck is not one made)
             titles = [p["title"] for p in deck["pages"] if p["file"] in made and p["title"]]
             summary = (f'{len(made)} page(s) of "{deck["title"]}" written: ' + "; ".join(titles[:8])) if made \
                 else f'Nothing in "{deck["title"]}" had to change.'
@@ -304,22 +338,25 @@ class CanvasRunnerBackend:
                 s.inbox.clear()
                 self._emit(s, "turn_error", job, error=f"{type(exc).__name__}: {exc}"[:300])
 
-    async def _plan(self, brief: str) -> dict[str, Any]:
-        r = await self.client.achat([{"role": "system", "content": PLAN_SYSTEM.format(max_pages=MAX_PAGES)},
+    async def _plan(self, brief: str, directory: str) -> dict[str, Any]:
+        r = await self.client.achat([{"role": "system", "content": PLAN_SYSTEM.format(max_pages=self.max_pages)},
                                      {"role": "user", "content": brief}], json_mode=True)
         d = parse_json(r.text)
-        rows = [p for p in (d.get("pages") if isinstance(d, dict) else None) or [] if isinstance(p, dict)][:MAX_PAGES]
+        rows = [p for p in (d.get("pages") if isinstance(d, dict) else None) or [] if isinstance(p, dict)]
+        rows = rows[:self.max_pages]
         if not rows:
             raise ValueError("the page list came back empty")
-        pages = [{"file": f"page-{i}.html", "title": str(p.get("title") or f"Page {i}")[:80],
-                  "notes": normalize_notes(p.get("notes"))} for i, p in enumerate(rows, 1)]
+        first = next_page_no(directory)              # (1, unless the directory holds pages no deck tells of)
+        pages = [{"file": f"page-{first + i}.html", "title": str(p.get("title") or f"Page {i + 1}")[:80],
+                  "notes": normalize_notes(p.get("notes"))} for i, p in enumerate(rows)]
         return {"title": str(d.get("title") or pages[0]["title"])[:80], "style": str(d.get("style") or "")[:400],
-                "brief": brief[:BRIEF_CHARS], "pages": pages}
+                "brief": brief[:BRIEF_CHARS], "next_page": first + len(pages), "pages": pages}
 
     async def _replan(self, deck: dict[str, Any], requests: list[str], todo: list[str],
-                      directory: str) -> tuple[dict[str, Any], list[str]]:
-        """The deck after ``requests``, and the files to write that are not in ``todo`` already: written pages the
-        requests are about, new pages, and listed pages that are not on disk."""
+                      directory: str) -> tuple[dict[str, Any], list[str], set[str]]:
+        """The deck after ``requests``; the files to write that are not in ``todo`` already (written pages the
+        requests are about, new pages, listed pages that are not on disk); and which of them are written pages
+        to be changed, as opposed to pages made anew."""
         have = {p["file"]: p for p in deck["pages"]}
         fixed = [f for f in have if f not in todo and os.path.isfile(os.path.join(directory, f))]
         shown = {k: deck[k] for k in ("title", "style", "pages")}
@@ -327,32 +364,39 @@ class CanvasRunnerBackend:
                f"Written pages (on the user's screen): {json.dumps(fixed)}\n"
                f"Not written yet: {json.dumps([f for f in have if f not in fixed])}\n\n"
                f"The request:\n{_numbered(requests)}")
-        r = await self.client.achat([{"role": "system", "content": REPLAN_SYSTEM.format(max_pages=MAX_PAGES)},
+        r = await self.client.achat([{"role": "system", "content": REPLAN_SYSTEM.format(max_pages=self.max_pages)},
                                      {"role": "user", "content": ask}], json_mode=True)
         d = parse_json(r.text)
-        rows = [p for p in (d.get("pages") if isinstance(d, dict) else None) or [] if isinstance(p, dict)][:MAX_PAGES]
+        rows = [p for p in (d.get("pages") if isinstance(d, dict) else None) or [] if isinstance(p, dict)]
         if not rows:
             raise ValueError("the changed page list came back empty")
-        used: set[str] = set()
-        nums = (n for n in itertools.count(1) if f"page-{n}.html" not in have)
+        number = next_page_no(directory, deck)       # new pages are numbered from here: no name is given twice
         pages: list[dict[str, Any]] = []
         again: list[str] = []
+        rewrite: set[str] = set()
         for p in rows:
-            f = p.get("file")
-            if f in have and f not in used:
+            if len(pages) >= self.max_pages:
+                break
+            f = p.get("file") if isinstance(p.get("file"), str) else None
+            if f in have:
+                if any(x["file"] == f for x in pages):
+                    continue                         # listed twice: one page
                 if f in fixed and not p.get("change"):
                     pages.append(have[f])            # written, and not what the request is about: as it was
-                else:
-                    pages.append({"file": f, "title": str(p.get("title") or have[f]["title"])[:80],
-                                  "notes": normalize_notes(p.get("notes")) or have[f]["notes"]})
-                    again.append(f)
+                    continue
+                pages.append({"file": f, "title": str(p.get("title") or have[f]["title"])[:80],
+                              "notes": normalize_notes(p.get("notes")) or have[f]["notes"]})
+                if f in fixed:
+                    rewrite.add(f)
             else:
-                f = f"page-{next(nums)}.html"
+                # no file given, or one the deck does not have (also the name of a page that was taken out
+                # earlier): a new page under a new name
+                f, number = f"page-{number}.html", number + 1
                 pages.append({"file": f, "title": str(p.get("title") or "")[:80], "notes": normalize_notes(p.get("notes"))})
-                again.append(f)
-            used.add(f)
-        return {"title": str(d.get("title") or deck["title"])[:80], "style": str(d.get("style") or deck["style"])[:400],
-                "brief": deck["brief"], "pages": pages}, [f for f in again if f not in todo]
+            again.append(f)
+        return ({"title": str(d.get("title") or deck["title"])[:80], "style": str(d.get("style") or deck["style"])[:400],
+                 "brief": deck["brief"], "next_page": number, "pages": pages},
+                [f for f in again if f not in todo], rewrite)
 
     async def _build(self, s: _Session, job: _Job, deck: dict[str, Any], todo: list[str]) -> list[str]:
         """Write the pages ``todo``, at most ``concurrency`` at a time; the request for the first of them (in the
@@ -368,10 +412,10 @@ class CanvasRunnerBackend:
                     await first_out.wait()
                 while queue and not s.inbox:
                     page = queue.popleft()
-                    msgs = self._page_messages(deck, page, job.requests, s.info.cwd)
+                    msgs = self._page_messages(deck, page, job.requests, s.info.cwd, page["file"] in job.rewrite)
                     loop.call_soon(first_out.set)    # (once this request is on its way)
                     r = await self.client.achat(msgs, timeout_s=self._page_timeout, **self._page_kw)
-                    path = self._write(s.info.cwd, page["file"], page_html(r.text, r.finish_reason).encode("utf-8"))
+                    path = self._put(job, s.info.cwd, page["file"], page_html(r.text, r.finish_reason).encode("utf-8"))
                     self._emit(s, "activity", job, kind="tool", tool_status="completed",
                                text=f'page {deck["pages"].index(page) + 1}: {page["title"]}',
                                details=PermissionDetails(tool_kind="edit", paths=(path,)))
@@ -388,8 +432,10 @@ class CanvasRunnerBackend:
             raise
         return [p["file"] for p in queue]
 
-    def _page_messages(self, deck: dict[str, Any], page: dict[str, Any], requests: list[str],
-                       directory: str) -> list[dict[str, Any]]:
+    def _page_messages(self, deck: dict[str, Any], page: dict[str, Any], requests: list[str], directory: str,
+                       rewrite: bool = False) -> list[dict[str, Any]]:
+        """What the model is asked for one page. ``rewrite``: the page is written already and is to be changed,
+        so it is shown as it is; a page made anew is never shown a file that happens to be there."""
         i = deck["pages"].index(page) + 1
         parts = [f'Deck: {deck["title"]}']
         if deck["style"]:
@@ -402,14 +448,22 @@ class CanvasRunnerBackend:
             parts.append(f'What the user first asked for:\n{deck["brief"]}')
         if requests:
             parts.append("What the user asked for since (a later line wins over an earlier one):\n" + _numbered(requests))
-        with contextlib.suppress(OSError), open(os.path.join(directory, page["file"]), encoding="utf-8") as f:
-            now = f.read(KEEP_CHARS + 1)
-            if now and len(now) <= KEEP_CHARS:
-                parts.append("The page as it is now. Change only what the request is about and keep the rest:\n" + now)
+        if rewrite:
+            with contextlib.suppress(OSError), open(os.path.join(directory, page["file"]), encoding="utf-8") as f:
+                now = f.read(KEEP_CHARS + 1)
+                if now and len(now) <= KEEP_CHARS:
+                    parts.append("The page as it is now. Change only what the request is about and keep the rest:\n"
+                                 + now)
         return [{"role": "system", "content": PAGE_SYSTEM.format(libs=self.libs)},
                 {"role": "user", "content": "\n\n".join(parts)}]
 
     _seq = itertools.count(1)
+
+    def _put(self, job: _Job, directory: str, filename: str, data: bytes) -> str:
+        """Write a file of the turn ``job``; of a turn that was stopped, nothing is written any more."""
+        if job.cancelled:
+            raise asyncio.CancelledError
+        return self._write(directory, filename, data)
 
     def _write(self, directory: str, filename: str, data: bytes) -> str:
         """Write under another name, then rename: a reader sees the old file or the whole new one."""
@@ -449,4 +503,4 @@ class _Stream:
         return ev
 
 
-__all__ = ["CanvasRunnerBackend", "NAME", "brief_of", "page_html", "read_manifest"]
+__all__ = ["CanvasRunnerBackend", "NAME", "brief_of", "next_page_no", "page_html", "read_manifest"]

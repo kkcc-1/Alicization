@@ -3099,7 +3099,7 @@ def build_agent_host(cfg: HarnessConfig | dict[str, Any] | None) -> tuple[Any, A
         if runner_ready(cv["runner"]):
             # the page builder inside this server: one more backend, which new canvases get unless an agent is named
             from alicization.harness.canvas.runner import CanvasRunnerBackend
-            builder = CanvasRunnerBackend(cv["runner"], libs=sorted(hub.libs))
+            builder = CanvasRunnerBackend(cv["runner"], libs=sorted(hub.libs), max_pages=cv["max_pages"])
             if bg["require_subscription"] and builder.is_api_key_billing():
                 log.warning("controller.harness.canvas.runner calls its model with an API key, which "
                             "background_agents.require_subscription rules out: pages are made by the background "

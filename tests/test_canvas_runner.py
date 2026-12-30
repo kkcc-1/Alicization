@@ -33,6 +33,7 @@ class Endpoint:
         self.go = asyncio.Event()
         self.fail: set[int] = set()
         self.replan = lambda deck: deck              # the deck in the request -> the deck in the answer
+        self.hold_replan = False                     # the answer to "what does this change" waits for ``go`` too
         self.mark = "v1"
 
     def kinds(self) -> list[str]:
@@ -57,6 +58,8 @@ class Endpoint:
         if system.startswith("A deck of pages"):
             self.calls.append(("replan", body))
             deck = json.loads(user.split("The deck now:\n")[1].split("\n\n")[0])
+            if self.hold_replan:
+                await self.go.wait()
             return self._say(self.replan(deck))
         n, title = re.search(r'Write page (\d+) of \d+: "(.*)"', user).groups()
         self.calls.append((f"page-{n}", body))
@@ -71,9 +74,10 @@ class Endpoint:
             self.live -= 1
 
 
-def _runner(ep: Endpoint, **runner) -> CanvasRunnerBackend:
+def _runner(ep: Endpoint, max_pages: int | None = None, **runner) -> CanvasRunnerBackend:
     cfg = canvas_config({"enabled": True, "runner": {"enabled": True, "llm": LLM, **runner}})["runner"]
-    return CanvasRunnerBackend(cfg, libs=["chart"], transport=httpx.MockTransport(ep))
+    kw = {} if max_pages is None else {"max_pages": max_pages}
+    return CanvasRunnerBackend(cfg, libs=["chart"], transport=httpx.MockTransport(ep), **kw)
 
 
 async def _turn(be: CanvasRunnerBackend, sess, text: str, *, wait: bool = True):
@@ -250,6 +254,123 @@ def test_a_change_request_is_read_before_the_next_page_is_begun(tmp_path):
         assert ep.kinds() == ["replan"] and evs[-1].type == "turn_complete" and "Nothing" in evs[-1].summary
         assert {n: _read(tmp_path, n) for n in _files(tmp_path)}.pop("page-1.html") == before["page-1.html"]
         await be.close()
+
+    asyncio.run(run())
+
+
+def test_a_change_that_comes_while_the_page_list_is_looked_at_is_not_left_behind(tmp_path):
+    async def run():
+        ep = Endpoint(titles=["一", "二"])
+        be = _runner(ep, concurrency=1)
+        sess = await be.create_session(str(tmp_path))
+        await _turn(be, sess, "两页")
+        ep.calls.clear()
+        ep.mark, ep.hold_replan = "v2", True
+        answers = [lambda deck: {**deck, "pages": deck["pages"][:1]},              # page 2 goes: nothing to write
+                   lambda deck: {**deck, "pages": [{**p, "change": True} for p in deck["pages"]]}]
+        ep.replan = lambda deck: answers.pop(0)(deck)
+        r, _ = await _turn(be, sess, "[Canvas] What the user asked: 不要第二页", wait=False)
+        await until(lambda: ep.kinds() == ["replan"])
+        be.enqueue_steer(sess.id, "第一页改成红色")           # ... while the model is still being asked about the first
+        ep.go.set()
+        evs = await _events(be, sess)
+        assert (evs[-1].type, evs[-1].job_ref) == ("turn_complete", r.job_ref) and "1 page(s)" in evs[-1].summary
+        assert ep.kinds() == ["replan", "replan", "page-1"]                         # carried out in the same turn
+        assert "第一页改成红色" in ep.asked("replan") and "第一页改成红色" in ep.asked("page-1")
+        assert "<p data-step='2'>v2</p>" in _read(tmp_path, "page-1.html")
+        assert be._sessions[sess.id].inbox == [] and not be.is_busy(sess)           # nothing is left for a later turn
+        assert [p["file"] for p in read_manifest(str(tmp_path))["pages"]] == ["page-1.html"]
+        await be.close()
+
+    asyncio.run(run())
+
+
+def test_a_new_page_never_takes_the_file_name_of_one_that_is_gone(tmp_path):
+    from alicization.harness.runtime import build_agent_host
+
+    async def run():
+        host, shutdown = build_agent_host(_harness(tmp_path, {"enabled": True, "llm": LLM, "concurrency": 1}))
+        be = host.registry.get(NAME)
+        ep = Endpoint(titles=["一", "二", "三"])
+        be.client._transport = httpx.MockTransport(ep)
+        host.attach("u", FakeRuntime())
+
+        async def turn(text, **kw):
+            r = host.submit_handoff("u", text, **kw)
+            assert r["status"] == "accepted", r
+            await until(lambda: host.get_task("u", r["task_id"]).status == "completed")
+            return r
+
+        cid = (await turn("三页", title="Deck", deliverable="canvas"))["canvas_id"]
+        b, d = host.canvas_board("u", cid), host.get_task("u", cid).meta["cwd"]
+        assert [(p.file, p.ready) for p in b.pages] == [(f"page-{i}.html", True) for i in (1, 2, 3)]
+        # the user removes page 3: the board never lists that file again, whatever is written into it
+        host.delete_canvas_page("u", cid, 2)
+        assert b.deleted_files == ["page-3.html"] and os.path.exists(os.path.join(d, "page-3.html"))
+        ep.replan = lambda deck: {**deck, "pages": deck["pages"][:2] + [{"title": "新甲", "notes": ["甲"]}]}
+        await turn("加一页新甲", task_id=cid)                 # page 3 leaves the deck, a page is added
+        ep.calls.clear()
+        ep.replan = lambda deck: {**deck, "pages": deck["pages"] + [{"title": "新乙", "notes": ["乙"]}]}
+        await turn("再加一页新乙", task_id=cid)               # ... and one more: its name must be a new one
+        deck = read_manifest(d)
+        assert [p["file"] for p in deck["pages"]] == ["page-1.html", "page-2.html", "page-4.html", "page-5.html"]
+        assert deck["next_page"] == 6
+        assert ep.kinds() == ["replan", "page-4"] and "The page as it is now" not in ep.asked("page-4")
+        assert "<h1 data-step='1'>三</h1>" not in ep.asked("page-4")        # nothing of the page that was removed
+        await until(lambda: len(b.pages) == 4 and all(p.ready for p in b.pages))
+        assert [(p.file, p.title) for p in b.pages] == [("page-1.html", "一"), ("page-2.html", "二"),
+                                                        ("page-4.html", "新甲"), ("page-5.html", "新乙")]
+        await shutdown()
+
+        # the same for pages that left the deck in other ways: one that was written and then dropped (its file is
+        # still there), one that was dropped before it was ever written (nothing on disk tells of it)
+        ep = Endpoint()
+        ep.hold = {1}
+        be = _runner(ep, concurrency=1)
+        os.makedirs(tmp_path / "b")
+        sess = await be.create_session(str(tmp_path / "b"))
+        await _turn(be, sess, "四页", wait=False)
+        await until(lambda: ep.kinds() == ["plan", "page-1"])
+        ep.replan = lambda deck: {**deck, "pages": deck["pages"][1:3]}      # without page 1 (being written) and page 4
+        be.enqueue_steer(sess.id, "不要第一页和第四页")
+        ep.go.set()
+        evs = await _events(be, sess)
+        assert _files(tmp_path / "b") == ["manifest.json", "page-1.html", "page-2.html", "page-3.html"]
+        assert "2 page(s)" in evs[-1].summary                               # (the page that is no longer in it is not counted)
+        ep.calls.clear()
+        # (a page the model lists twice is one page; one it invents a file name for is a new page)
+        ep.replan = lambda deck: {**deck, "pages": deck["pages"] + [deck["pages"][0],
+                                                                     {"file": "page-1.html", "title": "附录", "notes": ["附"]}]}
+        _, evs = await _turn(be, sess, "[Canvas] What the user asked: 加一页附录")
+        deck = read_manifest(str(tmp_path / "b"))
+        assert [(p["file"], p["title"]) for p in deck["pages"]] == [("page-2.html", "光反应"), ("page-3.html", "暗反应"),
+                                                                    ("page-5.html", "附录")]
+        assert deck["next_page"] == 6 and ep.kinds() == ["replan", "page-3"]
+        assert "The page as it is now" not in ep.asked("page-3") and "1 page(s)" in evs[-1].summary
+        assert "<h1 data-step='1'>叶绿体</h1>" in _read(tmp_path / "b", "page-1.html")      # (left as it was)
+        await be.close()
+
+    asyncio.run(run())
+
+
+def test_it_writes_no_more_pages_than_the_canvas_shows(tmp_path):
+    from alicization.harness.runtime import build_agent_host
+
+    async def run():
+        ep = Endpoint()                                                     # (the model answers with four pages)
+        be = _runner(ep, max_pages=2)
+        _, evs = await _turn(be, await be.create_session(str(tmp_path)), "讲讲光合作用")
+        assert "never more than 2" in ep.calls[0][1]["messages"][0]["content"] and "2 page(s)" in evs[-1].summary
+        assert _files(tmp_path) == ["manifest.json", "page-1.html", "page-2.html"]
+        await be.close()
+        cfg = _harness(tmp_path / "h", {"enabled": True, "llm": LLM})
+        cfg["canvas"]["max_pages"] = 5
+        host, shutdown = build_agent_host(cfg)
+        assert host.registry.get(NAME).max_pages == 5
+        await shutdown()
+        host, shutdown = build_agent_host(_harness(tmp_path / "h2", {"enabled": True, "llm": LLM}))
+        assert host.registry.get(NAME).max_pages == 12                      # (its own limit, below the canvas's 30)
+        await shutdown()
 
     asyncio.run(run())
 
