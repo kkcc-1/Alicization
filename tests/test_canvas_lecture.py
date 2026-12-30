@@ -689,3 +689,73 @@ def test_the_words_of_a_turn_are_wanted_early_while_a_walkthrough_is_on(tmp_path
         assert "patch_canvas = self._canvas_early_text()" in src
 
     asyncio.run(run())
+
+
+def test_go_on_is_go_on_whenever_it_is_said(tmp_path):
+    HEARD = "叶绿体就在叶子的细胞里。"
+
+    async def cut_short(name):
+        """She does not go on by herself; her first point was cut short by the user."""
+        rt, host, hub, be, floor, cid = await _deck(tmp_path / name, lecture={"auto_resume": False})
+        cs = rt.canvas_session
+        cs.control("present", 1)
+        n = cs.lecture_tick()
+        floor.user_speaks()
+        _settle(rt, n, completed=False, spoken=HEARD)
+        assert cs.lecture.state == "playing" and cs.lecture.cur.cut
+        return rt, host, cs, floor
+
+    def picked_up(cs):
+        n = cs.lecture_tick()
+        assert n is not None and n.meta["beat"] == "resume" and n.envelope["payload"]["said"] == HEARD
+        return n
+
+    async def run():
+        # said before she got to ask whether to go on: she does not ask any more
+        rt, host, cs, floor = await cut_short("a")
+        assert cs.control("resume") == {"status": "ok", "lecture": "playing"}
+        _answered(floor, 3.0)
+        n = picked_up(cs)
+        # (that was for the one time: cut short again, she asks)
+        floor.user_speaks()
+        _settle(rt, n, completed=False, spoken="")
+        _answered(floor, 3.0)
+        assert cs.lecture_tick().meta["beat"] == "ask"
+        await host.shutdown()
+
+        # said while her question waits to be said: the question is taken back
+        rt, host, cs, floor = await cut_short("b")
+        _answered(floor, 3.0)
+        ask = cs.lecture_tick()
+        assert ask.meta["beat"] == "ask" and ask.state == "queued"
+        assert cs.control("resume")["lecture"] == "playing"
+        assert not [x for x in rt.notifications.pending() if x.notification_id == ask.notification_id]
+        picked_up(cs)
+        await host.shutdown()
+
+        # said over her question: what becomes of the question no longer holds the walkthrough
+        rt, host, cs, floor = await cut_short("c")
+        _answered(floor, 3.0)
+        ask = _speaking(rt, cs.lecture_tick())
+        assert ask.meta["beat"] == "ask"
+        floor.user_speaks()
+        assert cs.control("resume")["lecture"] == "playing"
+        _settle(rt, ask, completed=False)
+        assert cs.lecture.state == "playing"
+        _answered(floor, 3.0)
+        picked_up(cs)
+        await host.shutdown()
+
+        # said over a point she was telling, and known before that reply was settled as cut short
+        rt, host, hub, be, floor, cid = await _deck(tmp_path / "d", lecture={"auto_resume": False})
+        cs = rt.canvas_session
+        cs.control("present", 1)
+        n = _speaking(rt, cs.lecture_tick())
+        floor.user_speaks()
+        assert cs.control("resume")["lecture"] == "speaking"
+        _settle(rt, n, completed=False, spoken=HEARD)
+        _answered(floor, 3.0)
+        picked_up(cs)
+        await host.shutdown()
+
+    asyncio.run(run())

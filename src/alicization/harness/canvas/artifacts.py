@@ -33,6 +33,9 @@ from typing import Any
 PAGE_EXTS = (".html", ".htm", ".svg")
 MANIFEST = "manifest.json"
 MANIFEST_BYTES = 256_000
+# a relative path that every tool reads the same way: plain names, nothing a tool might expand or take for
+# something else (``~`` for the user's home, ``$VAR``, ``scheme:``)
+_PLAIN_RELATIVE = re.compile(r"^(?:\./)*[A-Za-z0-9._-]+(?:/+[A-Za-z0-9._-]+)*$")
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
 _TITLE = re.compile(rb"<title[^>]*>(.*?)</title>", re.I | re.S)
 _CLOSED = re.compile(rb"</(?:html|svg)\s*>\s*(?:<!--.*?-->\s*)*$", re.I | re.S)
@@ -205,6 +208,12 @@ class CanvasWatcher:
             title = row["title"] or (m.group(1).decode("utf-8", "replace").strip()[:80] if m else "")
             out.finished.append(PageFile(name, data, digest, title))
         self._stat, self._still = seen_stat, still
+        # a file the list no longer names is forgotten: listed again later, it is a new page to the board (not
+        # finished yet), so it has to be read and handed out again even when not a byte of it changed
+        listed = {row["file"] for row in out.listed}
+        for memo in (self._read, self._published):
+            for name in [n for n in memo if n not in listed]:
+                del memo[name]
         return out
 
 
@@ -256,8 +265,9 @@ def scoped_write(details: Any, directory: str) -> bool:
     truncated or redacted, at least one path is named, and every path resolves (symlinks followed) inside the
     directory. A relative path is the tool's to resolve, against the directory its call runs in, so it is only
     read here when that is known to be this very directory (``cwd_verified``: the session's own, checked on the
-    file system); a call that names a working directory of its own is asked about. Anything else keeps asking
-    the user."""
+    file system), and only when it is made of plain names: ``~/.bashrc`` is no file of the working directory to
+    the tool that writes it. A call that names a working directory of its own is asked about. Anything else
+    keeps asking the user."""
     if details is None or getattr(details, "incomplete", True):
         return False
     if getattr(details, "tool_kind", None) != "edit" or getattr(details, "command", None):
@@ -273,7 +283,7 @@ def scoped_write(details: Any, directory: str) -> bool:
     for p in paths:
         if not isinstance(p, str) or not p or "\x00" in p:
             return False
-        if not os.path.isabs(p) and not here:
+        if not os.path.isabs(p) and not (here and _PLAIN_RELATIVE.match(p)):
             return False
         full = os.path.realpath(p if os.path.isabs(p) else os.path.join(root, p))
         try:

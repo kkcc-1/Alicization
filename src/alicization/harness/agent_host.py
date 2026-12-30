@@ -779,7 +779,8 @@ class AgentTaskHost:
         else:
             def_cwd = self.default_cwd if (self.default_cwd and os.path.isabs(self.default_cwd)) else None
             eff_cwd = cand_cwd or def_cwd
-            cwd_err = self._validate_local_cwd(cwd, eff_cwd)
+            # (a canvas works in a directory of its own, checked below: no other one has to be there for it)
+            cwd_err = None if deliverable == "canvas" else self._validate_local_cwd(cwd, eff_cwd)
             if cwd_err is not None:
                 return {"status": "rejected", "error": cwd_err}
         new_tid = self._mint_task_id()

@@ -93,6 +93,7 @@ class Cursor:
     revised: bool = False             # this page is told again because it changed
     reminded: bool = False            # the user was told how to have it go on
     asking: bool = False              # the reply that is out asks whether to go on
+    go: bool = False                  # the user said to go on: the next beat is told without asking first
 
 
 @dataclass
@@ -149,15 +150,22 @@ class Lecture:
             return {"status": "not_active", "note": "no walkthrough is running"}
         remind = tell and not self.cur.reminded
         self.cur.reminded = self.cur.reminded or remind
+        self.cur.go = False
         self.state = "paused"                # (a beat that is out is still settled: what was heard of it counts)
         return {"status": "ok", "lecture": self.state, "remind": remind}
 
     def resume(self) -> dict[str, Any]:
-        if self.cur is None or self.state in ("idle", "done"):
+        """The user said to go on, in whatever state that finds the walkthrough: held; cut short and waiting for
+        a quiet moment (to ask whether to go on, with ``auto_resume`` off); asking just that; or telling a point
+        that their very words cut short, which is not settled yet."""
+        cur = self.cur
+        if cur is None or self.state in ("idle", "done"):
             return {"status": "not_active", "note": "no walkthrough is running"}
-        if self.state == "paused":
-            # asked for: no wait for a quiet stretch beyond the free floor every announcement needs
-            self.cur.cut, self.cur.speech, self.cur.asking = False, None, False
+        answered = cur.asking
+        # asked for: no wait for a quiet stretch beyond the free floor every announcement needs, and no question
+        cur.cut, cur.speech, cur.asking, cur.go = False, None, False, True
+        if self.state == "paused" or (self.state == "speaking" and answered):
+            # (the question that is out has its answer: the caller takes it back, see CanvasSession.control)
             self.state = "playing"
         return {"status": "ok", "lecture": self.state}
 
@@ -211,9 +219,10 @@ class Lecture:
         base = {"canvas": board.title, "page": p.index + 1, "pages": len(board.pages), "page_title": p.title}
         cur.speech = floor.speech_seq()
         self.state = "speaking"
-        if cur.cut and not self.cfg["auto_resume"]:
+        if cur.cut and not self.cfg["auto_resume"] and not cur.go:
             cur.asking = True
             return Beat("ask", board.canvas_id, p.index, cur.beat + 1, base)
+        cur.go = False                                # (said for the beat that begins here)
         payload = {**base, "point": cur.beat + 1, "points": len(beats), "say": beats[cur.beat]}
         if cur.tail:
             payload["said"] = cur.tail

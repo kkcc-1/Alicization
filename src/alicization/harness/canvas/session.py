@@ -174,6 +174,9 @@ class CanvasSession:
         if action not in CONTROL_ACTIONS:
             return {"status": "error", "error": f"unknown action {action!r}"}
         if action == "resume":
+            cur = self.lecture.cur
+            if cur is not None and cur.asking:
+                self._drop_beat(detach=True)         # "shall I go on?" is out and has its answer: it counts no more
             return self.lecture.resume()
         if action == "pause":
             r = self.lecture.pause()

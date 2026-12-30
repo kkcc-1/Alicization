@@ -174,7 +174,8 @@ def test_scoped_write_is_narrow(tmp_path):
     assert scoped_write(ok, str(d))
     # a relative path is the tool's to resolve, against the directory the call runs in: read here only when that
     # is known to be this very directory
-    assert scoped_write(PermissionDetails(tool_kind="edit", paths=("page-2.html",), cwd=str(d), cwd_verified=True), str(d))
+    for plain in ("page-2.html", "./page-2.html", "assets/chart-1.svg"):
+        assert scoped_write(PermissionDetails(tool_kind="edit", paths=(plain,), cwd=str(d), cwd_verified=True), str(d))
     other = str(tmp_path / "other")
     for bad in (
         PermissionDetails(tool_kind="edit", paths=("page-2.html",)),                               # relative to what?
@@ -182,6 +183,9 @@ def test_scoped_write_is_narrow(tmp_path):
         PermissionDetails(tool_kind="edit", paths=("page-2.html",), cwd=other, cwd_verified=True),
         PermissionDetails(tool_kind="edit", paths=("page-2.html",), cwd=str(d)),                   # said, not checked
         PermissionDetails(tool_kind="edit", paths=(str(d / "a.html"), "b.html"), cwd=other),
+        # a name the tool would not read as a file of its working directory (it puts the user's home for "~")
+        *(PermissionDetails(tool_kind="edit", paths=(p,), cwd=str(d), cwd_verified=True)
+          for p in ("~/.bashrc", "~", "~root/.profile", "$HOME/.bashrc", "file:///etc/passwd", "a b.html", "页.html")),
         PermissionDetails(tool_kind="edit", paths=(str(tmp_path / "other" / "x.html"),)),
         PermissionDetails(tool_kind="edit", paths=(str(d / ".." / "x.html"),)),
         PermissionDetails(tool_kind="edit", paths=(str(d / "link" / "x.html"),)),        # symlink out
@@ -203,6 +207,8 @@ def test_scoped_write_is_narrow(tmp_path):
     for key in ("cwd", "workdir", "working_directory"):
         det = permission_details({**call, "rawInput": {**call["rawInput"], key: other}}, session_cwd=str(d))
         assert not det.incomplete and not det.cwd_verified and not scoped_write(det, str(d)), key
+    det = permission_details({**call, "rawInput": {"file_path": "~/.bashrc", "content": "x"}}, session_cwd=str(d))
+    assert det.cwd_verified and det.paths == ("~/.bashrc",) and not scoped_write(det, str(d))
     hub = _hub(tmp_path, auto_allow_scoped_writes=True)
     _b, cdir = hub.create("u1", "atask-1-aa", "Deck")
     det = permission_details({**call, "rawInput": {**call["rawInput"], "cwd": other}}, session_cwd=cdir)
@@ -411,6 +417,49 @@ def test_a_file_swapped_for_a_link_after_it_was_checked_is_not_read(tmp_path, mo
     os.mkfifo(page)
     monkeypatch.setattr(os, "lstat", lambda p, *a, **kw: as_checked.get(str(p)) or real(p, *a, **kw))
     assert CanvasWatcher(str(d)).scan(final=True).finished == []
+
+
+def test_a_page_taken_off_the_list_and_put_back_as_it_was_is_shown_again(tmp_path):
+    for final in (False, True):
+        hub = _hub(tmp_path / str(final))
+        b, d = hub.create("u1", "c1", "Deck")
+        rows = [{"file": f"page-{i}.html", "title": str(i)} for i in (1, 2)]
+        write(os.path.join(d, "manifest.json"), json.dumps({"title": "Deck", "pages": rows}))
+        for i in (1, 2):
+            write(os.path.join(d, f"page-{i}.html"), PAGE.format(title=str(i), body=""))
+        hub.scan("u1", "c1", final=True)
+        assert [p.ready for p in b.pages] == [True, True]
+        write(os.path.join(d, "manifest.json"), json.dumps({"title": "Deck", "pages": rows[:1]}))
+        hub.scan("u1", "c1")
+        assert [p.file for p in b.pages] == ["page-1.html"]
+        # the agent lists it again; its file was never touched
+        write(os.path.join(d, "manifest.json"), json.dumps({"title": "Deck", "pages": rows}))
+        for _ in range(1 if final else 6):
+            hub.scan("u1", "c1", final=final)
+        assert [(p.file, p.ready) for p in b.pages] == [("page-1.html", True), ("page-2.html", True)], final
+        assert hub.document("u1", "c1", 1) is not None
+
+
+def test_a_canvas_needs_no_directory_of_the_agents_own(tmp_path):
+    async def run():
+        # canvas.root inside the allowed roots, and no default directory for background agents
+        be = FakeBackend()
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        hub = CanvasHub({"enabled": True, "scan_ms": 50}, root=str(ws / "canvas"), store_dir=str(tmp_path / "store"))
+        host = AgentTaskHost(FakeRegistry(be), state_path=str(tmp_path / "agents.sqlite3"),
+                             allowed_cwd_roots=[str(ws)], canvas=hub)
+        host.attach("u1", FakeRuntime())
+        r = host.submit_handoff("u1", "three pages", title="Deck", deliverable="canvas")
+        assert r["status"] == "accepted", r
+        await until(lambda: be.prompts)
+        assert be.cwd_of(be.prompts[0]["session"]) == hub.directory("u1", r["canvas_id"])
+        # any other task still needs a directory it is allowed to work in
+        plain = host.submit_handoff("u1", "fix the bug")
+        assert plain["status"] == "rejected" and "cwd is required" in plain["error"]
+        await host.shutdown()
+
+    asyncio.run(run())
 
 
 # ---------------------------------------------------------------------------------------------- render
