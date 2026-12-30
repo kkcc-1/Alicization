@@ -21,13 +21,14 @@ import logging
 from collections import OrderedDict
 from typing import Any
 
-from alicization.harness.canvas.announcer import ProgressAnnouncer
+from alicization.harness.canvas.announcer import KIND as PROGRESS_KIND, ProgressAnnouncer
 from alicization.harness.canvas.board import Board
 from alicization.harness.canvas.commands import (LECTURE_ACTIONS, WRITE_ACTIONS, CanvasCommand, note_text,
                                                  parse_command, sanitize_state, screen_line)
 
 log = logging.getLogger(__name__)
 
+CANVAS_KINDS = (PROGRESS_KIND,)                 # the notification kinds that are the canvas's own
 TOOL_ACTIONS = ("show", "hide", "goto", "next", "prev", "present", "pause", "resume")   # what the reply model may ask
 CONTROL_ACTIONS = (*TOOL_ACTIONS, "first", "last")                                      # + what a spoken command may
 _TURNS_KEPT = 64
@@ -55,6 +56,8 @@ class CanvasSession:
         self._views.clear(), self._turns.clear(), self._pending.clear(), self._after.clear(), self.events.clear()
         self.lecture, self.lecture_canvas = "idle", None
         self.announcer.reset()
+        # (results and permission requests are taken out by the runtime; these two kinds are the canvas's own)
+        self.rt.notifications.drop(lambda n: n.kind in CANVAS_KINDS, reason="user_switched")
 
     # ------------------------------------------------------------------ boards
     @property

@@ -292,3 +292,89 @@ def test_settlement_never_queues_a_progress_line_again(tmp_path):
         await host.shutdown()
 
     asyncio.run(run())
+
+
+def _heard_all(rt):
+    """Whatever waits in the queue (a result) is spoken and heard."""
+    for n in list(rt.notifications.pending()):
+        rt.notifications.mark_speaking(n.notification_id, "r")
+        rt.notifications.mark_delivered(n.notification_id)
+
+
+def test_a_change_mid_way_is_news_and_does_not_restart_the_count(tmp_path):
+    async def run():
+        rt, host, hub, be, floor, cid = await _start(tmp_path, max_per_task=2)
+        cs, b = rt.canvas_session, host.canvas_board(rt.user_id, cid)
+        t0 = floor.t
+        _finish_page(be, 1, "是什么")
+        await until(lambda: b.pages[0].ready)
+        _quiet(floor, t0 + 16.0)
+        _spoken(rt, cs.progress_tick())                                  # the first of the two this work may have
+
+        # the user asks for a change; at the next finished page another task takes over, in the same run of work
+        host.submit_handoff(rt.user_id, "标题改成蓝色", task_id=cid)
+        _finish_page(be, 2, "光反应")
+        await until(lambda: len(be.prompts) == 2 and b.steers[0].state == "applied")
+        follow = b.active_task
+        assert follow != cid and b.run == 1
+        _quiet(floor, t0 + 42.0)                     # min_gap_s after the first line; no new wait of first_after_s
+        n = cs.progress_tick()
+        assert n is not None and n.envelope["task_id"] == follow
+        assert n.envelope["payload"]["new"] == ["光反应", "标题改成蓝色"]    # that the change is being made is news
+        _spoken(rt, n)
+
+        _finish_page(be, 3, "暗反应")
+        await until(lambda: b.pages[2].ready)
+        _quiet(floor, t0 + 200.0)
+        assert cs.progress_tick() is None            # two were said: the task that took over has no count of its own
+        await host.shutdown()
+
+    asyncio.run(run())
+
+
+def test_a_page_finished_before_the_first_look_is_news_and_an_earlier_run_is_not(tmp_path):
+    async def run():
+        rt, host, hub, be, floor = canvas_stack(tmp_path)
+        rt.reply_language = "zh"
+        cid = await make_canvas(rt, host, be, ["是什么", "光反应"], ready=1)     # page 1 is there before anyone looked
+        cs, b, sid = rt.canvas_session, host.canvas_board(rt.user_id, cid), be.prompts[0]["session"]
+        t0 = floor.t
+        cs.tick()
+        _quiet(floor, t0 + 16.0)
+        n = cs.progress_tick()
+        assert n is not None and n.envelope["payload"]["new"] == ["是什么"]
+        _spoken(rt, n)
+
+        # the work ends (page 2 was never mentioned); later the user wants one more thing: a new run
+        _finish_page(be, 2, "光反应")
+        be.finish(sid, "done")
+        await until(lambda: host.get_task(rt.user_id, cid).status == "completed")
+        _heard_all(rt)
+        host.submit_handoff(rt.user_id, "加一页总结", task_id=cid)
+        await until(lambda: len(be.prompts) == 2)
+        assert b.run == 2
+        cs.announcer.reset()                         # even with nothing remembered (the user was away and came back)
+        cs.tick()
+        _quiet(floor, floor.t + 60.0)
+        n2 = cs.progress_tick()
+        assert n2 is not None and n2.envelope["payload"]["new"] == ["加一页总结"]   # not the pages of the first run
+        await host.shutdown()
+
+    asyncio.run(run())
+
+
+def test_switching_the_user_takes_the_waiting_progress_line_out(tmp_path):
+    async def run():
+        rt, host, hub, be, floor, cid = await _start(tmp_path)
+        b = host.canvas_board(rt.user_id, cid)
+        _finish_page(be, 1, "是什么")
+        await until(lambda: b.pages[0].ready)
+        _quiet(floor, floor.t + 16.0)
+        n = rt.canvas_session.progress_tick()
+        assert n in rt.notifications.pending() and n.envelope["payload"]["new"] == ["是什么"]
+        rt.set_user("someone-else")
+        assert n.state == "undelivered" and n.reason == "user_switched"
+        assert not [x for x in rt.notifications.pending() if x.kind == "task_progress"]
+        await host.shutdown()
+
+    asyncio.run(run())

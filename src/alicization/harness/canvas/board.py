@@ -20,6 +20,7 @@ from typing import Any
 
 PLAN_STATES = ("pending", "in_progress", "completed")
 STEER_STATES = ("pending", "applied", "dropped")
+ENDED = ("completed", "failed", "cancelled")       # a canvas whose work is over (the task statuses that say so)
 MAX_PLAN = 24
 MAX_MILESTONES = 64
 MAX_STEERS = 16
@@ -85,6 +86,7 @@ class Milestone:
     text: str
     at: float
     page: int | None = None
+    run: int = 0              # the board's ``run`` it appeared in
 
 
 @dataclass
@@ -104,6 +106,7 @@ class Board:
     updated_at: float = 0.0
     next_page_seq: int = 1
     deleted_files: list[str] = field(default_factory=list)   # pages the user removed: never listed again
+    run: int = 0              # how many times work began on it: a first task, or one more after the work had ended
 
     # ------------------------------------------------------------------ mutators (each returns True if visible)
     def _bump(self, at: float) -> None:
@@ -113,7 +116,7 @@ class Board:
     def _mile(self, mid: str, kind: str, text: str, at: float, page: int | None = None) -> Milestone | None:
         if any(m.mid == mid for m in self.milestones):
             return None
-        m = Milestone(mid, kind, _short(text, TEXT_CHARS), at, page)
+        m = Milestone(mid, kind, _short(text, TEXT_CHARS), at, page, self.run)
         self.milestones.append(m)
         del self.milestones[:-MAX_MILESTONES]
         return m
@@ -132,6 +135,8 @@ class Board:
             self.task_ids.append(task_id)
             changed = True
         if task_id and task_id != self.active_task:
+            if self.active_task is None or self.status in ENDED:
+                self.run += 1                    # (a task that takes over from one still at work stays in its run)
             self.active_task = task_id
             changed = True
         if not changed:
@@ -266,7 +271,7 @@ class Board:
     def from_json(cls, text: str) -> "Board":
         d = json.loads(text)
         b = cls(canvas_id=d["canvas_id"], owner_id=d["owner_id"])
-        for k in ("title", "status", "revision", "active_task", "created_at", "updated_at", "next_page_seq"):
+        for k in ("title", "status", "revision", "active_task", "created_at", "updated_at", "next_page_seq", "run"):
             if k in d:
                 setattr(b, k, d[k])
         b.task_ids = list(d.get("task_ids") or [])

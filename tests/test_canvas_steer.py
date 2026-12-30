@@ -124,6 +124,12 @@ def test_a_change_to_a_finished_canvas_is_one_more_turn_in_its_session(tmp_path)
         be.finish(sid, "done")
         await until(lambda: len(be.prompts) == 3)
         assert be.prompts[2]["replace"] is False and "再加一页总结" in be.prompts[2]["text"] and b.steers[1].state == "applied"
+        third = b.active_task
+        be.finish(sid, "done")
+        await until(lambda: host.get_task(rt.user_id, third).status == "completed")
+        # asked with the canvas's id again: the turn still follows the newest of its tasks, not the first
+        r4 = host.submit_handoff(rt.user_id, "字再大一点", task_id=cid)
+        assert host.get_task(rt.user_id, r4["task_id"]).meta["parent_task_id"] == third
         await host.shutdown()
 
     asyncio.run(run())
@@ -152,7 +158,158 @@ def test_a_change_is_dropped_with_a_stopped_task_and_refused_for_someone_elses_c
     asyncio.run(run())
 
 
-class _NativeBackend(FakeBackend):
+def test_a_stopped_task_is_not_started_again_by_a_page_it_had_just_written(tmp_path):
+    async def run():
+        rt, host, hub, be, _ = canvas_stack(tmp_path)
+        cid = await make_canvas(rt, host, be, TITLES, ready=0)
+        b = host.canvas_board(rt.user_id, cid)
+        host.submit_handoff(rt.user_id, "改成红色", task_id=cid)                 # waits for a finished page
+        _page(be, 1, "是什么")                                                   # written, not looked at yet
+        assert (await host.stop_task(rt.user_id, cid, source="voice"))["status"] == "stopping"
+        assert b.steers[0].state == "dropped"                                    # at once, not when the agent confirms
+        await until(lambda: host.get_task(rt.user_id, cid).status == "cancelled")
+        await asyncio.sleep(0.15)
+        # the page it finished before the stop stays; nothing went to work again
+        assert b.pages[0].ready and len(be.prompts) == 1 and b.active_task == cid and _results(rt) == []
+        await host.shutdown()
+
+    asyncio.run(run())
+
+
+def test_a_change_asked_after_the_stop_is_a_new_wish(tmp_path):
+    async def run():
+        rt, host, hub, be, _ = canvas_stack(tmp_path)
+        cid = await make_canvas(rt, host, be, TITLES, ready=1)
+        b, sid = host.canvas_board(rt.user_id, cid), be.prompts[0]["session"]
+        host.submit_handoff(rt.user_id, "改成红色", task_id=cid)
+        await host.stop_task(rt.user_id, cid, source="voice")
+        r = host.submit_handoff(rt.user_id, "算了，改成蓝色", task_id=cid)       # while the agent is still winding down
+        assert r["status"] == "accepted" and r["task_id"] != cid
+        await until(lambda: len(be.prompts) == 2)
+        text = be.prompts[1]["text"]
+        assert be.prompts[1]["session"] == sid and "算了，改成蓝色" in text and "改成红色" not in text
+        assert [s.state for s in b.steers] == ["dropped", "applied"]
+        await until(lambda: host.get_task(rt.user_id, cid).status == "cancelled")
+        assert _results(rt) == [] and host.get_task(rt.user_id, r["task_id"]).status == "running"
+        await host.shutdown()
+
+    asyncio.run(run())
+
+
+def test_work_that_ends_with_a_page_and_a_waiting_change_gets_one_more_turn_not_a_replacement(tmp_path):
+    async def run():
+        rt, host, hub, be, _ = canvas_stack(tmp_path)
+        cid = await make_canvas(rt, host, be, TITLES, ready=2)
+        b, sid = host.canvas_board(rt.user_id, cid), be.prompts[0]["session"]
+        host.submit_handoff(rt.user_id, "最后加一页总结", task_id=cid)
+        _page(be, 3, "暗反应")                       # the last page and the end of the turn, before anyone looked
+        be.finish(sid, "done")
+        await until(lambda: len(be.prompts) == 2)
+        assert be.prompts[1]["replace"] is False and not be.cancels and "最后加一页总结" in be.prompts[1]["text"]
+        assert host.get_task(rt.user_id, cid).status == "completed" and _results(rt) == [("completed", cid)]
+        assert b.steers[0].state == "applied" and b.pages[2].ready and b.run == 2
+        await asyncio.sleep(0.1)
+        assert len(be.prompts) == 2
+        await host.shutdown()
+
+    asyncio.run(run())
+
+
+class _SlowBackend(FakeBackend):
+    """A backend whose session setup, and whose taking of an instruction, last until the test lets them go."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.opened, self.accepting = asyncio.Event(), asyncio.Event()
+        self.opened.set(), self.accepting.set()
+        self.fail_open = False
+
+    async def create_session(self, cwd=None):
+        await self.opened.wait()
+        if self.fail_open:
+            raise RuntimeError("no session")
+        return await super().create_session(cwd)
+
+    async def prompt(self, session, text, *, replace=False):
+        await self.accepting.wait()
+        return await super().prompt(session, text, replace=replace)
+
+
+def _begin(rt, host):
+    return host.submit_handoff(rt.user_id, "讲讲光合作用", title="Deck", deliverable="canvas")["canvas_id"]
+
+
+def test_a_change_before_the_task_started_goes_in_with_its_instruction(tmp_path, monkeypatch):
+    async def run():
+        monkeypatch.setattr("canvas_fakes.FakeBackend", _SlowBackend)
+        rt, host, hub, be, _ = canvas_stack(tmp_path / "setup")
+        be.opened.clear()
+        cid = _begin(rt, host)
+        b = host.canvas_board(rt.user_id, cid)
+        # the user changes their mind while the agent's session is being set up. Even "drop what you are doing"
+        # has nothing to drop yet, and must not open a second session next to the first
+        r1 = host.submit_handoff(rt.user_id, "做成深色的", task_id=cid, replace=True)
+        r2 = host.submit_handoff(rt.user_id, "只要三页", task_id=cid)
+        assert r1["status"] == r2["status"] == "accepted" and r1["task_id"] == r2["task_id"] == cid
+        assert [s.state for s in b.steers] == ["pending", "pending"] and "not started" in r1["note"]
+        await asyncio.sleep(0.05)
+        assert not be.prompts and not be.sessions_
+        be.opened.set()
+        await until(lambda: be.prompts)
+        await asyncio.sleep(0.1)
+        assert len(be.sessions_) == 1 and len(be.prompts) == 1 and not be.cancels      # one session, one turn
+        text = be.prompts[0]["text"]
+        assert be.prompts[0]["replace"] is False and "讲讲光合作用" in text and "manifest.json" in text
+        assert text.index("Before you began") < text.index("1. 做成深色的") < text.index("2. 只要三页")
+        assert [(s.state, s.task_id) for s in b.steers] == [("applied", cid), ("applied", cid)]
+        assert host.get_task(rt.user_id, cid).status == "running" and b.active_task == cid
+        await host.shutdown()
+
+        # it comes while the instruction is on its way: too late to go in with it, carried out right after
+        rt, host, hub, be, _ = canvas_stack(tmp_path / "sending")
+        be.accepting.clear()
+        cid = _begin(rt, host)
+        b = host.canvas_board(rt.user_id, cid)
+        await until(lambda: be.sessions_)
+        await asyncio.sleep(0.05)
+        r = host.submit_handoff(rt.user_id, "做成深色的", task_id=cid)
+        assert r["task_id"] == cid and b.steers[0].state == "pending" and not be.prompts
+        be.accepting.set()
+        await until(lambda: len(be.prompts) == 2)
+        assert "Before you began" not in be.prompts[0]["text"] and "做成深色的" in be.prompts[1]["text"]
+        assert be.prompts[1]["replace"] is True and be.prompts[1]["session"] == be.prompts[0]["session"]
+        assert len(be.sessions_) == 1 and b.steers[0].state == "applied" and b.steers[0].task_id == b.active_task != cid
+        await host.shutdown()
+
+    asyncio.run(run())
+
+
+def test_a_task_stopped_or_failed_before_it_started_takes_its_waiting_changes_with_it(tmp_path, monkeypatch):
+    async def run():
+        monkeypatch.setattr("canvas_fakes.FakeBackend", _SlowBackend)
+        for name, end in (("stopped", "cancelled"), ("failed", "failed")):
+            rt, host, hub, be, _ = canvas_stack(tmp_path / name, canvas={"steer": {"boundary_wait_s": 0.1}})
+            be.opened.clear()
+            cid = _begin(rt, host)
+            b = host.canvas_board(rt.user_id, cid)
+            host.submit_handoff(rt.user_id, "做成深色的", task_id=cid)
+            assert b.steers[0].state == "pending"
+            if name == "stopped":
+                assert (await host.stop_task(rt.user_id, cid, source="voice"))["status"] == "stopped"
+                assert b.steers[0].state == "dropped"
+            else:
+                be.fail_open = True
+            be.opened.set()
+            await until(lambda: host.get_task(rt.user_id, cid).status == end)
+            await asyncio.sleep(0.3)                 # past boundary_wait_s: no timer is left to start it later
+            assert b.steers[0].state == "dropped" and not be.prompts, name
+            assert host.get_task(rt.user_id, cid).status == end and b.active_task == cid, name
+            await host.shutdown()
+
+    asyncio.run(run())
+
+
+class _NativeBackend(_SlowBackend):
     """A backend that reads change requests between its own steps."""
 
     def __init__(self) -> None:
@@ -177,6 +334,20 @@ def test_a_backend_that_takes_changes_itself_is_not_cancelled(tmp_path, monkeypa
         assert len(be.steered) == 1 and be.steered[0][0] == be.prompts[0]["session"] and be.steered[0][2] == 1
         assert "标题改成蓝色" in be.steered[0][1] and 'page-1.html "是什么"' in be.steered[0][1]
         assert b.steers[0].state == "applied" and len(be.prompts) == 1 and not be.cancels
+        await host.shutdown()
+
+        # before its session exists there is nobody to hand the request to: it goes in with the instruction
+        rt, host, hub, be, _ = canvas_stack(tmp_path / "setup")
+        be.opened.clear()
+        cid = _begin(rt, host)
+        b = host.canvas_board(rt.user_id, cid)
+        host.submit_handoff(rt.user_id, "做成深色的", task_id=cid)
+        assert not be.steered and b.steers[0].state == "pending"
+        be.opened.set()
+        await until(lambda: be.prompts)
+        assert "1. 做成深色的" in be.prompts[0]["text"] and not be.steered and b.steers[0].state == "applied"
+        host.submit_handoff(rt.user_id, "只要三页", task_id=cid)                 # running now: handed over
+        assert [(x[0], x[2]) for x in be.steered] == [(be.prompts[0]["session"], 2)] and len(be.prompts) == 1
         await host.shutdown()
 
     asyncio.run(run())

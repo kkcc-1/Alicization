@@ -8,11 +8,16 @@ so by default the change waits for the page boundary: the moment the page being 
 What the host does with it (``AgentTaskHost``; this module holds the wording and the waiting):
 
 * no task is working on the canvas: one more turn in its session, right away;
+* a task was accepted but its agent has not been given the instruction yet (the session is still being set up):
+  the request goes in with that instruction (``fold_instruction``). There is no turn to replace yet;
 * a task is working: the request goes onto the board as ``pending`` (the panel shows it); at the next finished
   page, after ``steer.boundary_wait_s`` at the latest, or at once when the user asked to replace, every pending
   request is put into one instruction and the turn is replaced with it. The replaced turn announces nothing;
 * the backend takes changes itself (``capabilities().steering == "native"``): it is handed the request and
   nothing is cancelled.
+
+A task the user stopped, or one that failed, takes its waiting requests with it: nothing starts work again behind
+the user's back. A request made after the stop is a new wish and gets its turn.
 
 The instruction tells the agent what it must not redo: the finished pages are listed, and only what the request
 is about may change. Whether a page changed is not taken on the agent's word: the directory watcher publishes a
@@ -76,6 +81,16 @@ def wrap_instruction(board: Board, steers: list[Steer], screen: dict[str, Any] |
     return "\n".join(out)
 
 
+def fold_instruction(instruction: str, steers: list[Steer]) -> str:
+    """``instruction`` of a turn that has not begun, with the change requests that came in the meantime."""
+    asked = [s.text for s in steers if s.text]
+    if not asked:
+        return instruction
+    lines = ["[Canvas] Before you began, the user added the following. It wins where it disagrees with the above; "
+             "a later line wins over an earlier one:"]
+    return instruction + "\n\n" + "\n".join(lines + [f"{i}. {t}" for i, t in enumerate(asked, 1)])
+
+
 @dataclass
 class _Waiting:
     """What goes with the pending requests of one canvas until they are carried out."""
@@ -119,4 +134,4 @@ class SteerInbox:
             self.take(key)
 
 
-__all__ = ["MODES", "SteerInbox", "wrap_instruction"]
+__all__ = ["MODES", "SteerInbox", "fold_instruction", "wrap_instruction"]

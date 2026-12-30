@@ -894,6 +894,8 @@ class AgentTaskHost:
             self._persist_task(owner_id, t_c)
             return
         note = self._prompt_note_for(backend.name)
+        if t.meta.get("canvas_id") and self.canvas is not None:
+            instruction = self._canvas_fold_steers(owner_id, t, instruction)
         full_instruction = f"{note}\n\n{instruction}" if note else instruction
         try:
             prompt_kw: dict[str, Any] = {}
@@ -935,6 +937,8 @@ class AgentTaskHost:
         self._persist_task(owner_id, t)
         for ev in self._orphans.pop(f"{bkey}:{job}", []):
             self._on_backend_event(bkey, ev)
+        if t is not None and t.meta.get("canvas_id") and self.canvas is not None:
+            self._canvas_started(owner_id, t, backend)
 
     def _ensure_pump(self, owner_id: str, backend: Any, bkey: str, sess_obj: Any, sess_id: str) -> None:
         key = (bkey, sess_id)
@@ -1187,6 +1191,7 @@ class AgentTaskHost:
                     },
                 },
 )
+            self._canvas_drop_steers(owner_id, t)
 
     def _emit_result_or_permission(self, owner_id: str, item: dict[str, Any]) -> None:
         st = self._owner(owner_id)
@@ -1290,20 +1295,32 @@ class AgentTaskHost:
             if self._canvas_loops.get(key) is asyncio.current_task():
                 self._canvas_loops.pop(key, None)
 
-    def _canvas_apply(self, owner_id: str, canvas_id: str, res: Any) -> list[Any]:
+    def _canvas_apply(self, owner_id: str, canvas_id: str, res: Any, *, boundary: bool = True) -> list[Any]:
+        """Publish what a scan found. ``boundary``: a page finished now is the moment waiting change requests are
+        carried out (not so for the last scan of a turn that is over: ``_canvas_turn_over`` decides then)."""
         b = self.canvas.get(owner_id, canvas_id)
         before = b.revision if b is not None else -1
         pages = self.canvas.apply(owner_id, canvas_id, res)
         if b is not None and b.revision != before:
             self._notify_canvas(owner_id, canvas_id)
-        if pages:
-            self._canvas_pages_published(owner_id, canvas_id, pages)
+        if pages and boundary:
+            self._canvas_boundary(owner_id, canvas_id)
         return pages
 
-    def _canvas_pages_published(self, owner_id: str, canvas_id: str, pages: list[Any]) -> None:
-        """A page was just finished: the boundary a pending change request waits for."""
+    def _canvas_live(self, owner_id: str, canvas_id: str) -> Task | None:
+        """The newest task at work on a canvas that nobody stopped or replaced, or None."""
+        st = self._owners.get(owner_id)
+        live = [t for t in st.ledger.tasks(active_only=True)
+                if t.meta.get("canvas_id") == canvas_id and not t.meta.get("stop_requested")] if st is not None else []
+        return live[-1] if live else None
+
+    def _canvas_boundary(self, owner_id: str, canvas_id: str) -> None:
+        """A page was just finished, or the wait for one ran out: the pending change requests are carried out now,
+        if a turn is there to be changed. A task that was stopped is left alone; one whose agent has not been given
+        its instruction yet takes them along with it (``_canvas_fold_steers``)."""
         b = self.canvas.get(owner_id, canvas_id)
-        if b is not None and b.pending_steers():
+        cur = self._canvas_live(owner_id, canvas_id)
+        if b is not None and b.pending_steers() and cur is not None and cur.meta.get("job_ref"):
             self._canvas_apply_steers(owner_id, canvas_id)
 
     def _canvas_steer(self, owner_id: str, existing: Task, backend: Any, text: str, *, replace: bool,
@@ -1314,36 +1331,75 @@ class AgentTaskHost:
         b = self.canvas.get(owner_id, cid)
         if b is None:
             return {"status": "not_found", "error": f"unknown canvas {cid!r}"}
-        st = self._owner(owner_id)
         key = (owner_id, cid)
         s = b.add_steer(text, self.clock())
         w = self._canvas_steers.note(key, anchor=existing.task_id, screen=screen, title=title, origin_turn=origin_turn,
                                      origin_session=origin_session, batch_id=batch_id)
-        active = [t for t in st.ledger.tasks(active_only=True) if t.meta.get("canvas_id") == cid]
-        native = getattr(backend, "enqueue_steer", None)
-        if active and native is not None and backend.capabilities().steering == "native":
-            # the backend reads change requests between its own steps: nothing is cancelled
-            self._canvas_steers.take(key)
-            native(active[-1].meta.get("session_id"), self.canvas.steer_instruction(owner_id, cid, [s], screen), seq=s.seq)
-            b.mark_steers([s.seq], "applied", self.clock(), task_id=active[-1].task_id)
-            self.canvas.save(b)
-            self._notify_canvas(owner_id, cid)
-            return {"status": "accepted", "task_id": active[-1].task_id, "canvas_id": cid, "backend": backend.name,
-                    "note": "the change was handed to the running task"}
-        if not active or replace or self.canvas.cfg["steer"]["mode"] == "now":
+        cur = self._canvas_live(owner_id, cid)
+        if cur is None:
+            # nothing is at work on it (at most a turn on its way out): one more turn in its session, right away
             return self._canvas_apply_steers(owner_id, cid) or {"status": "error", "error": "nothing to apply"}
+        out = {"status": "accepted", "task_id": cur.task_id, "canvas_id": cid, "backend": backend.name}
+        if not cur.meta.get("job_ref"):
+            # its agent has not been given the instruction yet (the session is being set up): there is no turn to
+            # replace and no second session to open; the request goes in with the instruction
+            note = "the task has not started yet: the change goes in with what it was asked to make"
+        elif self._canvas_hand_steers(owner_id, cid, cur, backend):
+            return {**out, "note": "the change was handed to the running task"}
+        elif replace or self.canvas.cfg["steer"]["mode"] == "now":
+            return self._canvas_apply_steers(owner_id, cid) or {"status": "error", "error": "nothing to apply"}
+        else:
+            w.timers.append(self._spawn(self._canvas_steer_wait(owner_id, cid, s.seq)))
+            note = "the change is applied when the page being written is finished; finished pages are kept"
         self.canvas.save(b)
         self._notify_canvas(owner_id, cid)
-        w.timers.append(self._spawn(self._canvas_steer_wait(owner_id, cid, s.seq)))
-        return {"status": "accepted", "task_id": active[-1].task_id, "canvas_id": cid, "backend": backend.name,
-                "note": "the change is applied when the page being written is finished; finished pages are kept"}
+        return {**out, "note": note}
+
+    def _canvas_hand_steers(self, owner_id: str, canvas_id: str, task: Task, backend: Any) -> bool:
+        """A backend that reads change requests between its own steps is handed the pending ones: nothing is
+        cancelled. False when ``backend`` is not such a backend (or the task has no session to hand them to)."""
+        native = getattr(backend, "enqueue_steer", None)
+        sid = task.meta.get("session_id")
+        b = self.canvas.get(owner_id, canvas_id)
+        if native is None or not sid or b is None or backend.capabilities().steering != "native":
+            return False
+        pend = b.pending_steers()
+        w = self._canvas_steers.take((owner_id, canvas_id))
+        for s in pend:
+            native(sid, self.canvas.steer_instruction(owner_id, canvas_id, [s], w.screen), seq=s.seq)
+        b.mark_steers([s.seq for s in pend], "applied", self.clock(), task_id=task.task_id)
+        self.canvas.save(b)
+        self._notify_canvas(owner_id, canvas_id)
+        return True
+
+    def _canvas_fold_steers(self, owner_id: str, task: Task, instruction: str) -> str:
+        """Change requests that came before the task's agent was given its instruction go in with it."""
+        from alicization.harness.canvas.steer import fold_instruction
+        cid = task.meta["canvas_id"]
+        b = self.canvas.get(owner_id, cid)
+        pend = b.pending_steers() if b is not None else []
+        if not pend:
+            return instruction
+        self._canvas_steers.take((owner_id, cid))
+        b.mark_steers([s.seq for s in pend], "applied", self.clock(), task_id=task.task_id)
+        self.canvas.save(b)
+        self._notify_canvas(owner_id, cid)
+        return fold_instruction(instruction, pend)
+
+    def _canvas_started(self, owner_id: str, task: Task, backend: Any) -> None:
+        """The task's agent has its instruction now. A change request that came while it was being sent could not
+        go in with it: it is carried out at once (the turn has only just begun, nothing is lost)."""
+        cid = task.meta["canvas_id"]
+        b = self.canvas.get(owner_id, cid)
+        if b is not None and b.pending_steers() and not self._canvas_hand_steers(owner_id, cid, task, backend):
+            self._canvas_apply_steers(owner_id, cid)
 
     async def _canvas_steer_wait(self, owner_id: str, canvas_id: str, seq: int) -> None:
         """No page boundary came in time: the change is not kept waiting any longer."""
         await asyncio.sleep(float(self.canvas.cfg["steer"]["boundary_wait_s"]))
         b = self.canvas.get(owner_id, canvas_id)
         if b is not None and any(s.seq == seq for s in b.pending_steers()):
-            self._canvas_apply_steers(owner_id, canvas_id)
+            self._canvas_boundary(owner_id, canvas_id)
 
     def _canvas_apply_steers(self, owner_id: str, canvas_id: str) -> dict[str, Any] | None:
         """Carry out every pending change request of a canvas in one turn of its session: replacing the turn
@@ -1354,31 +1410,46 @@ class AgentTaskHost:
             return None
         st = self._owner(owner_id)
         w = self._canvas_steers.take((owner_id, canvas_id))
-        running = any(t.meta.get("canvas_id") == canvas_id for t in st.ledger.tasks(active_only=True))
+        # the turn goes into the canvas's session: that of the newest of its tasks that has one
+        known = [t for t in (st.ledger.get(i) for i in reversed(b.task_ids)) if t is not None]
+        anchor = next((t for t in known if t.meta.get("session_id")), None) or st.ledger.get(w.anchor) \
+            or (known[0] if known else None)
+        text = self.canvas.steer_instruction(owner_id, canvas_id, pend, w.screen)
+        if anchor is not None and not anchor.meta.get("session_id"):
+            text = f"{text}\n\n{self.canvas.contract()}"   # a new session: it never heard how pages are to be written
         r = self.submit_handoff(
-            owner_id, self.canvas.steer_instruction(owner_id, canvas_id, pend, w.screen), title=w.title,
-            task_id=w.anchor or canvas_id, replace=running, origin_turn=w.origin_turn, origin_session=w.origin_session,
-            batch_id=w.batch_id, _steered=True)
+            owner_id, text, title=w.title, task_id=anchor.task_id if anchor is not None else canvas_id,
+            replace=self._canvas_running(owner_id, canvas_id), origin_turn=w.origin_turn,
+            origin_session=w.origin_session, batch_id=w.batch_id, _steered=True)
         ok = r.get("status") in ("accepted", "queued")
-        b.mark_steers([s.seq for s in pend], "applied" if ok else "failed", self.clock(), task_id=r.get("task_id"))
+        b.mark_steers([s.seq for s in pend], "applied" if ok else "dropped", self.clock(), task_id=r.get("task_id"))
         self.canvas.save(b)
         self._notify_canvas(owner_id, canvas_id)
         return r
 
+    def _canvas_drop_steers(self, owner_id: str, task: Task | None) -> None:
+        """``task`` was stopped or failed: change requests still waiting on its canvas are not started behind the
+        user's back, and no timer is left to do it later."""
+        cid = task.meta.get("canvas_id") if (task is not None and self.canvas is not None) else None
+        b = self.canvas.get(owner_id, cid) if cid else None
+        if b is None:
+            return
+        self._canvas_steers.take((owner_id, cid))
+        if b.mark_steers([s.seq for s in b.pending_steers()], "dropped", self.clock()):
+            self.canvas.save(b)
+            self._notify_canvas(owner_id, cid)
+
     def _canvas_turn_over(self, owner_id: str, task: Task, ok: bool) -> None:
-        """A canvas task's turn ended with change requests still waiting (no page was finished after them)."""
+        """A canvas task's turn is over and recorded as such. Change requests still waiting (no page was finished
+        after them): one more turn when the work went on to its end, nothing when it was stopped or failed."""
         cid = task.meta.get("canvas_id") if self.canvas is not None else None
         b = self.canvas.get(owner_id, cid) if cid else None
-        if b is None or not b.pending_steers() or task.meta.get("stop_requested") == "replace":
+        if b is None or task.meta.get("stop_requested") == "replace":
             return                                     # (replaced: the requests travel with the turn that replaced it)
-        if ok:
-            self._canvas_apply_steers(owner_id, cid)   # the work went on to its end: now the change, as one more turn
-            return
-        # stopped by the user or failed: the change is not started behind their back
-        self._canvas_steers.take((owner_id, cid))
-        b.mark_steers([s.seq for s in b.pending_steers()], "dropped", self.clock())
-        self.canvas.save(b)
-        self._notify_canvas(owner_id, cid)
+        if not ok:
+            self._canvas_drop_steers(owner_id, task)
+        elif b.pending_steers():
+            self._canvas_apply_steers(owner_id, cid)
 
     def _canvas_activity(self, owner_id: str, task: Task, kind: str, text: str, tool_status: Any,
                          details: Any) -> None:
@@ -1402,7 +1473,7 @@ class AgentTaskHost:
         if not cid:
             return None
         try:
-            self._canvas_apply(owner_id, cid, self.canvas.scan_io(owner_id, cid, final=True))
+            self._canvas_apply(owner_id, cid, self.canvas.scan_io(owner_id, cid, final=True), boundary=False)
         except Exception:  # noqa: BLE001
             log.exception("final canvas scan failed for %s", cid)
         b = self.canvas.get(owner_id, cid)
@@ -1473,6 +1544,7 @@ class AgentTaskHost:
                 return {"status": "dismissed", "task_id": task_id, "task_status": t.status}
             return {"status": "already_finished", "task_id": task_id, "task_status": t.status}
         st.ledger.update(task_id, stop_requested=source)
+        self._canvas_drop_steers(owner_id, t)        # (whichever way the stop goes from here)
         job_ref = t.meta.get("job_ref")
         sid = t.meta.get("session_id")
         if not job_ref:
@@ -1669,5 +1741,6 @@ class AgentTaskHost:
             with contextlib.suppress(Exception):
                 await self.registry.close()
         if self.canvas is not None:
+            self._canvas_steers.close()
             self.canvas.close()
         self.store.close()

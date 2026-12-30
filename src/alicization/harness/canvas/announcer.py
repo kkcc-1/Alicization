@@ -17,8 +17,12 @@ A line is queued at the moment it may be spoken, never kept for later: one that 
 and written again from the board as it is then. One the user heard any part of counts as said.
 
 Time here is the conversation's clock (the floor's ``now``), never a board's timestamps: boards are stamped by the
-process-wide host, whose clock is another one. ``observe`` is what notices, on the conversation's clock, that a
-task began or that something new was finished.
+process-wide host, whose clock is another one. ``observe`` is what notices, on the conversation's clock, that work
+began or that something new was finished.
+
+The limits count per run of a canvas (``Board.run``): from the moment work begins on it until that work ends. A
+change the user asks for mid-way replaces the task but not the run, so it neither restarts the count nor the wait
+before the first line; what the board says was finished in an earlier run is not news.
 """
 
 from __future__ import annotations
@@ -49,8 +53,8 @@ INSTRUCTION = {
 
 @dataclass
 class _Track:
-    """What has been said about one canvas during its current task."""
-    task: str | None = None
+    """What has been said about one canvas during one run of work on it."""
+    run: int = 0
     started_at: float = 0.0
     last_at: float = float("-inf")
     news_at: float = float("-inf")           # when a milestone was last seen to appear
@@ -71,18 +75,19 @@ class ProgressAnnouncer:
         self._last_any = float("-inf")
 
     def observe(self, boards: list[Board], now: float) -> None:
-        """Look at the boards (every harness poll, whoever has the floor): a task that began starts its clock, a
+        """Look at the boards (every harness poll, whoever has the floor): work that began starts its clock, a
         milestone that appeared is noted as news of this moment."""
         for b in boards:
             if b.status not in ACTIVE:
                 continue
             ids = {m.mid for m in b.milestones if m.kind in NEWS}
             t = self._tracks.get(b.canvas_id)
-            if t is None or t.task != b.active_task:
-                # a new task on this canvas (the first one, or a change to it): what earlier tasks did is not news
-                t = self._tracks[b.canvas_id] = _Track(task=b.active_task, started_at=now, seen=set(ids),
-                                                       mentioned=set(ids))
-            elif ids - t.seen:
+            if t is None or t.run != b.run:
+                # a run first seen now. What earlier runs finished is not news; what this one already finished is
+                # (a first page can be there before the first look)
+                t = self._tracks[b.canvas_id] = _Track(
+                    run=b.run, started_at=now, mentioned={m.mid for m in b.milestones if m.run < b.run})
+            if ids - t.seen:
                 t.seen |= ids
                 t.news_at = now
 
@@ -146,9 +151,9 @@ class ProgressAnnouncer:
                 t.last_at = self._last_any = now
 
     def on_terminal(self, canvas_id: str, queue: NotificationQueue) -> None:
-        """The canvas's task ended: its result is what is said now, not a progress line still waiting."""
+        """The canvas's task ended: its result is what is said now, not a progress line still waiting. (What was
+        said stays on record: a task that ends is not always the end of the run.)"""
         queue.drop(lambda n: n.kind == KIND and n.meta.get("canvas_id") == canvas_id, reason="task_ended")
-        self._tracks.pop(canvas_id, None)
 
 
 __all__ = ["INSTRUCTION", "KIND", "ProgressAnnouncer"]
