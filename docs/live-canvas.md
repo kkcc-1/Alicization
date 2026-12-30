@@ -153,7 +153,7 @@ The canvas adds six event types to the existing `/ws` connection. There is no HT
 
 | Direction | Event | Fields |
 | :--- | :--- | :--- |
-| server → page | `canvas.boards` | `boards: [{canvas_id, revision, status, title, pages: [{index, id, title, rev, ready}], plan, steers, ...}]`. Sent whenever a board changes. |
+| server → page | `canvas.boards` | `boards: [{canvas_id, revision, status, title, pages: [{index, id, title, rev, ready}], plan, steers, ...}]`. Sent whenever a board changes, and first when the session has named its user (`session.update.user_id`) or the user has begun to talk; a socket that has only just connected gets no list. |
 | page → server | `canvas.fetch` | `canvas_id, page, rev, id` |
 | server → page | `canvas.page` | `canvas_id, page, rev, id, html`, or `canvas_id, page, rev, id, missing: true` |
 | server → page | `canvas.view` | `canvas_id, page?, step?, visible?, reason, seq`. `reason` is `lecture`, `tool` or `command`. `seq` counts the views of a session. |

@@ -298,9 +298,11 @@ class Lecture:
         """The reply that carried the last beat is over. ``completed``: it played to its end. ``heard``: any of
         it reached the user. ``spoken``: the sentences that played in full."""
         cur = self.cur
-        if cur is None or self.state not in ("speaking", "paused"):
+        if cur is None or self.state in ("idle", "done"):
             return
-        held = self.state == "paused"                 # the user said stop while it was on: the cursor still moves
+        # (not only while "speaking": the user may have said stop while it was on, and go on before it was over.
+        # The caller knows which beat is out; the cursor moves by what became of it in every case)
+        held = self.state == "paused"
         if cur.asking:
             cur.asking = False
             if heard:

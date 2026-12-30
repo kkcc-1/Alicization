@@ -859,3 +859,112 @@ def test_a_stop_the_reply_acted_on_before_its_words_were_known_is_the_walkthroug
         await host.shutdown()
 
     asyncio.run(run())
+
+
+CANCELLABLE = {"stale_results": {"stop_phrases": True, "stop_agent": "all", "cancel_phrases": True}}
+
+
+def test_a_page_command_in_words_that_also_take_a_request_back_cancels_nothing(tmp_path):
+    async def run():
+        rt, host, hub, be, floor, cid = await _deck(tmp_path, ready=2, done=False, origin_turn="t1", harness=CANCELLABLE)
+        cs, ctl = rt.canvas_session, _Ctl(rt)
+        search = rt.ledger.create("web_search", "叶绿体", status="running", origin_turn="t2")   # asked a turn ago
+        rt.on_canvas_state({"canvas_id": cid, "page": 1, "visible": True, "seq": 1})
+        # 「このページいらない」: to the canvas, "remove this page"; to the harness, the words of someone who takes
+        # their request back. With the canvas on screen it is the page that is meant
+        ctl._harness_check_stop("t3", "このページいらない", "transcript")
+        assert rt.stop_of("t3") is None and not be.cancels
+        assert cs.on_command("t3", "このページいらない")["action"] == "delete"
+        verdicts = rt.on_user_turn_settled(turn_id="t3", text="このページいらない", launched=[], spoke=True)
+        await asyncio.sleep(0.05)
+        task = host.get_task(rt.user_id, cid)
+        assert verdicts == {search: "keep"} and not rt.ledger.get(search).meta.get("dismissed")
+        assert task.status == "running" and not be.cancels and not task.meta.get("stop_requested")
+        await host.shutdown()
+
+    asyncio.run(run())
+
+
+def test_a_stop_of_the_walkthrough_in_words_that_also_take_a_request_back_cancels_nothing(tmp_path):
+    async def run():
+        rt, host, hub, be, floor, cid = await _deck(tmp_path, ready=2, done=False, origin_turn="t1", harness=CANCELLABLE)
+        cs, ctl = rt.canvas_session, _Ctl(rt)
+        search = rt.ledger.create("web_search", "叶绿体", status="running", origin_turn="t2")
+        cs.control("present", 1)
+        _speaking(rt, cs.lecture_tick())
+        floor.user_speaks()
+        ctl._harness_check_stop("t3", "もういい", "transcript")
+        assert cs.lecture.state == "paused" and rt.stop_of("t3") is None and not be.cancels
+        verdicts = rt.on_user_turn_settled(turn_id="t3", text="もういい", launched=[], spoke=True)
+        await asyncio.sleep(0.05)
+        assert verdicts == {search: "keep"} and not rt.ledger.get(search).meta.get("dismissed")
+        assert host.get_task(rt.user_id, cid).status == "running" and not be.cancels
+        await host.shutdown()
+
+    asyncio.run(run())
+
+
+def test_the_same_words_with_no_canvas_to_mean_are_about_the_work_as_ever(tmp_path):
+    async def run():
+        rt, host, hub, be, floor, cid = await _deck(tmp_path, ready=2, done=False, origin_turn="t1", harness=CANCELLABLE)
+        ctl = _Ctl(rt)
+        search = rt.ledger.create("web_search", "叶绿体", status="running", origin_turn="t2")
+        # nothing of the canvas is on screen and no walkthrough is on: a request taken back is a request taken back
+        ctl._harness_check_stop("t3", "このページいらない", "transcript")
+        assert rt.stop_of("t3") is not None
+        await until(lambda: host.get_task(rt.user_id, cid).status in ("stopping", "cancelled"))
+        rt2, host2, hub2, be2, floor2, cid2 = await _deck(tmp_path / "b", ready=2, done=False, origin_turn="t1",
+                                                          harness={"stale_results": {"cancel_phrases": True}})
+        search = rt2.ledger.create("web_search", "叶绿体", status="running", origin_turn="t2")
+        assert rt2.on_user_turn_settled(turn_id="t3", text="もういい", launched=[], spoke=True) == {search: "cancel"}
+        await host.shutdown()
+        await host2.shutdown()
+
+    asyncio.run(run())
+
+
+def test_a_point_still_being_said_when_she_was_held_and_told_to_go_on_is_settled_all_the_same(tmp_path):
+    async def run():
+        rt, host, hub, be, floor, cid = await _deck(tmp_path)
+        cs = rt.canvas_session
+        cs.control("present", 1)
+        n = _speaking(rt, cs.lecture_tick())                             # page 1, point 1 is being said
+        assert _at(n) == (1, 1)
+        # held and told to go on before the reply that carries the point is over
+        cs.control("pause")
+        assert cs.control("resume")["status"] == "ok"
+        floor.t += 5.0
+        assert cs.lecture_tick() is None and cs._beat == n.notification_id      # nothing new while it is out
+        _settle(rt, n, completed=True)                                   # ... and it was said to its end
+        floor.t += 5.0
+        n2 = cs.lecture_tick()
+        assert _at(n2) == (1, 2), "the point that was said is not said again"
+
+        # the same with a point that was cut short: where it got to is kept
+        _speaking(rt, n2)
+        cs.control("pause")
+        cs.control("resume")
+        assert cs.lecture_tick() is None
+        _settle(rt, n2, completed=False, spoken="叶绿体就在叶子的细胞里。")
+        _answered(floor, 10.0)
+        n3 = cs.lecture_tick()
+        assert n3.meta["beat"] == "resume" and _at(n3) == (1, 2)
+        assert n3.envelope["payload"]["said"] == "叶绿体就在叶子的细胞里。"
+        await host.shutdown()
+
+    asyncio.run(run())
+
+
+def test_naming_the_user_sends_their_boards_also_when_the_server_took_the_session_for_them_already(tmp_path):
+    async def run():
+        rt, host, hub, be, floor, cid = await _deck(tmp_path)
+        ctl, changed = _Ctl(rt), []
+        rt.add_listener(changed.append)
+        assert not getattr(ctl, "_canvas_whose", False)
+        assert ctl.on_session_user(rt.user_id)["status"] == "unchanged"     # (a new id would send them anyway)
+        assert ctl._canvas_whose and changed == ["canvas"]
+        ctl.on_session_user(rt.user_id)
+        assert changed == ["canvas"]                                        # said once: nothing is sent again for it
+        await host.shutdown()
+
+    asyncio.run(run())

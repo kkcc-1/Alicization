@@ -1349,6 +1349,17 @@ class AgentTaskHost:
                 if t.meta.get("canvas_id") == canvas_id and not t.meta.get("stop_requested")] if st is not None else []
         return live[-1] if live else None
 
+    def _canvas_task_now(self, owner_id: str, t: Task, source: str) -> Task | None:
+        """Asked to stop the finished task ``t``: the task to stop instead, if ``t`` stands for a canvas that
+        another task is at work on. The reply model and the user know a canvas by its id, which is the id of its
+        first task; a change is carried out by a later task whose id they are never shown. (The panel names tasks
+        one by one: there a finished row is a finished row.)"""
+        cid = t.meta.get("canvas_id")
+        if self.canvas is None or source == "panel" or not t.done or not cid or t.task_id != cid:
+            return None
+        live = self._canvas_live(owner_id, cid)
+        return live if live is not None and live.task_id != t.task_id else None
+
     def _canvas_boundary(self, owner_id: str, canvas_id: str) -> None:
         """A page was just finished, or the wait for one ran out: the pending change requests are carried out now,
         if a turn is there to be changed. A task that was stopped is left alone; one whose agent has not been given
@@ -1575,6 +1586,9 @@ class AgentTaskHost:
         t = st.ledger.get(task_id)
         if t is None:
             return {"status": "not_found", "task_id": task_id}
+        live = self._canvas_task_now(st.owner_id, t, source)     # harness/canvas
+        if live is not None:
+            return {**await self.stop_task(owner_id, live.task_id, source), "canvas_id": t.task_id}
         if t.done:
             # Remove any buffered undelivered result for this task
             before = len(st.pending_results)

@@ -2083,6 +2083,9 @@ class HarnessRuntime:
             return {}
         from alicization.turn.followup import classify_followup
         label = classify_followup(text) if text else None
+        cs = getattr(self, "canvas_session", None)
+        if label == "cancel" and cs is not None and cs.took_words(turn_id, text):
+            label = None                              # harness/canvas: said to the canvas, not about this work
         stop = self._stops.get(turn_id) if sc["stop_phrases"] else None
         out: dict[str, str] = {}
         for t in cands:

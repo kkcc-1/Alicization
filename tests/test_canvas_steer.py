@@ -393,3 +393,29 @@ def test_a_change_that_was_waiting_when_the_server_went_down_is_not_kept(tmp_pat
 
     asyncio.run(run())
 
+
+def test_a_canvas_stopped_by_its_id_stops_the_task_that_writes_it_now(tmp_path):
+    async def run():
+        rt, host, hub, be, _ = canvas_stack(tmp_path)
+        cid = await make_canvas(rt, host, be, TITLES)
+        sid = be.prompts[0]["session"]
+        be.finish(sid, "done")
+        await until(lambda: host.get_task(rt.user_id, cid).status == "completed")
+        r = host.submit_handoff(rt.user_id, "第二页加一张图", task_id=cid)
+        follow = r["task_id"]
+        await until(lambda: len(be.prompts) == 2)
+        assert follow != cid and host.get_task(rt.user_id, follow).status == "running"
+        # the panel names tasks one by one: the first task's row is a finished task, as it was
+        assert (await host.stop_task(rt.user_id, cid, "panel"))["status"] in ("already_finished", "dismissed")
+        assert host.get_task(rt.user_id, follow).status == "running" and not be.cancels
+        # the reply model knows the canvas by its id only (the id of its first task): "stop it" is the work on it
+        s = await host.stop_task(rt.user_id, cid, "voice")
+        assert s["status"] in ("stopping", "stopped") and s["task_id"] == follow and s["canvas_id"] == cid
+        await until(lambda: host.get_task(rt.user_id, follow).status in ("stopping", "cancelled"))
+        assert be.cancels and host.get_task(rt.user_id, cid).status == "completed"
+        # nothing is at work on it any more: the canvas's id means its first task again
+        await until(lambda: host.get_task(rt.user_id, follow).done)
+        assert (await host.stop_task(rt.user_id, cid, "voice"))["status"] in ("already_finished", "dismissed")
+        await host.shutdown()
+
+    asyncio.run(run())

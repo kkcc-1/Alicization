@@ -11,8 +11,9 @@ Client messages (plain JSON next to the protocol, like ``proactive.*``):
   with ``missing: true`` and no ``html`` when that page is not there (any more) as asked for. The page is looked
   up under this conversation's user id only, so one user can never fetch another's canvas.
 
-Server events: ``canvas.boards {boards: [...]}`` - a full snapshot of this user's recent canvases whenever one of
-them changes (the browser keeps the highest ``revision`` per canvas and drops anything older).
+Server events: ``canvas.boards {boards: [...]}`` - a full snapshot of this user's recent canvases, first when it is
+known whose conversation this is (``session.update.user_id``, or the first words of a user who names none), then
+whenever one of them changes (the browser keeps the highest ``revision`` per canvas and drops anything older).
 """
 
 from __future__ import annotations
@@ -85,8 +86,22 @@ class CanvasHooks:
         return bool(h is not None and getattr(h, "canvas_on", False))
 
     async def _canvas_push(self) -> None:
-        if self._canvas_on() and not self.closed:
+        """``canvas.boards``, once it is known whose conversation this is. A socket that has just connected is
+        the anonymous user until its ``session.update`` names one: that user's boards are not this client's, and
+        a browser that comes back after a lost connection would take their list (most often empty) for the news
+        that its own canvases are gone."""
+        if self._canvas_on() and not self.closed and getattr(self, "_canvas_whose", False):
             await self._emit("canvas.boards", **self.harness.canvas_boards())
+
+    def _canvas_user_said(self) -> None:
+        """It is known whose conversation this is: ``session.update`` named the user (also the one the server
+        took it for), or the user began to talk without saying. Their boards go out, also when there are none:
+        the panel waits for them before it speaks of its screen."""
+        if getattr(self, "_canvas_whose", False):
+            return
+        self._canvas_whose = True
+        if self._canvas_on():
+            self.harness._changed("canvas")
 
     def _canvas_attach(self) -> None:
         """Give the conversation's canvas the one object it may read the floor through."""
@@ -132,11 +147,12 @@ class CanvasHooks:
         off, for a "stop" said while she walks the user through the pages."""
         return self._canvas_on() and (bool(self.harness.canvas_cfg["commands"]["enabled"]) or self._canvas_lecture_on())
 
-    def _canvas_lecture_stop(self, turn_id: str, text: str) -> bool:
-        """The user's "stop" while she walks them through the pages is for the walkthrough: it is held, and the
-        work behind it (pages still being made) goes on."""
+    def _canvas_took_words(self, turn_id: str, text: str) -> bool:
+        """Were this turn's words for the canvas and not about the work behind it? The user's "stop" while she
+        walks them through the pages is for the walkthrough: it is held, and the pages still being made go on. A
+        page command is a page command, also in words the harness reads as a request taken back."""
         cs = getattr(self.harness, "canvas_session", None) if self._canvas_on() else None
-        return cs is not None and cs.lecture_stop(turn_id, text)
+        return cs is not None and cs.took_words(turn_id, text)
 
     def _canvas_settle_note(self, r: Any, n: Any) -> None:
         """The reply that carried one of the canvas's own notifications settled (a progress line, a point of a
@@ -161,6 +177,7 @@ class CanvasHooks:
 
     def _canvas_user_text(self, turn_id: str | None, text: str | None) -> None:
         """A user turn's words at commit: the fallback for a brain whose reply started before they were known."""
+        self._canvas_user_said()        # (a client that talks without naming a user is the one it is taken for)
         cs = getattr(self.harness, "canvas_session", None) if self._canvas_on() else None
         if cs is not None and turn_id and text:
             cs.on_command(turn_id, text)

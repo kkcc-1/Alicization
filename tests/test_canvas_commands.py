@@ -448,3 +448,25 @@ def test_controller_hooks_send_views_run_waiting_deletions_and_serve_pages_by_id
         await host.shutdown()
 
     asyncio.run(run())
+
+
+def test_the_boards_go_to_a_socket_once_it_is_known_whose_it_is(tmp_path):
+    async def run():
+        rt, host, hub, be, _ = canvas_stack(tmp_path)
+        await make_canvas(rt, host, be, ["是什么"])
+        # a socket that has just connected has not said whose conversation it is: nobody's boards go out to it
+        # (a browser that comes back would take them for the news that its own canvases are gone)
+        ctl = _Ctl(rt)
+        await ctl._canvas_push()
+        assert ctl.events == []
+        ctl._canvas_user_said()                              # ``session.update`` named the user
+        await ctl._canvas_push()
+        assert [k for k, _ in ctl.events] == ["canvas.boards"] and len(ctl.events[0][1]["boards"]) == 1
+        # a client that never says: it is whoever the server takes it for from its first words on
+        ctl = _Ctl(rt)
+        ctl._canvas_user_text("t1", "你好")
+        await ctl._canvas_push()
+        assert [k for k, _ in ctl.events] == ["canvas.boards"]
+        await host.shutdown()
+
+    asyncio.run(run())

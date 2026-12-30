@@ -370,7 +370,9 @@ class CanvasSession:
         if self.floor is None or lec.cur is None:
             return None
         cid = lec.cur.canvas_id
-        if lec.state == "speaking":
+        if lec.state == "speaking" or (self._beat and lec.state in ("playing", "waiting")):
+            # (the second: held while a point was being said and told to go on before that reply was over. What
+            # becomes of it still moves the cursor, so nothing new begins until then)
             n = q.get(self._beat)
             if n is not None and n.state not in ("delivered", "undelivered"):
                 return None                          # the beat that is out has not been settled yet
@@ -404,6 +406,14 @@ class CanvasSession:
         pages still being made go on (said once more while it is on hold, the words mean the work itself)."""
         self.on_command(turn_id, text)
         return turn_id in self._stops
+
+    def took_words(self, turn_id: str, text: str) -> bool:
+        """Were this turn's words said to the canvas, and not about the work in the background? A stop that held
+        the walkthrough; or a page command and nothing else, with the canvas on screen. (「このページいらない」
+        removes a page; they are also the words of someone who takes a request back, for which the harness would
+        stop the task that makes the pages.)"""
+        hit = self.on_command(turn_id, text)
+        return turn_id in self._stops or (hit is not None and parse_command(text) is not None)
 
     def _hold_lecture(self, turn_id: str, text: str) -> tuple[str, str, bool] | None:
         """Once per turn: a stop said while the walkthrough is on holds it. Returns (kind, rest, remind) as

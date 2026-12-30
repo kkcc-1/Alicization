@@ -73,8 +73,8 @@ class HarnessHooks:
         for kind in PANEL_EVENTS:
             await self._harness_push(kind)
         if getattr(h, "canvas_on", False):
-            self._canvas_attach()                   # core/canvas_hooks.py
-            await self._harness_push("canvas")      # harness/canvas: this user's boards, if any
+            # core/canvas_hooks.py (the boards go out once it is known whose conversation this is)
+            self._canvas_attach()
 
     async def _harness_close(self) -> None:
         for t in (self._harness_task, self._harness_flush):
@@ -189,6 +189,8 @@ class HarnessHooks:
             return None
         r = self.harness.set_user(user_id)
         self.session.log("harness.user", status=r.get("status"), user_id=r.get("user_id"))
+        if getattr(self.harness, "canvas_on", False):
+            self._canvas_user_said()                # core/canvas_hooks.py: this user's boards, if any
         return r
 
     # ------------------------------------------------------------------ desktop client agents (client_agent.*)
@@ -1450,8 +1452,8 @@ class HarnessHooks:
             from alicization.harness.presence import classify_presence_reply
             if classify_presence_reply(text) in ("defer", "dismiss"):
                 return
-        if getattr(h, "canvas_on", False) and self._canvas_lecture_stop(turn_id, text):
-            return                                  # core/canvas_hooks.py: the stop was for the walkthrough
+        if getattr(h, "canvas_on", False) and self._canvas_took_words(turn_id, text):
+            return                                  # core/canvas_hooks.py: said to the canvas, not about the work
         r = h.on_user_stop(turn_id=turn_id, text=text, prev_turn=self._harness_prev_user_turn(turn_id))
         if worker and h.stop_of(turn_id) is not None:
             # the cascade brain acted on the stop itself: the fixed stop_reply line for a bare stop (no LLM call), or
