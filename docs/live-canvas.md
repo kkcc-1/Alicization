@@ -185,8 +185,9 @@ Pages are written by a model, so the browser treats them as untrusted.
   are not plain page names are skipped.
 - A background agent still asks before it writes, as it does for any task. `auto_allow_scoped_writes: true`
   answers one kind of request without asking: a file write or edit whose every path resolves inside the task's
-  own canvas directory. Shell commands, network access, paths elsewhere and requests whose details are
-  incomplete still ask. With it off, each page write is asked about by voice, which is slow for a deck of
+  own canvas directory. A relative path counts only when the tool call runs in that directory; a call that
+  names a working directory somewhere else is asked about. Shell commands, network access, paths elsewhere and
+  requests whose details are incomplete still ask. With it off, each page write is asked about by voice, which is slow for a deck of
   pages; whether to turn it on is your call, and the overlay ships with it off.
 - The built-in page builder runs no tools. It writes only `manifest.json` and page files into the canvas
   directory it was given.
