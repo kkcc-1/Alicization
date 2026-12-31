@@ -103,6 +103,12 @@ def test_a_sheet_about_html_is_still_a_sheet_and_a_remark_alone_is_no_draft(tmp_
         assert be._is_sheet(sheet) and be._is_sheet("title: T\n") and be._is_sheet("随便几行字\n- 一\n")
         assert not be._is_sheet("好的，这是示意图：\n```html\n<!doctype html><html>") and not be._is_sheet("<!doctype html>")
         assert not be._is_sheet("[HTML]\n<!doctype html><html>") and not be._is_sheet("Title: 剖面\n```html\n<!doctype html>")
+        # a sheet with one heading line, or a block name of the model's own, that names the tags in its lines
+        assert be._is_sheet("title: 网页的结构\n- 根元素 | 写作 <html>，以 </html> 结束\n- 声明 | <!doctype html>\n")
+        assert be._is_sheet("title: 网页的结构\n[overview]\n<html> | 根元素\n<!doctype html> 是声明\n")
+        assert be._is_sheet("[text]\n一个最小的网页：\n<!doctype html>\n<html><body></body></html>\n")     # a sample it shows
+        assert not be._is_sheet("title: 剖面\n<!doctype html>\n<html lang=\"zh\">\n<head>")
+        assert not be._is_sheet("好的：\n  <html>\n<head></head>")
         await be.close()
     asyncio.run(run())
 
@@ -113,6 +119,9 @@ def test_a_sheet_about_html_is_still_a_sheet_and_a_remark_alone_is_no_draft(tmp_
     # one line of a sheet says nothing yet; a label in front of a drawing is not a sheet
     assert not blocks.begins("title: T") and not blocks.begins("[HTML]\n<!doctype html>")
     assert not blocks.begins("[Diagram] 剖面\n<!doctype html>") and not blocks.begins("Title: Cross-section\n```html\n<!doctype html>")
+    # what has come so far starts like a sheet (a draft may be made of it): one heading line, a block, a list line
+    assert blocks.opens("title: T") and blocks.opens("```\n[anything]\n") and blocks.opens("- 一 | 二\n") and blocks.opens("1. 一")
+    assert not blocks.opens("好的，这是示意图：\n") and not blocks.opens("") and not blocks.opens("<!doctype html>")
 
 
 def test_a_failed_turn_is_said_in_the_users_language_whatever_was_put_around_the_request(tmp_path):
@@ -153,6 +162,29 @@ def _sse(*pieces: str, done: bool = True) -> httpx.Response:
     if done:
         lines += ['data: {"choices": [{"delta": {}, "finish_reason": "stop"}]}\n\n', "data: [DONE]\n\n"]
     return httpx.Response(200, headers={"content-type": "text/event-stream"}, content="".join(lines).encode("utf-8"))
+
+
+def test_a_sheet_with_one_heading_line_is_shown_while_it_is_written(tmp_path, monkeypatch):
+    import alicization.harness.canvas.runner as runner_mod
+    monkeypatch.setattr(runner_mod, "DRAFT_EVERY_S", 0.0)
+
+    class Streamed(SheetEndpoint):
+        async def __call__(self, request):
+            body = __import__("json").loads(request.content)
+            if not body.get("stream"):
+                return await super().__call__(request)
+            return _sse("title: 网页的结构\n- 根元素 | 写作 <html>\n", "- 声明 | <!doctype html>\n", "- 结束 | </html>\n")
+
+    async def run():
+        be = _themed(Streamed(titles=["网页的结构"]))
+        sess = await be.create_session(str(tmp_path))
+        _, evs = await _turn(be, sess, "一页")
+        drafts = [e.extra["html"] for e in evs if e.type == "activity" and e.kind == "draft"]
+        assert drafts and "根元素" in drafts[0] and 'class="bk-page' in drafts[0]
+        page = _read(tmp_path, "page-1.html")
+        assert evs[-1].type == "turn_complete" and "bk-page" in page and "&lt;!doctype html&gt;" in page
+        await be.close()
+    asyncio.run(run())
 
 
 def test_a_page_is_shown_while_it_is_written_and_a_broken_stream_is_asked_for_in_one_piece(tmp_path, monkeypatch):

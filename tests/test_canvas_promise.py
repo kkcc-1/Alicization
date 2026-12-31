@@ -19,6 +19,20 @@ from alicization.harness.canvas.promise import promised
     ("No problem, I'll make that slide right away.", "make a slide about the moons"),
     ("Don't worry, I'll fix the cover.", "the cover looks off"),
     ("すみません、すぐに表紙を直しますね。", "表紙を直して。"),
+    # a "no" that says which thing is meant, or that stands in another clause, takes nothing back
+    ("好的，我这就把不需要的内容删掉。", "把第二页不需要的内容删掉"),
+    ("好的，我这就帮你把不够清楚的图表改一下。", "图表不够清楚"),
+    ("好的，我这就给你做封面，要是不合适我再改！", "做个封面"),
+    ("好的，这就帮你做封面，用不了几秒就能生成好！", "做个封面"),
+    ("没问题我这就做封面", "做个封面"),
+    ("はい、すぐに作成して間もなくお見せしますね。", "表紙を作って"),
+    ("はい、スライドの要点が足りなくなっているので追加しますね。", "要点を足して"),
+    ("表紙を作っておきますね。", "表紙を作って"),
+    ("Sure, I'll make that slide, it won't take long to build.", "make a slide"),
+    ("Sure, I'll fix what doesn't look right and update the slide.", "fix the slide"),
+    ("I\u2019m adding the slide now.", "add a slide"),
+    ("好嘞，马上安排这三张地图。", "再加三页，分别画蒙德、璃月、稻妻的示意地图。"),
+    ("好嘞，这就去画。", "再加五页示意地图"),
 ])
 def test_a_commitment_to_page_work(reply, user):
     assert promised(reply, user)
@@ -44,6 +58,25 @@ def test_a_commitment_to_page_work(reply, user):
     ("わかりました、表紙は変えません。", "表紙はそのままで。"),
     ("そのページは光合成の説明です。", "このページは何？"),
     ("That page is about the moons.", "what's on this page?"),
+    # taken back or refused in words other than a plain "not"
+    ("好的，我马上取消第二页的生成。", "取消第二页的生成"),
+    ("好的，这页无需再修改，我这就帮你继续讲。", "这页不用改了"),
+    ("好的，目前无法帮你生成这张图表，稍等我看看原因。", "生成一张图表"),
+    ("わかりました、表紙の追加はやめておきますね。", "表紙はやめて"),
+    ("わかりました、このページの作成は中止しますね。", "このページはやめて"),
+    ("わかりました、表紙は追加する必要がないので、そのままにしますね。", "表紙はいらない"),
+    ("Sure, I'll keep the cover as is; no need to change it.", "keep the cover"),
+    ("I will be unable to make that slide right away.", "make a slide"),
+    ("I don't think we need to make a new slide right away.", "do we need a slide"),
+    ("I will not change the slide.", "leave the slide"),
+    # said as done, an offer, a word that only looks like a making verb
+    ("封面已经给你做好了哦。", "封面做好了吗"),
+    ("封面给你做好啦，已经出现在画面上咯。", "封面呢"),
+    ("我可以帮你加一页哦。", "这个PPT还缺什么"),
+    ("好的，我这就把画布收起来。", "把画布收起来"),
+    ("好的，我马上把它放到画面上。", "把第二页放出来"),
+    ("表紙はもう作りました。", "表紙は？"),
+    ("我这就给你加油打气，这页做得很棒。", "这页怎么样"),
 ])
 def test_not_a_commitment(reply, user):
     assert not promised(reply, user)
@@ -106,6 +139,12 @@ def test_the_users_words_are_handed_over_when_the_reply_only_said_so():
     assert c._canvas_promised_call(_resp("好的，我这就帮你删掉这一页。"), none) is not None
     c = _Controller("继续。", board=NS(task_ids=["task-1"]))
     assert c._canvas_promised_call(_resp("好的，我这就继续做下一页。"), none) is not None
+    # the words only took something back: nothing to hand over, whatever her answer sounds like
+    c = _Controller("取消第二页的生成。", board=NS(task_ids=["task-1"]))
+    c.harness.stop_of = {"t3": {"kind": "bare", "phrase": "取消"}}.get
+    assert c._canvas_promised_call(_resp("好的，我马上帮你改。"), none) is None
+    c.harness.stop_of = {"t3": {"kind": "redirect", "rest": "还是加一页吧"}}.get     # ... and asked for something
+    assert c._canvas_promised_call(_resp("好的，我马上帮你加。"), none) is not None
     # a response that has no harness state is left alone
     r = _resp("好呀，这就做第三页。")
     r.harness = None

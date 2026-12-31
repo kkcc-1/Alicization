@@ -103,6 +103,18 @@ def test_what_a_stop_ended_is_written_right_after_the_words_of_the_stop():
     C(s)._harness_tell_stopped("t4", ["a1"])
     assert roles(s) == [("user", "t4"), ("notification", "t4"), ("assistant", "t4"), ("user", "t5")]
 
+    # the reply to the stop's own turn reads a history without that turn's words (its request carries them), and
+    # without the note that came with them: the words said before are still the last thing nobody answered
+    from alicization.harness.reason.solver import split_unanswered
+    real = Session()
+    real.history = [HistoryItem("assistant", "好的，我来做。", "t3"), user("t4", "帮我查一下"), user("t5", "停，明天的天气")]
+    c = C(real)
+    c._harness_tell_stopped("t5", ["a1"])
+    own = real.items_for_model(exclude_turn="t5")
+    assert [x["type"] for x in own] == ["user"] and split_unanswered(own)[1] == "帮我查一下"
+    later = real.items_for_model(exclude_turn="t6")
+    assert [x["type"] for x in later] == ["user", "user", "notification"] and STOPPED_KIND in later[-1]["envelope"]
+
     # nothing was stopped: nothing is written; a turn whose words are not in the history: at the end
     s = session(user("t4", "停"))
     C(s)._harness_tell_stopped("t4", [])

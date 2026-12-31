@@ -196,6 +196,9 @@ class HistoryItem:
     # v2 persona isolation: which persona spoke this assistant item (None when untracked / user items).
     persona_id: str | None = None
     persona_name: str | None = None
+    # A typed item that came with a user turn's words and stands right after them (``Session.insert_after_user``):
+    # where those words are left out of a history because the turn itself is being answered, so is this item.
+    with_user: bool = False
 
     @property
     def text_for_model(self) -> str:
@@ -554,9 +557,12 @@ class Session:
     def insert_after_user(self, turn_id: str, item: HistoryItem) -> None:
         """A typed item that belongs right after a user turn's words, before the reply to them: there it keeps its
         place whenever that reply is committed, resumed or restored, and whatever was said since. (A turn whose
-        words are not in the history: at the end.)"""
+        words are not in the history: at the end.) It goes with those words: the reply to that very turn is given
+        the words by its request and reads a history without them, and without this item (``items_for_model``);
+        every later reply reads both."""
         at = next((i + 1 for i, h in enumerate(self.history) if h.role == "user" and h.turn_id == turn_id),
                   len(self.history))
+        item.with_user = True
         item.revision = self.history_revision
         self.history.insert(at, item)
         self.history_revision += 1
@@ -676,7 +682,7 @@ class Session:
         cur_pid = current_persona if current_persona is not None else self.current_persona_id
         out: list[dict[str, Any]] = []
         for h in self.history:
-            if h.turn_id == exclude_turn and h.role == "user":
+            if h.turn_id == exclude_turn and (h.role == "user" or h.with_user):
                 continue
             if h.role in TYPED_ROLES:
                 if h.data:

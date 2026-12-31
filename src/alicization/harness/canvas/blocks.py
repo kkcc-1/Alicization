@@ -166,6 +166,17 @@ def begins(text: str) -> bool:
     return bool(_FIELD.match(lines[0])) and len(lines) > 1 and bool(_FIELD.match(lines[1]) or block(lines[1]))
 
 
+def opens(text: str) -> bool:
+    """Whether what has come of an answer so far starts like a sheet: its first line (after a code fence's, if
+    any) is a field, a ``[block]`` or a list line. A remark in front of something else is none of these; one
+    heading line is enough here (``begins`` asks for more, to tell a sheet from a label)."""
+    if not isinstance(text, str):
+        return False
+    t = _FENCE.sub("", text, count=1) if text.lstrip().startswith("```") else text
+    first = next((ln.strip() for ln in t.split("\n") if ln.strip()), "")
+    return bool(_FIELD.match(first) or _BLOCK.match(first) or _BULLET.match(first))
+
+
 def _clean(text: str, partial: bool) -> str:
     if not isinstance(text, str):
         return ""

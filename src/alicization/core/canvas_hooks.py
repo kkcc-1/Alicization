@@ -207,6 +207,11 @@ class CanvasHooks:
             # a spoken page command acted on these words (a turn of the page, a page taken out and its short
             # wait): "好的，这就删掉这一页" confirms that, and a call on top would do it twice
             return None
+        stop_of = getattr(self.harness, "stop_of", None)
+        if callable(stop_of) and (stop_of(resp.turn_id) or {}).get("kind") == "bare":
+            # the words took something back and asked for nothing ("取消第二页的生成"): there is nothing to hand
+            # over, whatever her answer sounds like ("好的，我马上取消")
+            return None
         from alicization.harness.canvas.promise import promised
         said = "".join(c.text or "" for c in resp.clauses[st.get("mark", 0):])
         if not promised(said, heard):

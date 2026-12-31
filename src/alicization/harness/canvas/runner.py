@@ -69,6 +69,9 @@ BRIEF_CHARS = 4000                       # how much of the first request is kept
 DRAFT_EVERY_S = 0.25                     # a page that is being written is shown again no sooner than this
 _PAGE_NO = re.compile(r"^page-(\d+)\.html$")
 _OPEN = re.compile(r"<!doctype\s+html|<html[\s>]", re.I)
+# the line an HTML document opens with: the tag at the start of the line and nothing but markup after it. A line
+# of a sheet that names the tag goes on in words ("<html> | the root element")
+_DOC_LINE = re.compile(r"^[ \t]*(?:<!doctype\s+html[^>\n]*>|<html(?:\s[^>\n]*)?>)[ \t]*(?:<|$)", re.I | re.M)
 _CLOSE = re.compile(r"</html\s*>", re.I)
 _KANA = re.compile(r"[\u3041-\u3096\u30a1-\u30fa]")   # kana letters; not the middle dot, which Chinese titles use too
 _HAN = re.compile(r"[\u4e00-\u9fff]")
@@ -676,12 +679,13 @@ class CanvasRunnerBackend:
                 "motif": blocks.MOTIFS[zlib.crc32((deck.get("brief") or deck["title"]).encode("utf-8")) % len(blocks.MOTIFS)]}
 
     def _is_sheet(self, text: str) -> bool:
-        """A content sheet, and not an HTML page? One that begins as a sheet is a sheet whatever it mentions (a
-        page about HTML has ``<html>`` in its lines); anything else with an HTML document in it is that document
-        (a model may put a remark or a fence in front of a drawing)."""
+        """A content sheet, and not an HTML page? An answer in which no line opens an HTML document is a sheet,
+        whatever its lines mention (a page about HTML names ``<html>`` in them). One in which a line does is that
+        document (a model may put a remark, a label or a fence in front of a drawing), unless it begins as a
+        sheet beyond doubt (``blocks.begins``: then the document is a sample the sheet shows)."""
         if not self.sheets or not blocks.is_sheet(text):
             return False
-        return blocks.begins(text) or not _OPEN.search(text)
+        return not _DOC_LINE.search(text) or blocks.begins(text)
 
     def _document(self, text: str, finish_reason: str | None, deck: dict[str, Any]) -> str:
         """The page in a model's answer: a content sheet laid out by the canvas, or the HTML document it wrote."""
@@ -714,7 +718,7 @@ class CanvasRunnerBackend:
             text = "".join(parts)
             try:
                 if deck is not None and self._is_sheet(text):
-                    if not blocks.begins(text):
+                    if not blocks.opens(text):
                         return                       # (a remark so far: what follows it may be a drawing)
                     sheet = blocks.parse(text, partial=True)
                     if not (sheet.title or any(b.items for b in sheet.blocks)):
