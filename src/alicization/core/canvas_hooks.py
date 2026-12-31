@@ -189,6 +189,35 @@ class CanvasHooks:
         off, for a "stop" said while she walks the user through the pages."""
         return self._canvas_on() and (bool(self.harness.canvas_cfg["commands"]["enabled"]) or self._canvas_lecture_on())
 
+    def _canvas_promised_call(self, resp: Any, result: Any) -> dict[str, Any] | None:
+        """The ``handoff`` this reply said it was making and did not make (harness/canvas/promise.py), or None.
+        It carries the user's own words: to the canvas on the screen when there is one, else as a new one. Only
+        for the first round of a reply to a real user turn that was heard whole and offered the tools."""
+        if not self._canvas_on() or getattr(resp, "kind", "") != "user" or result.tool_calls:
+            return None
+        st = resp.harness
+        cs = getattr(self.harness, "canvas_session", None)
+        if cs is None or st.get("brain_no_tools") or st.get("promised_call") or getattr(result, "cancelled", False):
+            return None
+        state, heard = self._harness_user_transcript_state(resp.turn_id)
+        if state != "done":
+            return None
+        from alicization.harness.canvas.promise import promised
+        said = "".join(c.text or "" for c in resp.clauses[st.get("mark", 0):])
+        if not promised(said, heard):
+            return None
+        import uuid
+        args: dict[str, Any] = {"instruction": heard.strip()[:400]}
+        board = cs.shown()
+        if board is not None and board.task_ids:
+            args["task_id"] = board.task_ids[-1]
+        else:
+            args["deliverable"] = "canvas"
+        st["promised_call"] = True
+        self.session.log("harness.promised_call", turn_id=resp.turn_id, response_id=resp.response_id,
+                         said=said[:120], task_id=args.get("task_id"))
+        return {"id": "call_" + uuid.uuid4().hex[:24], "name": "handoff", "arguments": args}
+
     def _canvas_took_words(self, turn_id: str, text: str) -> bool:
         """Were this turn's words for the canvas and not about the work behind it? The user's "stop" while she
         walks them through the pages is for the walkthrough: it is held, and the pages still being made go on. A

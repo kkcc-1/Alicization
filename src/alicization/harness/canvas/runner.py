@@ -45,12 +45,13 @@ import logging
 import os
 import re
 import secrets
+import zlib
 from dataclasses import dataclass, field
 from typing import Any
 
 from alicization.harness.backends.types import (BackendCapabilities, BackendEvent, BackendSession, PermissionDetails,
                                                  Receipt)
-from alicization.harness.canvas import THINKING_OFF
+from alicization.harness.canvas import THINKING_OFF, blocks
 from alicization.harness.canvas.artifacts import MANIFEST, MANIFEST_BYTES, _safe_name, read_plain
 from alicization.harness.canvas.board import normalize_notes
 from alicization.harness.canvas.render import render_draft
@@ -69,18 +70,24 @@ DRAFT_EVERY_S = 0.25                     # a page that is being written is shown
 _PAGE_NO = re.compile(r"^page-(\d+)\.html$")
 _OPEN = re.compile(r"<!doctype\s+html|<html[\s>]", re.I)
 _CLOSE = re.compile(r"</html\s*>", re.I)
-_KANA = re.compile(r"[\u3040-\u30ff]")
+_KANA = re.compile(r"[\u3041-\u3096\u30a1-\u30fa]")   # kana letters; not the middle dot, which Chinese titles use too
 _HAN = re.compile(r"[\u4e00-\u9fff]")
 # what a turn says it did, in the language of the pages (the task list shows it, the reply model retells it)
 SUMMARY = {
     "en": {"made": '{n} page(s) of "{deck}" written: {titles}.', "none": 'Nothing in "{deck}" was written.',
            "same": 'Nothing in "{deck}" had to change.', "gone": " {n} taken out of the deck.",
-           "moved": " The pages were put in a new order.", "sep": "; "},
+           "moved": " The pages were put in a new order.", "sep": "; ",
+           "unchanged": ' Written again, "{titles}" came out the same as before: nothing on it changed.',
+           "failed": "This could not be made (an internal error). Asked again, it is tried again."},
     "zh": {"made": "《{deck}》写好 {n} 页：{titles}。", "none": "《{deck}》没有新写的页。",
-           "same": "《{deck}》不需要改动。", "gone": "删掉了 {n} 页。", "moved": "页面顺序已调整。", "sep": "；"},
+           "same": "《{deck}》不需要改动。", "gone": "删掉了 {n} 页。", "moved": "页面顺序已调整。", "sep": "；",
+           "unchanged": "「{titles}」重写后和原来一模一样，页面没有任何变化。",
+           "failed": "这次没做成（内部出错），再说一遍可以重做。"},
     "ja": {"made": "「{deck}」の {n} ページを書いた：{titles}。", "none": "「{deck}」で新しく書いたページはない。",
            "same": "「{deck}」は変えるところがなかった。", "gone": "{n} ページを外した。", "moved": "ページの順番を入れ替えた。",
-           "sep": "、"},
+           "sep": "、",
+           "unchanged": "「{titles}」は書き直しても前と同じで、ページは何も変わっていない。",
+           "failed": "今回は作れなかった（内部エラー）。もう一度頼めばやり直す。"},
 }
 
 PLAN_SYSTEM = """\
@@ -104,16 +111,21 @@ PLAN_STYLE_THEMED = ("one sentence on the layout motif every page follows. Colou
 
 REPLAN_SYSTEM = """\
 A deck of pages is shown live to a user, who now asks for something. Decide what that changes. Answer with one
-JSON object and nothing else:
-{{"title": "...", "style": "...", "pages": [{{"file": "page-1.html", "title": "...", "notes": ["..."], "change": false}}]}}
-- List every page the deck has afterwards, in order (never more than {max_pages}). Keep "file" for a page that
-  is in the deck now; leave "file" out for a new page; leave a page out of the list to remove it. A page the
-  user removed is left out.
-- "change": true only for a written page that must be written again for this request. A written page the request
-  is not about stays exactly as it is: change false. A page not written yet simply gets the title and notes it
-  should have now.
-- "style": as it is, unless the request changes how every page looks.
-- A new page needs a title and 2 to 4 notes like the others, in the deck's language."""
+JSON object and nothing else, with only the keys that apply:
+{{"add": [{{"title": "...", "notes": ["...", "..."], "after": "page-2.html"}}],
+  "change": [{{"file": "page-2.html", "title": "...", "notes": ["..."]}}],
+  "remove": ["page-3.html"], "order": ["page-2.html", "page-1.html"], "title": "...", "style": "..."}}
+- "add": one entry for each page the request asks to be added, and for nothing else. "after": the file the new
+  page comes after; leave it out to put the page at the end. A new page needs a title and 2 to 4 notes like the
+  others, in the deck's language. When the request names no topic ("the next page", "page 3", "go on"), choose
+  the topic that carries the deck on from its last page: do not ask, and do not repeat a page the deck has.
+- "change": a page that must be written again for this request. "title" and "notes" only if they change. A
+  request about what is ON a page ("two more points on page 2", "make the chart bigger", "I cannot see the
+  text") is a change of that page and never a new page.
+- "remove": pages the user wants gone. "order": every remaining file in its new order, only when the user asks
+  for a new order.
+- "title" / "style": only when the request changes the deck's title or how every page looks.
+- A page the request is not about is not listed anywhere. Never more than {max_pages} pages in the deck."""
 
 PAGE_SYSTEM = """\
 You write ONE page of a deck as a single self-contained HTML document. Answer with the document only: it starts
@@ -142,8 +154,28 @@ PAGE_LOOK_THEMED = """\
 {guide}
 - Keep the page light: a heading and ONE block that takes the rest of the page (cards, a chart, a flow, a table or
   a drawing) with few words. With the stylesheet that is 2 to 5 KB of HTML, never more than 8 KB.
+- A background drawing, if the page has one, is ONE element directly inside the page root, marked
+  aria-hidden="true", with position: absolute of its own. Write no rule that positions the root's children as a
+  group (no ".page > *" rule): such a rule has put a drawing back into the flow and every word off the sheet.
 - The user watches the page while it is written: the body from top to bottom in the order it is read; a script,
   if the page needs one at all, last in the body."""
+
+
+# ... or, with the built-in stylesheet, as a content sheet the canvas lays out (blocks.py): the model writes a few
+# lines and no markup, so a page cannot come out half empty, overlapping or with its words off the sheet. A whole
+# HTML page is still what a drawing takes.
+PAGE_SHEET_SYSTEM = """\
+You write ONE page of a deck that a voice assistant shows while talking.
+{guide}
+- The presenter talks through the notes one entry at a time: tie the block or line that entry N is about to it
+  with " @N" (one for each entry).
+- Put on the page what a viewer learns from: real names, facts and numbers that you know, not the notes said
+  again. Never leave a page with a title and one line.
+
+ONLY when the request is for a picture: a drawing, a diagram, a map, a cross-section, something no block above
+can show, answer with a whole HTML document instead, under these rules:
+{html}"""
+SHEET_LANG = {"zh": "zh-CN", "ja": "ja", "en": "en"}
 
 
 @dataclass
@@ -153,6 +185,7 @@ class _Job:
     requests: list[str] = field(default_factory=list)   # the change requests this turn has read, oldest first
     planned: int = 0                                     # how many of them the page list reflects
     rewrite: set[str] = field(default_factory=set)       # written pages a request is about: changed, not made anew
+    unchanged: set[str] = field(default_factory=set)     # ... that came back the same, twice: nothing was written
     cancelled: bool = False
 
 
@@ -179,12 +212,23 @@ def brief_of(text: str) -> str:
     return (head.strip() + ("\n\n" + added.strip() if more else "")).strip()
 
 
+def _strings(v: Any) -> list[str]:
+    return [x for x in v if isinstance(x, str)] if isinstance(v, list) else []
+
+
+def _dicts(v: Any) -> list[dict[str, Any]]:
+    return [x for x in v if isinstance(x, dict)] if isinstance(v, list) else []
+
+
+def text_lang(text: str) -> str:
+    return "ja" if _KANA.search(text) else "zh" if _HAN.search(text) else "en"
+
+
 def deck_lang(deck: dict[str, Any]) -> str:
     """The language a deck is written in, for the sentence said about it afterwards: "ja" with kana among its
     titles and notes, "zh" with Chinese characters and no kana, else "en"."""
-    text = " ".join([deck.get("title") or ""] + [p.get("title") or "" for p in deck["pages"]]
-                    + [n for p in deck["pages"] for n in p.get("notes") or []])
-    return "ja" if _KANA.search(text) else "zh" if _HAN.search(text) else "en"
+    return text_lang(" ".join([deck.get("title") or ""] + [p.get("title") or "" for p in deck["pages"]]
+                              + [n for p in deck["pages"] for n in p.get("notes") or []]))
 
 
 def _page_no(name: Any) -> int:
@@ -270,6 +314,7 @@ class CanvasRunnerBackend:
         self.theme_css: str | None = getattr(theme, "css", None) or None
         self.theme_vars: str | None = (getattr(theme, "vars_css", "") or None) if self.theme_css else None
         self.theme_guide: str = (getattr(theme, "guide", "") or "") if self.theme_css else ""
+        self.sheets: bool = bool(self.theme_css) and bool(getattr(theme, "sheets", False))
         self._drafts = itertools.count(1)            # drafts are numbered across pages and turns: a later one is newer
         given = raw if isinstance(raw, dict) else {}
         self._page_kw: dict[str, Any] = {} if "max_tokens" in given else {"max_tokens": PAGE_TOKENS}
@@ -413,13 +458,20 @@ class CanvasRunnerBackend:
                 made += [f for f in todo if f not in left and f not in made]
                 todo = left                          # not begun: a request came in, the page list is looked at first
             listed = [p["file"] for p in deck["pages"]]
-            made = [f for f in made if f in listed]  # (a page written and then taken out of the deck is not one made)
+            same = [f for f in listed if f in job.unchanged]
+            # (a page written and then taken out of the deck is not one made; nor is one that came back the same)
+            made = [f for f in made if f in listed and f not in same]
             gone = len([f for f in before if f not in listed])
             titles = [p["title"] for p in deck["pages"] if p["file"] in made and p["title"]]
             moved = [f for f in before if f in listed] != [f for f in listed if f in before]
             words = SUMMARY[deck_lang(deck)]
-            summary = words["made"].format(n=len(made), deck=deck["title"], titles=words["sep"].join(titles[:8])) \
-                if made else words["none" if gone or moved else "same"].format(deck=deck["title"])
+            name = re.sub(r'[《》「」『』"]', "", deck["title"])      # (the sentence puts its own marks around it)
+            summary = words["made"].format(n=len(made), deck=name, titles=words["sep"].join(titles[:8])) \
+                if made else words["none" if gone or moved else "same"].format(deck=name)
+            if same:
+                # asked to change a page and nothing on it changed: said in so many words, never as "written"
+                names = words["sep"].join(p["title"] for p in deck["pages"] if p["file"] in same)
+                summary = ((summary if made else "") + words["unchanged"].format(titles=names)).strip()
             if gone:
                 summary += words["gone"].format(n=gone)          # (what the user is told must not say "no change")
             if moved:
@@ -434,13 +486,25 @@ class CanvasRunnerBackend:
             if s.job is job and not job.cancelled:
                 s.job = None
                 s.inbox.clear()
-                self._emit(s, "turn_error", job, error=f"{type(exc).__name__}: {exc}"[:300])
+                # what the user reads is a plain sentence in their language; the error itself is the detail
+                self._emit(s, "turn_error", job, error=SUMMARY[text_lang(text)]["failed"],
+                           detail=f"{type(exc).__name__}: {exc}"[:300])
+
+    async def _ask_json(self, msgs: list[dict[str, Any]]) -> Any:
+        """The model's JSON answer. One that cannot be read (a quote left open, a comma missing: seen once the
+        page list had grown long) is asked for once more before the turn fails over it."""
+        for last in (False, True):
+            r = await self.client.achat(msgs, json_mode=True)
+            try:
+                return parse_json(r.text)
+            except ValueError as exc:
+                if last:
+                    raise
+                log.info("canvas runner: a page list came back unreadable (%s); asked for once more", exc)
 
     async def _plan(self, brief: str, directory: str) -> dict[str, Any]:
         system = PLAN_SYSTEM.format(max_pages=self.max_pages, style=PLAN_STYLE_THEMED if self.theme_guide else PLAN_STYLE)
-        r = await self.client.achat([{"role": "system", "content": system}, {"role": "user", "content": brief}],
-                                    json_mode=True)
-        d = parse_json(r.text)
+        d = await self._ask_json([{"role": "system", "content": system}, {"role": "user", "content": brief}])
         rows = _page_rows(d)[:self.max_pages]
         if not rows:
             raise ValueError("the page list came back empty")
@@ -465,9 +529,11 @@ class CanvasRunnerBackend:
                f"Written pages (on the user's screen): {json.dumps(fixed)}\n"
                f"Not written yet: {json.dumps([f for f in have if f not in fixed])}\n\n"
                f"The request:\n{_numbered(requests)}")
-        r = await self.client.achat([{"role": "system", "content": REPLAN_SYSTEM.format(max_pages=self.max_pages)},
-                                     {"role": "user", "content": ask}], json_mode=True)
-        d = parse_json(r.text)
+        d = await self._ask_json([{"role": "system", "content": REPLAN_SYSTEM.format(max_pages=self.max_pages)},
+                                  {"role": "user", "content": ask}])
+        if isinstance(d, dict) and "pages" not in d:
+            return self._changed(deck, d, fixed, todo, directory)
+        # (the whole page list, as this question was first asked: still read)
         rows = _page_rows(d)
         if not rows:
             raise ValueError("the changed page list came back empty")
@@ -499,6 +565,51 @@ class CanvasRunnerBackend:
                  "brief": deck["brief"], "next_page": number, "pages": pages},
                 [f for f in again if f not in todo], rewrite)
 
+    def _changed(self, deck: dict[str, Any], d: dict[str, Any], fixed: list[str], todo: list[str],
+                 directory: str) -> tuple[dict[str, Any], list[str], set[str]]:
+        """``_replan``'s answer when it names only what changes: pages added, changed, taken out, reordered. (The
+        answer does not grow with the deck, and a page nobody asked about cannot be touched by it.)"""
+        pages = list(deck["pages"])
+        have = {p["file"] for p in pages}
+        gone = {f for f in _strings(d.get("remove")) if f in have}
+        pages = [p for p in pages if p["file"] not in gone]
+        order = [f for f in _strings(d.get("order")) if f in have and f not in gone]
+        if order and len(set(order)) == len(order):
+            rank = {f: i for i, f in enumerate(order)}
+            pages = (sorted((p for p in pages if p["file"] in rank), key=lambda p: rank[p["file"]])
+                     + [p for p in pages if p["file"] not in rank])      # (not named: after the named, as they were)
+        again: list[str] = []
+        rewrite: set[str] = set()
+        for c in _dicts(d.get("change")):
+            at = next((i for i, p in enumerate(pages) if p["file"] == c.get("file")), None)
+            if at is None:
+                continue                             # a page the deck does not have (any more)
+            was = pages[at]
+            pages[at] = {"file": was["file"], "title": str(c.get("title") or was["title"])[:80],
+                         "notes": normalize_notes(c.get("notes")) or was["notes"]}
+            if was["file"] in fixed:
+                rewrite.add(was["file"])
+            if was["file"] not in again:
+                again.append(was["file"])
+        number = next_page_no(directory, deck)       # new pages are numbered from here: no name is given twice
+        last: dict[Any, str] = {}                    # several pages after the same one keep the order they came in
+        for a in _dicts(d.get("add")):
+            title = str(a.get("title") or "")[:80]
+            if len(pages) >= self.max_pages or not title:
+                continue
+            f, number = f"page-{number}.html", number + 1
+            after = a.get("after") if isinstance(a.get("after"), str) else None
+            k = next((i for i, p in enumerate(pages) if p["file"] == last.get(after, after)), None)
+            pages.insert(len(pages) if k is None else k + 1, {"file": f, "title": title,
+                                                              "notes": normalize_notes(a.get("notes"))})
+            last[after] = f
+            again.append(f)
+        if not pages:
+            raise ValueError("the change would leave the deck without a page")
+        return ({"title": str(d.get("title") or deck["title"])[:80], "style": str(d.get("style") or deck["style"])[:400],
+                 "brief": deck["brief"], "next_page": number, "pages": pages},
+                [f for f in again if f not in todo], rewrite)
+
     async def _build(self, s: _Session, job: _Job, deck: dict[str, Any], todo: list[str]) -> list[str]:
         """Write the pages ``todo``, at most ``concurrency`` at a time; the request for the first of them (in the
         deck's order) is out before any other is begun. When a change request comes in, no further page is
@@ -515,8 +626,20 @@ class CanvasRunnerBackend:
                     page = queue.popleft()
                     msgs = self._page_messages(deck, page, job.requests, s.info.cwd, page["file"] in job.rewrite)
                     loop.call_soon(first_out.set)    # (once this request is on its way)
-                    r = await self._ask_page(s, job, page, msgs)
-                    path = self._put(job, s.info.cwd, page["file"], page_html(r.text, r.finish_reason).encode("utf-8"))
+                    r = await self._ask_page(s, job, page, msgs, deck)
+                    data = self._document(r.text, r.finish_reason, deck).encode("utf-8")
+                    if page["file"] in job.rewrite and data == read_plain(os.path.join(s.info.cwd, page["file"]),
+                                                                           len(data) + 1):
+                        # Asked to change a written page, the model gave the page back as it was (its source can
+                        # look right while the page on screen does not). Once more, as a page made anew.
+                        msgs = self._page_messages(deck, page, job.requests, s.info.cwd, anew=True)
+                        r = await self._ask_page(s, job, page, msgs, deck)
+                        data = self._document(r.text, r.finish_reason, deck).encode("utf-8")
+                        if data == read_plain(os.path.join(s.info.cwd, page["file"]), len(data) + 1):
+                            job.unchanged.add(page["file"])
+                            continue                 # nothing is written, and nothing is said to have been
+                    job.unchanged.discard(page["file"])
+                    path = self._put(job, s.info.cwd, page["file"], data)
                     self._emit(s, "activity", job, kind="tool", tool_status="completed",
                                text=f'page {deck["pages"].index(page) + 1}: {page["title"]}',
                                details=PermissionDetails(tool_kind="edit", paths=(path,)))
@@ -533,7 +656,23 @@ class CanvasRunnerBackend:
             raise
         return [p["file"] for p in queue]
 
-    async def _ask_page(self, s: _Session, job: _Job, page: dict[str, Any], msgs: list[dict[str, Any]]) -> Any:
+    def _sheet_look(self, deck: dict[str, Any]) -> dict[str, Any]:
+        """How this deck's content sheets are rendered: its language, and one decoration for all its pages (by
+        what was first asked for, which stays the same while titles change)."""
+        return {"lang": SHEET_LANG[deck_lang(deck)],
+                "motif": blocks.MOTIFS[zlib.crc32((deck.get("brief") or deck["title"]).encode("utf-8")) % len(blocks.MOTIFS)]}
+
+    def _document(self, text: str, finish_reason: str | None, deck: dict[str, Any]) -> str:
+        """The page in a model's answer: a content sheet laid out by the canvas, or the HTML document it wrote."""
+        if self.sheets and blocks.is_sheet(text or ""):
+            sheet = blocks.parse(text, partial=finish_reason == "length")   # (cut off: without its unfinished line)
+            if not (sheet.title or sheet.blocks):
+                raise ValueError("the page came back empty")
+            return blocks.render(sheet, **self._sheet_look(deck))
+        return page_html(text, finish_reason)
+
+    async def _ask_page(self, s: _Session, job: _Job, page: dict[str, Any], msgs: list[dict[str, Any]],
+                        deck: dict[str, Any] | None = None) -> Any:
         """The model's answer for one page. A page nobody has seen yet is read while it is written, and what
         there is of it goes out as a draft, no more often than every ``DRAFT_EVERY_S``. A page that has a file
         already is on the user's screen and stays as it is until the new one is whole: it is asked for in one
@@ -551,7 +690,13 @@ class CanvasRunnerBackend:
             now = loop.time()
             if now - sent["at"] < DRAFT_EVERY_S or job.cancelled:
                 return
-            doc = render_draft("".join(parts), theme=self.theme_css, palette=self.theme_vars)
+            text = "".join(parts)
+            if self.sheets and deck is not None and blocks.is_sheet(text):
+                sheet = blocks.parse(text, partial=True)
+                if not (sheet.title or sheet.blocks):
+                    return                           # nothing to show yet (an empty sheet would be an empty page)
+                text = blocks.render(sheet, **self._sheet_look(deck))
+            doc = render_draft(text, theme=self.theme_css, palette=self.theme_vars)
             if doc is None or doc == sent["doc"]:
                 return
             sent.update(at=now, doc=doc)
@@ -565,9 +710,10 @@ class CanvasRunnerBackend:
             return await self.client.achat(msgs, **ask)
 
     def _page_messages(self, deck: dict[str, Any], page: dict[str, Any], requests: list[str], directory: str,
-                       rewrite: bool = False) -> list[dict[str, Any]]:
+                       rewrite: bool = False, anew: bool = False) -> list[dict[str, Any]]:
         """What the model is asked for one page. ``rewrite``: the page is written already and is to be changed,
-        so it is shown as it is; a page made anew is never shown a file that happens to be there."""
+        so it is shown as it is; a page made anew is never shown a file that happens to be there. ``anew``: a
+        written page that came back unchanged from a rewrite is asked for from its notes, without being shown."""
         i = deck["pages"].index(page) + 1
         parts = [f'Deck: {deck["title"]}']
         if deck["style"]:
@@ -584,11 +730,21 @@ class CanvasRunnerBackend:
             # (a plain file only: what stands under a page's name is never followed out of the directory)
             raw = read_plain(os.path.join(directory, page["file"]), KEEP_CHARS * 4)
             now = raw.decode("utf-8", "replace") if raw else ""
-            if now and len(now) <= KEEP_CHARS:
+            was = blocks.source(now) if (now and self.sheets) else None
+            if was:
+                parts.append("The page as it is now, as the content sheet it was laid out from. Change only what "
+                             "the request is about and keep the rest:\n" + was)
+            elif now and len(now) <= KEEP_CHARS:
                 parts.append("The page as it is now. Change only what the request is about and keep the rest:\n" + now)
+        if anew:
+            parts.append("This page was written before and the user is not content with what they see of it (the "
+                         "requests above). Write the whole page again from its notes, laid out differently from "
+                         "a first attempt: plain blocks from top to bottom, every word of it on the sheet.")
         themed = bool(self.theme_guide)
         system = PAGE_SYSTEM.format(libs=self.libs, fit="" if themed else PAGE_FIT,
                                     look=PAGE_LOOK_THEMED.format(guide=self.theme_guide) if themed else PAGE_LOOK)
+        if self.sheets:
+            system = PAGE_SHEET_SYSTEM.format(guide=blocks.GUIDE, html=system)
         return [{"role": "system", "content": system}, {"role": "user", "content": "\n\n".join(parts)}]
 
     _seq = itertools.count(1)

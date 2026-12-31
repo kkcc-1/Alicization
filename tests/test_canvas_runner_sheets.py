@@ -1,0 +1,91 @@
+"""With the built-in stylesheet a page is written as a content sheet and laid out by the canvas (blocks.py); a
+drawing is still a whole HTML page."""
+
+import asyncio
+
+import httpx
+
+from alicization.harness.canvas import blocks, canvas_config
+from alicization.harness.canvas.runner import CanvasRunnerBackend
+from alicization.harness.canvas.theme import load_theme
+from test_canvas_runner import HTML, LLM, Endpoint, _read, _turn
+
+SHEET = "page: content\nkicker: 光合作用入门\ntitle: {t}\nlead: {mark}\n[bullets]\n{t}之一 | 细节 @1\n{t}之二 @2\n[note] 收尾一句\n"
+
+
+class SheetEndpoint(Endpoint):
+    """Answers a page request with a content sheet, or with what ``answer(n, title)`` gives."""
+
+    answer = None
+
+    def _say(self, content) -> httpx.Response:
+        if isinstance(content, str) and content.startswith("<!doctype"):
+            title = content.split("<title>")[1].split("</title>")[0]
+            n = int(self.calls[-1][0].split("-")[1])
+            content = (self.answer(n, title) if self.answer else None) or SHEET.format(t=title, mark=self.mark)
+        return Endpoint._say(content)
+
+
+def _themed(ep, css="default") -> CanvasRunnerBackend:
+    cv = canvas_config({"enabled": True, "theme_css": css, "runner": {"enabled": True, "llm": LLM, "concurrency": 1}})
+    return CanvasRunnerBackend(cv["runner"], libs=["chart"], transport=httpx.MockTransport(ep),
+                               theme=load_theme(cv["theme_css"], cv["theme_guide"]))
+
+
+def test_a_page_is_written_as_a_sheet_laid_out_by_the_canvas_and_changed_as_one(tmp_path):
+    async def run():
+        ep = SheetEndpoint(titles=["叶绿体", "光反应"])
+        be = _themed(ep)
+        sess = await be.create_session(str(tmp_path))
+        _, evs = await _turn(be, sess, "两页")
+        assert evs[-1].type == "turn_complete" and "写好 2 页" in evs[-1].summary
+        system = ep.calls[1][1]["messages"][0]["content"]
+        assert system.startswith("You write ONE page") and blocks.GUIDE in system and "whole HTML document" in system
+        one, two = _read(tmp_path, "page-1.html"), _read(tmp_path, "page-2.html")
+        for page, title in ((one, "叶绿体"), (two, "光反应")):
+            assert 'class="bk-page' in page and f">{title}</h1>" in page and "收尾一句" in page
+            assert "<style" not in page and "<script" not in page          # the look is the stylesheet's alone
+            assert blocks.source(page) == SHEET.format(t=title, mark="v1").strip()
+        assert one.count("bk-motif") == two.count("bk-motif") == 1           # one decoration for the deck ...
+        assert one.split("bk-motif")[1][:40] == two.split("bk-motif")[1][:40]
+
+        # a change: the model is shown the sheet the page was laid out from, not the markup
+        ep.replan, ep.calls, ep.mark = (lambda deck: {"change": [{"file": "page-2.html"}]}), [], "v2"
+        _, evs = await _turn(be, sess, "[Canvas] What the user asked: 第二页再补充两条要点")
+        asked = ep.asked("page-2")
+        assert "as the content sheet it was laid out from" in asked and "title: 光反应\nlead: v1" in asked
+        assert "bk-page" not in asked and "写好 1 页：光反应" in evs[-1].summary
+        assert blocks.source(_read(tmp_path, "page-2.html")).splitlines()[3] == "lead: v2"
+        await be.close()
+    asyncio.run(run())
+
+
+def test_a_drawing_is_still_a_whole_page_and_an_empty_sheet_is_no_page(tmp_path):
+    async def run():
+        ep = SheetEndpoint(titles=["示意图", "空的"])
+        ep.answer = lambda n, title: HTML.format(t=title, mark="drawn") if n == 1 else "page: content\n"
+        be = _themed(ep)
+        sess = await be.create_session(str(tmp_path))
+        _, evs = await _turn(be, sess, "两页")
+        assert "<h1 data-step='1'>示意图</h1>" in _read(tmp_path, "page-1.html")      # as the model wrote it
+        assert blocks.source(_read(tmp_path, "page-1.html")) is None
+        assert "page-2.html" not in sorted(p.name for p in tmp_path.iterdir())
+        assert ep.kinds().count("page-2") >= 1 and evs[-1].type in ("turn_complete", "turn_error")
+        await be.close()
+    asyncio.run(run())
+
+
+def test_a_stylesheet_of_ones_own_has_no_layouts_so_pages_stay_html(tmp_path):
+    async def run():
+        css = tmp_path / "mine.css"
+        css.write_text(".box{color:#123456}", encoding="utf-8")
+        ep = Endpoint(titles=["一"])
+        be = _themed(ep, str(css))
+        work = tmp_path / "deck"
+        work.mkdir()
+        sess = await be.create_session(str(work))
+        await _turn(be, sess, "一页")
+        assert blocks.GUIDE not in ep.calls[1][1]["messages"][0]["content"]
+        assert "<h1 data-step='1'>一</h1>" in _read(work, "page-1.html")
+        await be.close()
+    asyncio.run(run())

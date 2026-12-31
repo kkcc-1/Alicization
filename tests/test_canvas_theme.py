@@ -90,7 +90,8 @@ def test_the_built_in_theme_names_no_colour_and_moves_nothing():
     assert t.name == "default" and t.palette == "anime/nilou" and t.vars_css == palettes.palette_css()
     assert load_theme("default", None, "academic/nature_npg").vars_css == palettes.palette_css("academic/nature_npg")
     assert t.registry()["default"] == "anime/nilou"
-    assert len(t.css.encode()) < 16 * 1024 and 0 < len(t.guide) <= GUIDE_CHARS
+    assert len(t.css.encode()) < 28 * 1024 and 0 < len(t.guide) <= GUIDE_CHARS
+    assert t.sheets and ".bk-cards" in t.css and "/*" not in t.css.split(".bk-", 1)[1]   # the layouts of content sheets, lean
     for part in (".card", ".kpi", ".bar-chart", ".seg-bar", ".flow", ".tbl", ".grid-2", ".grid-3", ".banner"):
         assert part in t.css
     assert "@keyframes" not in t.css and "transition: none" in t.css and "animation: none" in t.css

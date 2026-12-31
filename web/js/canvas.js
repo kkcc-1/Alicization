@@ -538,6 +538,7 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
       focus: f ? { step: Number.isInteger(f.step) ? f.step : 0, id: clean(f.id, 40), text: clean(f.text, 80) } : null,
       palette: clean(d.palette, 60),
       fit: typeof d.fit === 'number' && d.fit > 0 && d.fit <= 1 ? d.fit : 1,
+      unseen: Number.isInteger(d.unseen) ? Math.max(0, Math.min(999, d.unseen)) : 0,
     };
     if (first) { paint(fr); cue(k); render(); }
     if (k === curKey()) scheduleState();

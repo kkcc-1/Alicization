@@ -1119,6 +1119,8 @@ class OpenAIBrainWorker:
 
         tainted_tc_indices: set[int] = set()
         deferred_tcs: list[Any] = []
+        saw_tool_delta = False               # a structured call was being written in this reply
+        st["tool_call_cut"] = False
 
         def _taint_legacy_tcs(tcs_in: list[Any]) -> None:
             for tc in tcs_in:
@@ -1178,6 +1180,8 @@ class OpenAIBrainWorker:
                     await self._flush_text(ctx, st, filt, lang)
                 for tc in d.tool_calls:
                     await emit_calls(acc.add(tc))
+            if d.tool_calls:
+                saw_tool_delta = True
             if d.finish_reason:
                 st["finish_reason"] = d.finish_reason
         if pub_filt is not None:
@@ -1232,6 +1236,11 @@ class OpenAIBrainWorker:
                 required_tool_name and not any(c.get("name") == required_tool_name for c in st["tool_calls"])
             ):
                 raise UpstreamError(f"required tool_choice={eff_tool_choice!r} was not satisfied by model output")
+        if st.get("finish_reason") == "length" and not st["tool_calls"] and (
+                saw_tool_delta or filt.in_call or (pub_filt is not None and pub_filt.tool_filter.in_call)):
+            # The token limit ended the reply inside a tool call. The call is never run (an unfinished call is
+            # not a call); the session is told, so that the reply is not taken for one that started something.
+            st["tool_call_cut"] = True
         if (hold and not st["tool_calls"] and not st["clause_ms"] and st.get("finish_reason") == "stop"
                 and not ctx.cancelled.is_set() and is_bare_reply(self.normalize(st["text_raw"], lang))):
             return True               # nothing was sent: the caller asks once more
@@ -1417,6 +1426,8 @@ class OpenAIBrainWorker:
             timing["cut_switch"] = st["cut_switch"]     # request field cut_switch only
         if st.get("tws") is not None:
             timing["tws"] = st["tws"]                   # Training-Free TWS dual-stream metrics
+        if st.get("tool_call_cut"):
+            timing["tool_call_cut"] = True              # the token limit cut a tool call short: it did not run
         fields = dict(text=self.normalize(st["text_raw"], lang), text_raw=st["text_raw"], cancelled=cancelled,
                       tool_calls=st["tool_calls"], finish_reason=finish, timing=timing, usage=st["usage"])
         if st.get("reasoning_parts"):

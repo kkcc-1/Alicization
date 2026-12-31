@@ -93,9 +93,13 @@ class StopIntent:
     kind: str          # bare | redirect
     phrase: str        # the stop word as it was matched (normalised text, e.g. 「停停停」「止めてください」)
     rest: str = ""     # what follows the stop (redirect), normalised text
+    # one of the stop words names the talking (「别说了」「闭嘴」「黙って」「stop talking」): what is to stop is the voice.
+    # 「停停停，别说了」 is said to a voice that will not end, not to the page being made in the background.
+    speech: bool = False
 
     def to_dict(self) -> dict[str, Any]:
-        return {"kind": self.kind, "phrase": self.phrase, "rest": self.rest}
+        d = {"kind": self.kind, "phrase": self.phrase, "rest": self.rest}
+        return {**d, "speech": True} if self.speech else d
 
 
 def normalize(text: str) -> str:
@@ -108,6 +112,16 @@ def _strip_fillers(s: str) -> str:
         if not m or not m.group(0):
             return s
         s = s[m.end():]
+
+
+_SPEECH_NAMES = {"闭嘴", "黙って", "shut up"}
+_SPEECH_VERB = re.compile(r"说|說|讲|講|念|播|听|聽|言わなくて|話さなくて|talking")
+_WORK_VERB = re.compile(r"查|找|搜|調べ")
+
+
+def _names_speech(name: str, matched: str) -> bool:
+    """A stop word that is about the talking: 「别说了」「不想听了」 are, 「别查了」「停」「算了」 are not."""
+    return name in _SPEECH_NAMES or bool(_SPEECH_VERB.search(matched) and not _WORK_VERB.search(matched))
 
 
 def _match_stop(s: str) -> tuple[str, int] | None:
@@ -129,13 +143,15 @@ def detect_stop(text: str) -> StopIntent | None:
     hit = _match_stop(s)
     if hit is None:
         return None
-    _name, end = hit
+    name, end = hit
+    speech = _names_speech(name, s[:end])
     rest = s[end:]
     # more stop words, fillers and bare tails after the first one (「停停，别说了」「ストップ、止めて」「止めてください」)
     while True:
         r = _strip_fillers(rest)
         again = _match_stop(r) if r else None
         if again is not None:
+            speech = speech or _names_speech(again[0], r[: again[1]])
             rest = r[again[1]:]
             continue
         m = _TAIL_BARE.match(r) if r else None
@@ -147,8 +163,8 @@ def detect_stop(text: str) -> StopIntent | None:
     rest = rest.strip()
     phrase = _SEP_RE.sub("", s[: len(s) - len(rest)]) if rest else _SEP_RE.sub("", s)
     if not _SEP_RE.sub("", rest):
-        return StopIntent("bare", phrase)
-    return StopIntent("redirect", phrase, rest)
+        return StopIntent("bare", phrase, speech=speech)
+    return StopIntent("redirect", phrase, rest, speech=speech)
 
 
 # the fixed reply to a bare stop (harness stale_results.stop_reply), by reply language; a persona card may override

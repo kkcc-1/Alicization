@@ -5,8 +5,9 @@ Rules (docs/plan §2, §3.3.2):
   * A fragment ends at a sentence terminator (。！？!?…‥) or at a clause comma (、，) once the
     fragment already holds >= ``min_chars_at_comma`` characters.
   * The first fragment aims at <= ``first_fragment_tokens`` tokens: once that many tokens have
-    arrived we cut at the *next* comma/terminator (never mid-word). We never cut a fragment that
-    has no terminator and fewer than ``min_chars_forced`` chars unless the stream ends.
+    arrived we cut at the *next* comma/terminator (never mid-word), unless what stands before the
+    comma is only an interjection. We never cut a fragment that has no terminator and fewer than
+    ``min_chars_forced`` chars unless the stream ends.
   * Alice-TTS tags ``[happy]`` etc. travel with the fragment they precede; a tag at the very start of
     the first fragment is moved to the second fragment (the first fragment uses the default
     emotion), per the latency plan. Unknown bracket tags are stripped.
@@ -16,6 +17,8 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+
+from alicization.tts.length import is_short
 
 TERMINATORS = "。！？!?…‥"
 COMMAS = "、，,"
@@ -91,7 +94,11 @@ class ClauseSegmenter:
                 return j
             if ch in COMMAS and _comma_terminates(buf, i):
                 visible = len(TAG_RE.sub("", buf[: i + 1]))
-                if visible >= self.min_chars_at_comma or (first and self._tokens_in_buf >= self.first_fragment_tokens):
+                if visible >= self.min_chars_at_comma:
+                    return i + 1
+                # The first fragment may be cut earlier, to be heard sooner, but never down to a bare interjection
+                # (「好嘞，」): the voice model does not reliably end a clause that short (tts/length.py).
+                if first and self._tokens_in_buf >= self.first_fragment_tokens and not is_short(TAG_RE.sub("", buf[:i])):
                     return i + 1
         return None
 

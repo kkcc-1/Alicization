@@ -24,6 +24,9 @@ asr:
   socket: null                # W1a ASR worker (BRAIN_ASR_SOCKET); requests may carry user_text instead
 normalize: true
 max_concurrency: 8
+# A reply that ends in a tool call needs room for the call: at the default of 256 tokens a long handoff
+# instruction was cut off mid-call, and a cut-off call is never run.
+tool_max_tokens: 512
 # Stop on triple newlines to prevent duplicate turn echoes.
 stop: ["\n\n\n"]
 warmup: true

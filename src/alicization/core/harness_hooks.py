@@ -33,6 +33,12 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("controller.harness")
 
+STOPPED_NOTE = ("The user said stop, and these tasks were stopped: they are not running and will bring no result. Do "
+                "not say they are in progress. If the user wants one of them after all, start it again.")
+TOOL_CALL_LOST_NOTE = ("The tool call at the end of your last reply was cut off before it was complete, so it did not run "
+                       "and nothing was started. Do not say the work has started or is in progress. If the user still "
+                       "wants it, call the tool again and keep its arguments short.")
+
 # Tools whose successful result needs no spoken follow-up once the reply has said a full sentence.
 QUIET_TOOLS = frozenset({"memory_save", "memory_forget", "respond_permission"})
 SENTENCE_END = frozenset("。．.！!？?…♪")
@@ -701,12 +707,45 @@ class HarnessHooks:
             self._emit_soon("harness.tool_ignored", response_id=resp.response_id, round=rnd,
                             name=c.get("name"), call_id=c.get("id"), reason=reason)
 
+    def _harness_note_cut_call(self, resp: ResponseRecord, result: RespondResult) -> None:
+        """The token limit ended this reply inside a tool call (the worker says so in ``timing``): the call never ran.
+        The history the model reads says so right after what it said, so that a later reply does not take the work
+        for started."""
+        if self.harness is None or result.tool_calls or result.cancelled or not (result.timing or {}).get("tool_call_cut"):
+            return
+        from alicization.harness.notifications import envelope_text
+        self.session.log("harness.tool_call_cut", response_id=resp.response_id, turn_id=resp.turn_id)
+        resp.extra_items.append((len(resp.clauses), HistoryItem("notification", "", resp.turn_id, data={
+            "envelope": envelope_text({"kind": "tool_call_lost", "reason": "cut_off", "instruction": TOOL_CALL_LOST_NOTE})})))
+
+    def _harness_note_stopped(self, resp: ResponseRecord) -> None:
+        """This turn's stop ended background work (``_harness_check_stop``). The history the model reads says which,
+        after the reply: without it a later reply has only the receipt of the task to go by, and has told the
+        user that a page stopped seconds before was still being made."""
+        ids = (self.__dict__.get("_harness_stop_notes") or {}).pop(resp.turn_id, None)
+        h = self.harness
+        if not ids or h is None:
+            return
+        from alicization.harness.notifications import envelope_text
+        titles = []
+        for tid in ids:
+            t = h.ledger.get(tid) or (h.agent_host.get_task(h.user_id, tid) if h.agent_host is not None else None)
+            titles.append({"task_id": tid, "task": getattr(t, "title", "") or ""})
+        resp.extra_items.append((len(resp.clauses), HistoryItem("notification", "", resp.turn_id, data={
+            "envelope": envelope_text({"kind": "stopped_by_user", "tasks": titles, "instruction": STOPPED_NOTE})})))
+
     def _harness_take_calls(self, resp: ResponseRecord, cont: Continuation | None, result: RespondResult) -> bool:
         """True when this round ended in tool calls the controller should run."""
-        if not result.tool_calls or result.cancelled or result.error:
+        if result.cancelled or result.error:
+            return False
+        calls = list(result.tool_calls or [])
+        if not calls and cont is None:
+            # harness/canvas: "I'll make that page" in words alone: the call is made in her place
+            made = self._canvas_promised_call(resp, result)
+            calls = [made] if made is not None else []
+        if not calls:
             return False
         st = resp.harness
-        calls = list(result.tool_calls)
         if cont is None and st.get("brain_no_tools"):
             # no tools were offered (brain with tools: false); a call parsed from the text is never run
             st["ignored_calls"] = st.get("ignored_calls", 0) + len(calls)
@@ -1534,6 +1573,11 @@ class HarnessHooks:
             return
         fields = {("stop_kind" if k == "kind" else k): v for k, v in r.items() if k != "turn_id"}
         self.session.log("harness.stop", turn_id=turn_id, source=source, **fields)
+        stopped = [t["task_id"] for t in r.get("tasks") or [] if t.get("kind") == "agent" and t.get("result") != "none"]
+        if stopped:
+            # (read by ``_harness_note_stopped`` when the reply to this turn is in: the model is told what ended)
+            notes = self.__dict__.setdefault("_harness_stop_notes", {})
+            notes.setdefault(turn_id, [])[:] = list(dict.fromkeys(notes.get(turn_id, []) + stopped))
 
     def _harness_settle_user(self, r: ResponseRecord) -> None:
         """The reply to a real user turn settled (stale_results R2 / R3): a reply that started background tasks

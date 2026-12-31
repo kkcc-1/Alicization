@@ -56,10 +56,11 @@ _BODY = re.compile(r"<body\b[^>]*>", re.I)
 # With a theme the bridge also keeps a page on its one sheet: a page whose blocks are higher than the sheet is
 # laid out on a larger sheet and scaled down to fit (to 70 % at most), so nothing is cut off at the bottom.
 # `fit` in the report is that scale (1: the page fits as written). A draft runs no script and is shown as it is.
+# `unseen` in the report counts the narrated elements that have words and cannot be seen (0 on a sound page).
 BRIDGE_JS = r"""
 (function () {
   var MAX = 6, timer = 0, token = %(token)s, cue = 0, focus = null, palette = "";
-  var VARS = /^:root\{(--[a-z0-9-]+:#[0-9A-Fa-f]{6};)+\}$/, scale = 1, MIN_FIT = 0.7, waits = 0;
+  var VARS = /^:root\{(--[a-z0-9-]+:#[0-9A-Fa-f]{6};)+\}$/, scale = 1, MIN_FIT = 0.7, waits = 0, settled = false;
   var MARKS = "h1,h2,h3,[data-alice-label],[data-step],[data-alice-id]";
   function txt(s, n) { return (s || "").replace(/\s+/g, " ").trim().slice(0, n); }
   function visible(el) {
@@ -80,16 +81,53 @@ BRIDGE_JS = r"""
     var sel = "";
     try { sel = txt(String(window.getSelection ? window.getSelection() : ""), 160); } catch (e) {}
     parent.postMessage({ type: "alice-canvas:state", token: token, title: txt(document.title, 80), headings: hs,
-                         selection: sel, steps: steps(), cue: cue, focus: focus, palette: palette, fit: scale }, "*");
+                         selection: sel, steps: steps(), cue: cue, focus: focus, palette: palette, fit: scale,
+                         unseen: unseen() }, "*");
+  }
+  function sheet() {
+    var kids = [], all = document.body ? document.body.children : [], i;
+    for (i = 0; i < all.length; i++) if (!/^(SCRIPT|STYLE|LINK|TEMPLATE)$/.test(all[i].tagName)) kids.push(all[i]);
+    return kids.length === 1 ? kids[0] : null;
+  }
+  // how many of the things the narration talks about have words and cannot be seen: no size, or off the sheet
+  function unseen() {
+    var els = document.querySelectorAll("[data-step]"), n = 0;
+    var W = document.documentElement.clientWidth, H = document.documentElement.clientHeight;
+    if (!(W > 0 && H > 0)) return 0;
+    for (var i = 0; i < els.length; i++) {
+      if (!txt(els[i].textContent, 4)) continue;
+      var r = els[i].getBoundingClientRect();
+      if (!(r.width > 1 && r.height > 1) || r.top >= H || r.bottom <= 0 || r.left >= W || r.right <= 0) n++;
+    }
+    return n;
+  }
+  // A background drawing that takes room in the flow pushes the words off the sheet (seen with a page whose own
+  // rule put its full-size decoration back into the flow). A child of the sheet that is a drawing with no words
+  // and nothing to point at, in the flow and tall, is laid behind the rest.
+  function settle() {
+    var p = sheet(), H = document.documentElement.clientHeight;
+    if (settled || !p || !(H > 0)) return;
+    settled = true;
+    for (var i = 0; i < p.children.length; i++) {
+      var c = p.children[i];
+      if (c.tagName.toLowerCase() !== "svg" && c.getAttribute("aria-hidden") !== "true") continue;
+      if (c.hasAttribute("data-step") || c.hasAttribute("data-alice-id")) continue;
+      if (c.querySelector("[data-step],[data-alice-id],text") || txt(c.textContent, 4)) continue;
+      var pos = getComputedStyle(c).position;
+      if (pos === "absolute" || pos === "fixed" || c.getBoundingClientRect().height < H * 0.4) continue;
+      c.style.setProperty("position", "absolute", "important");
+      c.style.inset = "0"; c.style.zIndex = "-1"; c.style.pointerEvents = "none";
+      p.style.isolation = "isolate";
+      if (getComputedStyle(p).position === "static") p.style.position = "relative";
+    }
   }
   function fit() {
     // only a page that builds on the theme, and only one that is a single sheet: its blocks are measured at
     // their own height (the ones that take what room is left, a drawing for one, count as nothing)
     if (scale !== 1 || !document.body || !document.querySelector("style[data-alice-theme]")) return;
-    var kids = [], all = document.body.children, i;
-    for (i = 0; i < all.length; i++) if (!/^(SCRIPT|STYLE|LINK|TEMPLATE)$/.test(all[i].tagName)) kids.push(all[i]);
-    if (kids.length !== 1) return;
-    var p = kids[0], W = document.documentElement.clientWidth, H = document.documentElement.clientHeight;
+    var p = sheet(), i;
+    if (!p) return;
+    var W = document.documentElement.clientWidth, H = document.documentElement.clientHeight;
     if (!(W > 0 && H > 0)) return later();
     var keep = p.style.cssText, was = [];
     p.style.height = "auto"; p.style.minHeight = "0"; p.style.overflow = "visible";
@@ -104,7 +142,7 @@ BRIDGE_JS = r"""
     p.style.transformOrigin = "0 0"; p.style.transform = "scale(" + scale + ")";
     soon();
   }
-  function refit() { try { fit(); } catch (e) {} }
+  function refit() { try { settle(); fit(); } catch (e) {} }
   // the frame has no size, or nothing in it has a height: it is not laid out yet (it is being put into the
   // panel, or it is not the page that is shown). It is looked at again shortly, and whenever its size changes.
   function later() { if (waits++ < 40) setTimeout(refit, 150); }

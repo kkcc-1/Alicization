@@ -1,0 +1,78 @@
+"""A reply that says the page is being made and calls nothing (harness/canvas/promise.py)."""
+
+import pytest
+
+from alicization.harness.canvas.promise import promised
+
+
+@pytest.mark.parametrize("reply, user", [
+    ("好呀，我先帮你把封面做出来。好嘞，我来给你做封面！", "我想做几页讲原神故事的PPT，你先把封面做出来吧。"),
+    ("好嘞，这就给你做故事开端那一页。", "接着做下一页，讲讲故事的开端。"),
+    ("好，我来补两条。", "第二页再补充两条要点。"),
+    ("好呀，这就做第三页。", "做第三页。"),
+    ("はい、表紙を作りますね。", "まず表紙を作って。"),
+    ("わかりました、すぐに追加します。", "三ページ目を足して。"),
+    ("Sure, I'll add that slide now.", "add a slide about the moons"),
+])
+def test_a_commitment_to_page_work(reply, user):
+    assert promised(reply, user)
+
+
+@pytest.mark.parametrize("reply, user", [
+    ("好，第三页做什么主题？你说个方向我就开做。", "做第三页。"),                 # asks first
+    ("这一页讲的是蒙德的故事，主角是温迪。", "这一页讲了什么？"),                  # talks about a page
+    ("好，我来给你讲讲这一页。", "把这一页讲给我听。"),                            # reading it out is not page work
+    ("好呀，我来帮你查一下明天的天气。", "明天天气怎么样？"),                      # work, but not on the canvas
+    ("哈哈，谢谢夸奖！", "这页做得真好。"),
+    ("", "做第三页。"), ("好，我来做。", ""),
+    ("そのページは光合成の説明です。", "このページは何？"),
+    ("That page is about the moons.", "what's on this page?"),
+])
+def test_not_a_commitment(reply, user):
+    assert not promised(reply, user)
+
+
+# ---- the call the controller makes in her place (core/canvas_hooks.py) ---------------------------------------
+
+from types import SimpleNamespace as NS  # noqa: E402
+
+from alicization.core.canvas_hooks import CanvasHooks  # noqa: E402
+
+
+class _Controller(CanvasHooks):
+    def __init__(self, heard, board=None, state="done"):
+        self.logged = []
+        self.session = NS(log=lambda kind, **kw: self.logged.append((kind, kw)))
+        self.harness = NS(canvas_on=True, canvas_session=NS(shown=lambda: board))
+        self._harness_user_transcript_state = lambda turn_id: (state, heard)
+
+
+def _resp(*said, kind="user", **harness):
+    return NS(kind=kind, turn_id="t3", response_id="r1", harness={"mark": 0, **harness},
+              clauses=[NS(text=s) for s in said])
+
+
+def test_the_users_words_are_handed_over_when_the_reply_only_said_so():
+    none = NS(tool_calls=[], cancelled=False)
+    c = _Controller("我想做几页讲原神故事的PPT，你先把封面做出来吧。")
+    r = _resp("好呀，我先帮你把封面做出来。", "好嘞，我来给你做封面！")
+    call = c._canvas_promised_call(r, none)
+    assert call["name"] == "handoff" and call["id"].startswith("call_")
+    assert call["arguments"] == {"instruction": "我想做几页讲原神故事的PPT，你先把封面做出来吧。", "deliverable": "canvas"}
+    assert c.logged[0][0] == "harness.promised_call" and r.harness["promised_call"] is True
+    assert c._canvas_promised_call(r, none) is None                         # once a reply
+
+    # a canvas is on the screen: the words go to it, as a change
+    c = _Controller("第二页再补充两条要点。", board=NS(task_ids=["task-1", "task-4"]))
+    assert c._canvas_promised_call(_resp("好，我来补两条。"), none)["arguments"] == {
+        "instruction": "第二页再补充两条要点。", "task_id": "task-4"}
+
+    # not hers to make: the call was made, the round was not a reply to the user, the tools were not offered,
+    # the words are not in yet, the canvas is off
+    c = _Controller("做第三页。")
+    assert c._canvas_promised_call(_resp("好呀，这就做第三页。"), NS(tool_calls=[{"name": "handoff"}], cancelled=False)) is None
+    assert c._canvas_promised_call(_resp("好呀，这就做第三页。", kind="notification"), none) is None
+    assert c._canvas_promised_call(_resp("好呀，这就做第三页。", brain_no_tools=True), none) is None
+    assert _Controller("做第三页。", state="pending")._canvas_promised_call(_resp("好呀，这就做第三页。"), none) is None
+    c.harness.canvas_on = False
+    assert c._canvas_promised_call(_resp("好呀，这就做第三页。"), none) is None

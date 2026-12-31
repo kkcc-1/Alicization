@@ -1,0 +1,466 @@
+/* Alicization Live Canvas - the layouts of a page that was written as a content sheet (blocks.py).
+ *
+ * blocks.py writes the markup, with these class names only; nothing here is for a page writer to use by hand.
+ * One 1280x720 sheet: a heading, then rows of one or two blocks that share the height that is left in
+ * proportion to what they hold (--w, set per row), then at most one closing line. A block stretches to its
+ * row and centres what it holds, so a page with little on it is not left half empty; the type size of the
+ * blocks is one of a few steps (.bk-d0 .. .bk-d4), picked so that the page fits.
+ *
+ * No colour is named: all of them are the palette's variables (--bg --surface --border --ink --ink-muted
+ * --track --zebra --accent --accent-ink --accent-2 --accent-2-ink --accent-soft --s1..--s8 --s1-ink..--s8-ink).
+ * Everything is sized in em of the block type size, so one step changes type, padding and gaps together.
+ */
+.bk-page, .bk-page *, .bk-page *::before, .bk-page *::after { box-sizing: border-box; }
+.bk-page {
+  --bk-fs: 22px;
+  position: relative;
+  isolation: isolate;
+  width: 1280px;
+  height: 720px;
+  padding: 40px 52px 36px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 20px;
+  line-height: 1.5;
+}
+/* (:where keeps these as weak as one class, so that every rule below wins over them) */
+.bk-page :where(h1, h3, p, ul, ol, figure, blockquote, table) { margin: 0; padding: 0; }
+.bk-page :where(ul, ol) { list-style: none; }
+.bk-page :where(i, em) { font-style: normal; }
+.bk-page :where(b, span, em, p, h3, blockquote) { overflow-wrap: anywhere; }
+.bk-page :where(td, th) { overflow-wrap: break-word; }
+.bk-d0 { --bk-fs: 32px; }
+.bk-d1 { --bk-fs: 28px; }
+.bk-d2 { --bk-fs: 25px; }
+.bk-d3 { --bk-fs: 22px; }
+.bk-d4 { --bk-fs: 20px; }
+
+/* what the page holds stands above the decoration, which takes no room and no click */
+.bk-page > :not(.bk-motif) { position: relative; z-index: 1; flex: 0 0 auto; min-width: 0; }
+.bk-page > .bk-motif { position: absolute; z-index: 0; pointer-events: none; }
+.bk-motif.bk-full { inset: 0; width: 100%; height: 100%; }
+.bk-motif.bk-corner { top: 0; right: 0; width: 320px; height: 130px; }
+.bk-motif .bk-ln-a { fill: none; stroke: var(--accent); stroke-width: 2.5; stroke-linecap: round; }
+.bk-motif .bk-ln-b { fill: none; stroke: var(--accent-2); stroke-width: 2; stroke-linecap: round; }
+.bk-motif .bk-fa { fill: var(--accent); }
+.bk-motif .bk-fb { fill: var(--accent-2); }
+.bk-motif .bk-fm { fill: var(--ink-muted); }
+.bk-motif .bk-glow { fill: var(--accent-soft); opacity: 0.6; filter: blur(70px); }
+
+/* ---- the heading ---- */
+.bk-head { display: flex; flex-direction: column; gap: 6px; }
+.bk-content > .bk-head { align-items: flex-start; }
+.bk-has-motif > .bk-head { padding-right: 230px; }
+.bk-kicker { font-size: 15px; line-height: 1.5; font-weight: 700; letter-spacing: 0.14em; color: var(--accent-ink); }
+.bk-title { font-size: 44px; line-height: 1.16; font-weight: 750; letter-spacing: -0.01em; }
+/* a heading or a quotation that breaks is broken into lines of about the same length */
+.bk-title, .bk-cover .bk-lead, .bk-closing .bk-lead, .bk-quote blockquote { text-wrap: balance; }
+.bk-lead { font-size: 22px; line-height: 1.5; color: var(--ink-muted); }
+
+/* ---- rows of blocks ---- */
+.bk-page > .bk-body {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.8em;
+  font-size: var(--bk-fs);
+  line-height: 1.5;
+}
+/* little on the page: the rows grow by three quarters at most, the rest of the room goes above and below */
+.bk-body.bk-air::before, .bk-body.bk-air::after { content: ""; flex: var(--sp, 0) 0 0px; }
+.bk-row { flex: var(--w, 1) 0 auto; min-height: 0; display: flex; align-items: stretch; gap: 0.8em; }
+.bk-row.bk-fixed { flex-grow: 0; }
+.bk-block { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 0.3em; }
+.bk-block > :not(.bk-cap) { flex: 1 1 auto; min-height: 0; }
+.bk-cap {
+  flex: 0 0 auto;
+  font-size: max(0.68em, 15px);
+  line-height: 1.4;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--ink-muted);
+}
+.bk-panel { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; }
+
+/* ---- cards: a name, a sentence, a badge. A last row that is not full is centred (grid-column-start). ---- */
+.bk-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(calc(var(--cols) * 2), minmax(0, 1fr));
+  grid-auto-rows: 1fr;
+  gap: 0.8em;
+}
+.bk-card {
+  --c: var(--s1);
+  --ci: var(--s1-ink);
+  grid-column-end: span 2;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0.4em;
+  padding: 0.8em 0.95em;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-top: 4px solid var(--c);
+  border-radius: 14px;
+  overflow: hidden;
+}
+.bk-card:nth-child(8n + 2) { --c: var(--s2); --ci: var(--s2-ink); }
+.bk-card:nth-child(8n + 3) { --c: var(--s3); --ci: var(--s3-ink); }
+.bk-card:nth-child(8n + 4) { --c: var(--s4); --ci: var(--s4-ink); }
+.bk-card:nth-child(8n + 5) { --c: var(--s5); --ci: var(--s5-ink); }
+.bk-card:nth-child(8n + 6) { --c: var(--s6); --ci: var(--s6-ink); }
+.bk-card:nth-child(8n + 7) { --c: var(--s7); --ci: var(--s7-ink); }
+.bk-card:nth-child(8n + 8) { --c: var(--s8); --ci: var(--s8-ink); }
+.bk-card-top { display: flex; align-items: center; gap: 0.55em; min-width: 0; }
+.bk-card h3 { min-width: 0; font-size: 1.08em; line-height: 1.3; font-weight: 700; }
+.bk-card p { font-size: 0.86em; line-height: 1.45; color: var(--ink-muted); }
+.bk-chip {
+  flex: 0 0 auto;
+  width: 1.9em;
+  height: 1.9em;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--c);
+  color: var(--ci);
+  font-size: 0.92em;
+  line-height: 1;
+  font-weight: 750;
+}
+.bk-tag {
+  display: inline-block;
+  margin-left: 0.6em;
+  padding: 0.15em 0.7em;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-size: max(0.6em, 14px);
+  line-height: 1.4;
+  font-weight: 700;
+  vertical-align: middle;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bk-feature .bk-card { gap: 0.6em; padding: 1.2em; }
+.bk-feature .bk-card-top { flex-direction: column; align-items: flex-start; }
+.bk-feature .bk-chip { width: 2.6em; height: 2.6em; font-size: 1em; }
+.bk-feature .bk-card h3 { font-size: 1.25em; }
+.bk-feature .bk-card p { font-size: 0.95em; }
+
+/* ---- a list of points ---- */
+.bk-list { display: grid; grid-auto-rows: 1fr; padding: 0.3em 1.1em; }
+.bk-list.bk-two { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 2em; }
+.bk-list > li { display: flex; align-items: center; gap: 0.8em; min-width: 0; padding: 0.55em 0; border-top: 1px solid var(--border); }
+.bk-list > li:first-child, .bk-list.bk-two > li:nth-child(2) { border-top: 0; }
+.bk-mark { flex: 0 0 auto; width: 0.55em; height: 0.55em; border-radius: 3px; background: var(--accent); }
+.bk-list b, .bk-close-list b { display: block; font-weight: 650; line-height: 1.35; }
+.bk-list span, .bk-close-list span { display: block; font-size: 0.82em; line-height: 1.4; color: var(--ink-muted); }
+
+/* ---- numbers that matter ---- */
+.bk-stats-grid { display: grid; grid-template-columns: repeat(var(--cols), minmax(0, 1fr)); grid-auto-rows: 1fr; gap: 0.8em; }
+.bk-stat {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0.1em;
+  padding: 0.7em 1em;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+}
+.bk-stat b { font-size: 2.1em; line-height: 1.12; font-weight: 780; letter-spacing: -0.02em; color: var(--accent-ink); white-space: nowrap; }
+.bk-stat:nth-child(2n) b { color: var(--accent-2-ink); }
+.bk-stat span { font-size: 0.86em; line-height: 1.3; font-weight: 650; }
+.bk-stat small { font-size: max(0.7em, 15px); line-height: 1.35; color: var(--ink-muted); }
+.bk-stat.bk-long b { font-size: 1.5em; line-height: 1.13; white-space: normal; }
+/* three tiles in two columns: the last one takes the row */
+.bk-stats-grid[style*="--cols:2"] > .bk-stat:last-child:nth-child(odd) { grid-column: 1 / -1; }
+
+/* ---- bars: --v is the share of the longest one, in percent ---- */
+.bk-bars { display: flex; flex-direction: column; padding: 0.65em 1.1em; }
+.bk-bar {
+  --v: 0;
+  --c: var(--s1);
+  flex: 1 1 auto;
+  min-height: 1.75em;
+  display: grid;
+  grid-template-columns: var(--lw, 6em) minmax(0, 1fr) var(--vw, 3.4em);
+  align-items: center;
+  column-gap: 0.7em;
+}
+.bk-bar > span { font-size: 0.86em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bk-bar > i { display: block; height: 1.05em; border-radius: 0.35em; background: var(--track); position: relative; overflow: hidden; }
+.bk-bar > i::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: calc(var(--v) * 1%);
+  max-width: 100%;
+  border-radius: 0.35em;
+  background: var(--c);
+}
+.bk-bar > b { font-size: 0.88em; font-weight: 700; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bk-bar:nth-child(8n + 2) { --c: var(--s2); }
+.bk-bar:nth-child(8n + 3) { --c: var(--s3); }
+.bk-bar:nth-child(8n + 4) { --c: var(--s4); }
+.bk-bar:nth-child(8n + 5) { --c: var(--s5); }
+.bk-bar:nth-child(8n + 6) { --c: var(--s6); }
+.bk-bar:nth-child(8n + 7) { --c: var(--s7); }
+.bk-bar:nth-child(8n + 8) { --c: var(--s8); }
+
+/* ---- steps in order: across a full row, down a half one ---- */
+.bk-num {
+  flex: 0 0 auto;
+  width: 1.9em;
+  height: 1.9em;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-size: 0.88em;
+  line-height: 1;
+  font-weight: 750;
+}
+.bk-steps b { display: block; font-size: 1.02em; line-height: 1.3; font-weight: 700; }
+.bk-steps span { display: block; font-size: 0.84em; line-height: 1.45; color: var(--ink-muted); }
+.bk-steps.bk-h { display: flex; gap: 1.9em; }
+.bk-steps.bk-h > li {
+  flex: 1 1 0;
+  min-width: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0.35em;
+  padding: 0.8em 0.9em;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+}
+.bk-steps.bk-h > li + li::before {
+  content: "";
+  position: absolute;
+  left: -1.3em;
+  top: 50%;
+  width: 0.62em;
+  height: 0.62em;
+  border-top: 3px solid var(--accent);
+  border-right: 3px solid var(--accent);
+  transform: translateY(-50%) rotate(45deg);
+}
+.bk-steps.bk-v { display: grid; grid-auto-rows: 1fr; padding: 0.4em 1em; }
+.bk-steps.bk-v > li { position: relative; display: flex; align-items: center; gap: 0.8em; min-width: 0; padding: 0.45em 0; }
+.bk-steps.bk-v > li:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  left: calc(0.836em - 1px);
+  top: 50%;
+  width: 2px;
+  height: 100%;
+  background: var(--border);
+}
+.bk-steps.bk-v .bk-num { position: relative; z-index: 1; }
+
+/* ---- points in time ---- */
+.bk-tl em { font-weight: 750; color: var(--accent-ink); line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bk-tl b { display: block; line-height: 1.33; font-weight: 700; }
+.bk-tl span { display: block; font-size: 0.84em; line-height: 1.45; color: var(--ink-muted); }
+.bk-tl.bk-h { display: grid; grid-template-columns: repeat(var(--cols), minmax(0, 1fr)); column-gap: 0.8em; }
+.bk-tl.bk-h > li { display: flex; flex-direction: column; gap: 0.35em; min-width: 0; }
+.bk-tl.bk-h em { font-size: 1.05em; }
+.bk-tl.bk-h .bk-dot { flex: 0 0 auto; display: block; position: relative; height: 0.9em; }
+.bk-tl.bk-h .bk-dot::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: -0.8em;
+  top: calc(50% - 1px);
+  height: 2px;
+  background: var(--border);
+}
+.bk-tl.bk-h > li:last-child .bk-dot::before { right: 0; }
+.bk-tl.bk-h .bk-dot::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0.9em;
+  height: 0.9em;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 4px var(--bg);
+}
+.bk-tl.bk-h > li > div {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0.2em;
+  padding: 0.65em 0.8em;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+}
+.bk-tl.bk-v { display: grid; grid-auto-rows: 1fr; padding: 0.4em 1em; }
+.bk-tl.bk-v > li {
+  position: relative;
+  display: grid;
+  grid-template-columns: calc(var(--lw, 4) * 0.95em) 1.2em minmax(0, 1fr);
+  column-gap: 0.6em;
+  align-items: center;
+  padding: 0.45em 0;
+}
+.bk-tl.bk-v em { font-size: 0.95em; text-align: right; }
+.bk-tl.bk-v .bk-dot { justify-self: center; position: relative; z-index: 1; width: 0.8em; height: 0.8em; border-radius: 50%; background: var(--accent); }
+.bk-tl.bk-v > li:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  left: calc(var(--lw, 4) * 0.95em + 1.2em - 1px);
+  top: 50%;
+  width: 2px;
+  height: 100%;
+  background: var(--border);
+}
+
+/* ---- a table ---- */
+.bk-table { display: flex; flex-direction: column; overflow: hidden; }
+.bk-tbl { flex: 1 1 auto; width: 100%; border-collapse: separate; border-spacing: 0; font-size: 0.86em; line-height: 1.35; }
+.bk-tbl th, .bk-tbl td { padding: 0.45em 0.95em; text-align: left; vertical-align: middle; border-bottom: 1px solid var(--border); }
+.bk-tbl th { background: var(--accent-soft); font-size: max(0.84em, 15px); font-weight: 750; letter-spacing: 0.04em; }
+.bk-tbl tbody tr:last-child td { border-bottom: 0; }
+.bk-tbl tbody tr:nth-child(even) td { background: var(--zebra); }
+.bk-tbl .bk-fig { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* ---- two or three things side by side, point by point ---- */
+.bk-cmp {
+  display: grid;
+  grid-template-columns: repeat(var(--cols), minmax(0, 1fr));
+  grid-template-rows: auto repeat(var(--rows), minmax(0, 1fr));
+  column-gap: 0.8em;
+}
+.bk-cmp.bk-asp { grid-template-columns: minmax(3em, max-content) repeat(var(--cols), minmax(0, 1fr)); }
+.bk-cmp-head {
+  --c: var(--s1);
+  --ci: var(--s1-ink);
+  padding: 0.5em 1em;
+  border-radius: 14px 14px 0 0;
+  background: var(--c);
+  color: var(--ci);
+  font-size: 1.05em;
+  line-height: 1.3;
+  font-weight: 750;
+}
+.bk-cmp-head.bk-s2 { --c: var(--s2); --ci: var(--s2-ink); }
+.bk-cmp-head.bk-s3 { --c: var(--s3); --ci: var(--s3-ink); }
+.bk-cmp-cell {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  padding: 0.45em 1em;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-top: 0;
+  font-size: 0.95em;
+  line-height: 1.35;
+}
+.bk-cmp-cell.bk-last { border-radius: 0 0 14px 14px; }
+.bk-cmp-corner { min-width: 0; }
+.bk-cmp-aspect {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  text-align: right;
+  font-size: 0.8em;
+  line-height: 1.3;
+  font-weight: 700;
+  color: var(--ink-muted);
+}
+
+/* ---- one sentence that is somebody's ---- */
+.bk-quote {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0.5em;
+  padding: 1.1em 1.4em 1.1em 3.6em;
+  border-radius: 14px;
+  background: var(--accent-soft);
+  box-shadow: inset 5px 0 0 var(--accent);
+}
+.bk-quote::before {
+  content: "\201C";
+  position: absolute;
+  left: 0.3em;
+  top: 0.08em;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 4em;
+  line-height: 1;
+  font-weight: 700;
+  color: var(--accent-ink);
+  opacity: 0.5;
+}
+.bk-quote blockquote { font-size: 1.3em; line-height: 1.45; font-weight: 650; }
+.bk-quote figcaption { font-size: 0.84em; line-height: 1.5; color: var(--ink-muted); }
+.bk-quote figcaption::before { content: "\2014\2002"; }
+
+/* ---- a paragraph or two ---- */
+.bk-text { display: flex; flex-direction: column; justify-content: center; gap: 0.6em; padding: 0.9em 1.2em; }
+.bk-text p { font-size: 0.95em; line-height: 1.6; }
+
+/* ---- short labels in a row ---- */
+.bk-tags { display: flex; flex-wrap: wrap; gap: 0.5em; }
+.bk-tags li {
+  padding: 0.25em 0.9em;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-size: 0.8em;
+  line-height: 1.5;
+  font-weight: 700;
+}
+
+/* ---- the closing line of a page ---- */
+.bk-note {
+  padding: 14px 20px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  box-shadow: inset 5px 0 0 var(--accent);
+  font-size: 20px;
+  line-height: 1.5;
+  font-weight: 600;
+}
+
+/* ---- the first page of a deck ---- */
+.bk-cover { align-items: center; justify-content: center; gap: 22px; padding: 112px 110px 104px; text-align: center; }
+.bk-cover-in { max-width: 1000px; display: flex; flex-direction: column; align-items: center; gap: 18px; }
+.bk-cover .bk-kicker { font-size: 18px; letter-spacing: 0.3em; }
+.bk-cover .bk-title { font-size: 78px; line-height: 1.14; font-weight: 800; letter-spacing: 0.02em; }
+.bk-cover .bk-title.bk-long { font-size: 58px; }
+.bk-cover .bk-lead { font-size: 27px; }
+.bk-rule { display: block; width: 120px; height: 4px; border-radius: 2px; background: var(--accent); }
+.bk-cover .bk-tags { justify-content: center; margin-top: 6px; }
+.bk-cover .bk-tags li { padding: 6px 18px; background: var(--surface); border: 1px solid var(--border); color: var(--ink-muted); font-size: 18px; font-weight: 600; }
+.bk-cover .bk-note { padding: 0; background: none; box-shadow: none; font-size: 18px; font-weight: 500; color: var(--ink-muted); }
+
+/* ---- the last page of a deck ---- */
+.bk-closing { align-items: center; justify-content: center; gap: 26px; padding: 104px 120px 100px; text-align: center; }
+.bk-closing .bk-head { align-items: center; gap: 10px; }
+.bk-closing .bk-title { font-size: 60px; font-weight: 800; }
+.bk-closing .bk-lead { font-size: 25px; max-width: 920px; }
+.bk-close-list { width: 100%; max-width: 880px; display: grid; padding: 0.2em 1.4em; font-size: 24px; text-align: left; }
+.bk-close-list > li { display: flex; align-items: center; gap: 0.8em; min-width: 0; padding: 0.62em 0; border-top: 1px solid var(--border); }
+.bk-close-list > li:first-child { border-top: 0; }
+.bk-closing.bk-many .bk-close-list { font-size: 21px; }
+.bk-closing .bk-note { padding: 0; background: none; box-shadow: none; font-size: 22px; font-weight: 700; letter-spacing: 0.08em; color: var(--accent-ink); }

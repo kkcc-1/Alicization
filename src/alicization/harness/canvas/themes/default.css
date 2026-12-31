@@ -56,6 +56,10 @@ html, body {
 .page > :is(.grid-2, .grid-3, .grid-4, .stack, .card, .bar-chart, .flow, .points, .viz) { flex: 1 1 auto; }
 .page > :is(.grid-2, .grid-3, .grid-4):has(> .kpi) { flex: 0 1 auto; }
 .page > :is(.foot, .banner):last-child { margin-top: auto; }
+/* a decoration layer (a child marked aria-hidden) takes no room and lies behind the words, whatever the page's own
+   rules say about it: one that came back into the flow has pushed every word off the sheet */
+.page { position: relative; isolation: isolate; }
+.page > [aria-hidden="true"] { position: absolute !important; z-index: -1 !important; pointer-events: none !important; }
 
 .head { display: flex; flex-direction: column; gap: 6px; }
 .kicker {

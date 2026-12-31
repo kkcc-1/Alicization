@@ -126,3 +126,41 @@ def test_frame_policy_is_what_stops_a_page_from_leaving(site, tmp_path):
         b.close()
         srv.close()
     assert any(re.match(r"/dev/leak-nav\?x=page-text", p) for p in srv.seen), srv.seen
+
+
+DECORATED = """<!doctype html><html lang="zh"><head><meta charset="utf-8"><title>t</title><style>
+.sky { position: absolute; inset: 0; z-index: 0; }
+.page > *:not(.sky) { position: relative; z-index: 1; }
+.wind { position: absolute; inset: 0; z-index: 0; }
+</style></head><body><main class="page">
+<svg class="sky" viewBox="0 0 1280 720" %(mark)s><rect width="1280" height="720" fill="var(--accent-soft)"/></svg>
+<svg class="wind" viewBox="0 0 1280 720" %(mark)s><path d="M0 200 C 300 100, 600 300, 1280 200" stroke="var(--accent)" fill="none"/></svg>
+<header class="head" data-step="1"><h1>故事的开端</h1></header>
+<section class="grid-3"><div class="card" data-step="2"><h3>异乡的旅行者</h3><p>兄妹二人自异世界醒来。</p></div></section>
+</main></body></html>"""
+
+
+@pytest.mark.parametrize("mark", ['aria-hidden="true"', ""])
+def test_a_decoration_that_falls_into_the_flow_does_not_push_the_words_off_the_sheet(site, tmp_path, mark):
+    """The page's own rule puts its second full-size drawing back into the flow (seen live: a page of background
+    and nothing else). Marked as decoration, the stylesheet keeps it out; unmarked, the page bridge does."""
+    import time
+
+    from alicization.harness.canvas.render import render_page
+    from alicization.harness.canvas.theme import load_theme
+    from canvas_browser import Browser
+    t = load_theme("default")
+    (tmp_path / "p.html").write_text(render_page(DECORATED % {"mark": mark}, theme=t.css, palette=t.vars_css, bridge=True),
+                                     encoding="utf-8")
+    try:
+        b = Browser(str(tmp_path / "profile"), width=1280, height=720)
+    except Exception as e:  # noqa: BLE001
+        pytest.skip(f"Chrome did not start: {e}")
+    try:
+        b.goto("file://" + str(tmp_path / "p.html"))
+        time.sleep(0.8)
+        boxes = json.loads(b.eval("""JSON.stringify([...document.querySelectorAll('[data-step]')].map((e) => {
+            const r = e.getBoundingClientRect(); return [Math.round(r.top), Math.round(r.bottom), Math.round(r.height)]; }))"""))
+    finally:
+        b.close()
+    assert len(boxes) == 2 and all(h > 40 and 0 <= top and bottom <= 720 for top, bottom, h in boxes), boxes

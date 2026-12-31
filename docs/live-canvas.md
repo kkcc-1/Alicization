@@ -89,7 +89,17 @@ built-in page builder has not read it yet. The pages being made go on. A request
 running turn is a task of that turn, and the stop stops that task. One the page builder has read stays.
 
 Whether a page really changed is not taken on the agent's word. A new revision is published only for a file
-whose bytes differ.
+whose bytes differ. The built-in page builder goes one step further: when a page it was asked to change comes
+back byte for byte the same, it asks once more from the page's notes without showing the old page, and if
+that is the same again it reports "nothing changed" for that page instead of "written". The reply model is
+told to pass that on as it is and ask what you see.
+
+A stop that names the talking ("别说了", "闭嘴", "黙って", "stop talking", "be quiet") stops her voice and
+withdraws a search whose result would only be read out. Background work goes on: the pages being made are
+finished, and the session log's `harness.stop` carries `speech_only: true` with the tasks it kept. A stop that
+names no talking ("停", "算了", "stop", "别查了") keeps its old scope. When a stop does end background work, the
+history the reply model reads gets a `stopped_by_user` note listing those tasks, so that a later answer does not
+say they are still running.
 
 ### The built-in page builder
 
@@ -109,6 +119,59 @@ a backend named `canvas_runner` is added. It makes one call for the list of page
 thinking off. New canvases go to this builder unless the reply model names another agent; it takes canvases
 only. A change request is read before the next page is begun: pages not written yet follow the new wish, and of
 the written ones only those the wish is about are written again.
+
+A change to a deck is answered with what changes and nothing else: `add` (new pages, each with the file it
+comes after), `change` (pages to write again), `remove`, `order`, and a new `title` or `style`. A page the
+request is not about is not in the answer and cannot be touched by it. "Two more points on page 2" is a change
+of that page; "the next page" with no topic is a new page whose topic the builder picks from where the deck
+stands. An answer that cannot be read as JSON is asked for once more. A turn that still fails ends with one
+sentence in the deck's language for the task list; the exception text goes to the event's `detail`.
+
+#### Content sheets
+
+With the built-in stylesheet (`theme_css: default`) a page is normally not written as HTML. The model writes a
+content sheet, a few plain lines:
+
+```
+page: content
+kicker: 原神故事
+title: 提瓦特的七国
+lead: 七位神明，七种元素。
+[cards]
+蒙德 | 自由之城，风神巴巴托斯守护的牧歌之地。 | 风
+璃月 | 契约之港，岩神摩拉克斯治下的商贸之都。 | 岩
+[note]
+旅途从蒙德开始。
+```
+
+`harness/canvas/blocks.py` reads the sheet and writes the page from fixed layouts (`themes/blocks.css`, class
+names starting with `bk-`): cards, bullets, stats, bars, steps, timeline, table, compare, quote, text, tags and
+a closing note. Blocks are put in rows of one or two, the type size is one of five steps (32 to 20 px) picked
+so that the page fits, and lists stretch to the room that is left. The model never writes a colour, a size or a
+tag, so a page cannot come out with its text off the sheet or under a decoration. A line or block that ends in
+` @k` is tied to presenter note `k`. Each deck gets one of five decorations (`MOTIFS`), the same on all its
+pages.
+
+The sheet is kept in the page (`<meta name="alice-sheet">`). When you ask for a change, the model is shown
+that sheet and not the markup, which keeps the request short. While a page is being written, drafts are laid
+out from the lines that have arrived. A request for a picture (a diagram, a map, a cross-section) is still
+answered with a whole HTML page, under the rules of the stylesheet's guide. A stylesheet of your own has no
+such layouts, so with one every page stays HTML.
+
+Limits per page: 6 blocks; 9 cards, 8 bullets, 6 stats, 10 bars, 6 steps, 7 timeline points, 12 table rows,
+8 compare rows. What is over the limit is dropped. A page that still does not fit is scaled down by the page
+bridge, to 0.7 at most.
+
+#### A reply that says it will, and calls nothing
+
+The reply model sometimes says "I'll make that page" and makes no `handoff` call, above all in the
+think-while-speaking tiers, where it speaks before it thinks. You would hear that work has begun and wait for
+nothing. When the first round of a reply to your turn commits to page work in words alone
+(`harness/canvas/promise.py`: a commitment and a making verb in the reply, and a page word in the reply or in
+what you said, and no question), the controller makes the call itself with your own words as the instruction:
+to the canvas on the screen if there is one, else as a new canvas. The session log gets
+`harness.promised_call`. A tool call that was cut off at the reply model's token limit is not run either; the
+log gets `harness.tool_call_cut` and the history a note that nothing was started.
 
 `llm` is any OpenAI-compatible chat endpoint (the settings of `harness/llm.py`). Without `base_url` and `model`
 the builder is not offered. Where `background_agents.require_subscription` is on, an endpoint that needs an API
@@ -245,9 +308,18 @@ under TWS yet.
   have been seen to work but are not measured.
 - Spoken commands were written from examples, not calibrated on real ASR output. Misheard commands fall
   through to the reply model, which can still call `canvas_control`.
-- The built-in page builder's prompts have only met a scripted endpoint. Page quality and first-page time
-  with a real model are unmeasured. It does not delete the file of a page that was dropped from the deck; the
-  page simply stops being listed, and its file name is not given to another page.
+- The built-in page builder has met one real model (`deepseek-flash`) in a few short spoken sessions. In one
+  of them (think-while-speaking tier, four page requests) a page was ready 5.8 to 6.5 seconds after the end of
+  the request. Asked directly, without the voice side, a sheet page took 2.2 to 2.5 seconds and a drawn page
+  5.1. One run each; page quality is not measured. A drawing is still free HTML, and labels on it can overlap.
+  The builder does not delete the file of a page that was dropped from the deck; the page simply stops being
+  listed, and its file name is not given to another page.
+- The content-sheet layouts were looked at in headless Chrome at 1280x720 with one machine's fonts. Heights
+  are reckoned from character counts, so another font can be off by some percent; the page bridge's scaling
+  catches what does not fit.
+- The check for a reply that promises page work and calls nothing is a word pattern for Chinese, Japanese and
+  English. It is unit-tested, and the miss it is for was seen once in a live session before the check existed;
+  it has not fired in a live session since.
 - Desktop-hosted agents (Electron client) cannot make a canvas: their files are on your computer, where
   the server cannot watch them. A canvas goes to an agent on the server instead.
 - The panel was tested in current Chrome only.

@@ -24,9 +24,10 @@ page, prompt or rule changes.
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 
-from alicization.harness.canvas import palettes
+from alicization.harness.canvas import blocks, palettes
 from alicization.harness.canvas.artifacts import read_plain
 
 BUILTIN = ("default",)
@@ -42,6 +43,7 @@ class Theme:
     guide: str = ""
     palette: str | None = None           # the palette pages come in, "category/id" (the built-in theme only)
     vars_css: str = ""                   # ... and its variables, as the ``:root{...}`` block that goes into a page
+    sheets: bool = False                 # it has the layouts of content sheets (blocks.py): pages may be written as one
 
     def registry(self) -> dict | None:
         """What the browser needs to offer the palettes (None for a stylesheet that has none)."""
@@ -64,6 +66,12 @@ def _read(path: str, limit: int, what: str) -> str:
     if "\x00" in text:
         raise ValueError(f"controller.harness.canvas.{what}: {path!r} is not a text file")
     return text
+
+
+def _lean(css: str) -> str:
+    """A stylesheet without its comments, indentation and empty lines (nothing a browser reads is touched)."""
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    return "\n".join(line for line in (re.sub(r"[ \t]+", " ", x).strip() for x in css.splitlines()) if line)
 
 
 def load_theme(css: str | None, guide: str | None = None, palette: str | None = None) -> Theme | None:
@@ -92,7 +100,10 @@ def load_theme(css: str | None, guide: str | None = None, palette: str | None = 
                          f"with every page request")
     if css in BUILTIN:
         ref = palette or palettes.DEFAULT
-        return Theme(name=css, css=sheet, guide=words, palette=ref, vars_css=palettes.palette_css(ref))
+        # (the layouts a content sheet is rendered with: their own classes, the same variables. The stylesheet goes
+        # out with every page and every draft of one, so its comments and indentation stay in the file)
+        sheet += "\n" + _lean(_read(os.path.join(_HERE, blocks.CSS_FILE), THEME_BYTES, "theme_css"))
+        return Theme(name=css, css=sheet, guide=words, palette=ref, vars_css=palettes.palette_css(ref), sheets=True)
     return Theme(name=css, css=sheet, guide=words)
 
 

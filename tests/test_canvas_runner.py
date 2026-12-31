@@ -191,7 +191,7 @@ def test_a_reader_never_finds_half_a_page(tmp_path, monkeypatch):
         be2 = _runner(ep, concurrency=1)
         os.makedirs(tmp_path / "cut")
         _, evs = await _turn(be2, await be2.create_session(str(tmp_path / "cut")), "两页")
-        assert evs[-1].type == "turn_error" and "incomplete" in evs[-1].error
+        assert evs[-1].type == "turn_error" and "incomplete" in evs[-1].detail and "没做成" in evs[-1].error
         assert _files(tmp_path / "cut") == ["manifest.json", "page-1.html"]
         await be.close(), await be2.close()
 
@@ -477,7 +477,7 @@ def test_a_failed_page_ends_the_turn_and_the_finished_pages_stay(tmp_path):
         be = _runner(ep, concurrency=1)
         sess = await be.create_session(str(tmp_path))
         _, evs = await _turn(be, sess, "讲讲光合作用")
-        assert evs[-1].type == "turn_error" and "HTTP 500" in evs[-1].error and not be.is_busy(sess)
+        assert evs[-1].type == "turn_error" and "HTTP 500" in evs[-1].detail and not be.is_busy(sess)
         assert ep.kinds() == ["plan", "page-1", "page-2", "page-3"]                       # nothing after the failure
         assert _files(tmp_path) == ["manifest.json", "page-1.html", "page-2.html"]
         # a wish the failed turn had not read is not carried out later, behind the user's back
@@ -497,7 +497,7 @@ def test_a_failed_page_ends_the_turn_and_the_finished_pages_stay(tmp_path):
         ep2 = Endpoint(titles=[])
         be2 = _runner(ep2)
         _, evs = await _turn(be2, await be2.create_session(str(tmp_path / "b")), "讲讲光合作用")
-        assert evs[-1].type == "turn_error" and "empty" in evs[-1].error and _files(tmp_path / "b") == []
+        assert evs[-1].type == "turn_error" and "empty" in evs[-1].detail and _files(tmp_path / "b") == []
         await be.close(), await be2.close()
 
     asyncio.run(run())

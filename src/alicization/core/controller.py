@@ -51,6 +51,7 @@ from alicization.asr.prior import apply_short_prior, prior_request, text_languag
 from alicization.turn import echo as echo_text
 from alicization.ipc.framing import PcmFrame
 from alicization.tts.client import TtsClient, TtsResult
+from alicization.tts.length import frame_cap, is_short
 from alicization.tts.multilingual_style import MultilingualStyle
 from alicization.tts.readings import Readings
 from alicization.turn.incomplete import looks_incomplete
@@ -72,6 +73,7 @@ if TYPE_CHECKING:
 _PROACTIVE_TTS_CACHE_MAX_ENTRIES = 32
 _PROACTIVE_TTS_CACHE_MAX_ENTRY_BYTES = 2 * 1024 * 1024
 _PROACTIVE_TTS_CACHE_MAX_TOTAL_BYTES = 16 * 1024 * 1024
+_TTS_WORKER_MAX_FRAMES = 400                 # the voice worker's own limit a clause (tts/fast_loader.py)
 _PROACTIVE_TTS_CACHE: OrderedDict[tuple[Any, ...], tuple[list[tuple[int, bytes]], float, int]] = OrderedDict()
 _PROACTIVE_TTS_CACHE_BYTES = 0
 
@@ -4208,6 +4210,9 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
                         return "tools"
                     if item.usage:
                         await self._emit("response.usage", response_id=resp.response_id, usage=item.usage)
+                    if self.harness is not None:
+                        self._harness_note_cut_call(resp, item)
+                        self._harness_note_stopped(resp)
                     if self.harness is not None and self._harness_take_calls(resp, cont, item):
                         return "tools"
                     has_user_input = (
@@ -4850,6 +4855,14 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
                         await self._emit("tts.readings", response_id=resp.response_id, clause_index=clause.index,
                                          replaced=replaced)
                 clause.used_tts_context = "context" in extra
+                # The voice model does not reliably end a very short clause, least of all one sent with an emotion
+                # (tts/length.py): an interjection goes out in the plain voice, and every clause with a frame limit
+                # that follows from its length.
+                if emotion is not None and is_short(text):
+                    emotion, intensity = None, None
+                tts_frame_cap = frame_cap(text)
+                if tts_frame_cap >= _TTS_WORKER_MAX_FRAMES:
+                    tts_frame_cap = None                 # (the worker's own limit is the tighter one)
                 cur_rid, cur_tts = rid, tts
                 self._tts_rid, self._tts_active = rid, tts
                 self._refresh_local_gpu_qos(tts_busy=True)
@@ -4881,7 +4894,7 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
                     synth_extra = {**extra, "mode": tts_mode} if tts_mode is not None else extra
                     async for raw_ev in tts.synthesize(text, audio_handle=resp.audio_handle, epoch=epoch,
                                                        emotion=emotion, intensity=intensity, reference_audio=ref_audio,
-                                                       reference_text=ref_text, seed=1,
+                                                       reference_text=ref_text, seed=1, max_frames=tts_frame_cap,
                                                        chunk_ramp=self._effective_chunk_ramp(), rid=rid, **synth_extra):
                         yield raw_ev
 
@@ -4982,7 +4995,11 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
                             _proactive_tts_cache_put(pro_cache_key, pro_rec_buf, float(ev.audio_s or 0.0))
                         await self._emit("tts.clause_done", response_id=resp.response_id, clause_index=clause.index,
                                          timing=ev.timing, audio_s=ev.audio_s, error=ev.error,
-                                         **({"path": ev.path} if getattr(ev, "path", None) else {}))
+                                         **({"path": ev.path} if getattr(ev, "path", None) else {}),
+                                         # cut at the frame limit: the model had not ended the clause by itself
+                                         **({"cut_at_frames": tts_frame_cap}
+                                            if (tts_frame_cap and not ev.natural_eos and not ev.cancelled and not ev.error
+                                                and (ev.frames or 0) >= tts_frame_cap) else {}))
                         _maybe_prefetch()
                         if clause.done_event is not None:
                             clause.done_event.set()

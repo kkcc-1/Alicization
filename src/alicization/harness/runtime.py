@@ -2197,7 +2197,10 @@ class HarnessRuntime:
                 return None
             it, via = hit
             rec = {"turn_id": turn_id, "phrase": it.phrase, "kind": it.kind, "rest": it.rest[:200], "via": via,
-                   "prev_turn": prev_turn, "seen": set(), "at": self.clock()}
+                   "prev_turn": prev_turn, "seen": set(), "at": self.clock(),
+                   # 「别说了」 and nothing else: the voice is to stop. Work a background agent does (a page being
+                   # made) goes on; a search whose result would only be read out is still withdrawn.
+                   "speech_only": it.kind == "bare" and bool(getattr(it, "speech", False))}
             self._stops[turn_id] = rec
         cands = [t for t in self.ledger.tasks() if -1 < turn_ordinal(t.meta.get("origin_turn")) < here]
         if self.agent_host is not None:
@@ -2208,12 +2211,13 @@ class HarnessRuntime:
                 elif -1 < turn_ordinal(ht.meta.get("origin_turn")) < here:
                     cands.append(ht)
         tasks, kept = self._apply_stop(rec, cands)
-        if self.canvas_session is not None:          # harness/canvas: a change that turn asked for and that waits
-            tasks += self.canvas_session.stop_said(rec["prev_turn"])
+        if self.canvas_session is not None and not rec.get("speech_only"):
+            tasks += self.canvas_session.stop_said(rec["prev_turn"])   # harness/canvas: a change that turn asked for and that waits
         if not (new or tasks or kept):
             return None
         return {"turn_id": turn_id, "phrase": rec["phrase"], "kind": rec["kind"], "rest": rec["rest"],
-                "via": rec["via"], "prev_turn": rec["prev_turn"], "new": new, "tasks": tasks, "kept": kept}
+                "via": rec["via"], "prev_turn": rec["prev_turn"], "new": new, "tasks": tasks, "kept": kept,
+                **({"speech_only": True} if rec.get("speech_only") else {})}
 
     def _apply_stop(self, rec: dict[str, Any], cands: list[Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         sc = self.stale_cfg
@@ -2227,7 +2231,7 @@ class HarnessRuntime:
             if t.kind in sc["supersede_kinds"]:
                 reach = True
             elif t.kind == "agent":
-                mode = sc["stop_agent"]
+                mode = "never" if rec.get("speech_only") else sc["stop_agent"]
                 if mode == "all":
                     reach = True
                 elif (
@@ -2240,7 +2244,8 @@ class HarnessRuntime:
                 else:
                     if self._live(t):
                         kept.append({"task_id": t.task_id, "kind": t.kind,
-                                     "reason": "stop_agent_never" if mode == "never" else "older_turn"})
+                                     "reason": "speech_only" if rec.get("speech_only") else
+                                     "stop_agent_never" if mode == "never" else "older_turn"})
                     continue
             else:
                 if self._live(t):
