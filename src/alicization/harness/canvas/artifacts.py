@@ -44,8 +44,8 @@ _TEXT_KEYS = frozenset({
     "oldString", "newString", "old_str", "new_str", "replace_all", "replaceAll", "expected_replacements",
     "instruction", "description", "new_source", "cell_id", "cell_type", "edit_mode", "insert_line",
 })
-# ... and the directory the call runs in (``permission_details`` reads that one: ``cwd``, ``cwd_verified``)
-_CWD_KEYS = frozenset({"cwd", "workdir", "working_directory"})
+# ... and the directory the call runs in (``scoped_write`` says what may stand there)
+_CWD_KEYS = ("cwd", "workdir", "working_directory")
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
 _TITLE = re.compile(rb"<title[^>]*>(.*?)</title>", re.I | re.S)
 _CLOSED = re.compile(rb"</(?:html|svg)\s*>\s*(?:<!--.*?-->\s*)*$", re.I | re.S)
@@ -283,7 +283,7 @@ def _one_file(raw: Any) -> bool:
         return False
     for k, v in raw.items():
         if k in _FILE_KEYS:
-            ok = isinstance(v, str)
+            ok = isinstance(v, str) and bool(v)      # (a name that is not there is no name: where would it write?)
         elif k == "edits":                           # several replacements, in that one file
             ok = isinstance(v, list) and all(
                 isinstance(e, dict) and all(x in _TEXT_KEYS and plain(y) for x, y in e.items()) for e in v)
@@ -304,22 +304,29 @@ def scoped_write(details: Any, directory: str) -> bool:
     directory. A relative path is the tool's to resolve, against the directory its call runs in, so it is only
     read here when that is known to be this very directory (``cwd_verified``: the session's own, checked on the
     file system), and only when it is made of plain names: ``~/.bashrc`` is no file of the working directory to
-    the tool that writes it. A call that names a working directory of its own is asked about. Anything else
-    keeps asking the user."""
+    the tool that writes it. A call that names a working directory of its own is asked about, whatever its
+    path, unless it names this very directory: once, and in full. That is read from the input itself here
+    (several such keys, an empty one, a relative one: which the tool goes by is not ours to know). Anything
+    else keeps asking the user."""
     if details is None or getattr(details, "incomplete", True):
         return False
     if getattr(details, "tool_kind", None) != "edit" or getattr(details, "command", None):
         return False
-    if not _one_file(getattr(details, "raw_input", None)):
+    raw = getattr(details, "raw_input", None)
+    if not _one_file(raw):
         return False
     paths = tuple(getattr(details, "paths", ()) or ())
-    if not paths:
-        return False
+    if next(raw[k] for k in _FILE_KEYS if k in raw) not in paths:
+        return False                                 # (the file the input names is among what is looked at below)
     root = os.path.realpath(directory)
     if not os.path.isdir(root):
         return False
     cwd = getattr(details, "cwd", None)
     here = bool(getattr(details, "cwd_verified", False)) and isinstance(cwd, str) and os.path.realpath(cwd) == root
+    named = [raw[k] for k in _CWD_KEYS if k in raw]
+    if named and not (here and len(named) == 1 and isinstance(named[0], str) and os.path.isabs(named[0])
+                      and os.path.realpath(named[0]) == root):
+        return False
     for p in paths:
         if not isinstance(p, str) or not p or "\x00" in p:
             return False

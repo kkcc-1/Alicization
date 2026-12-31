@@ -1147,3 +1147,25 @@ def test_a_change_that_went_away_leaves_no_wait_behind_for_the_next_one(tmp_path
         await host.shutdown()
 
     asyncio.run(run())
+
+
+def test_a_stop_whose_words_come_late_holds_nothing_that_a_later_turn_began(tmp_path):
+    async def run():
+        for name, again in (("resume", ("resume", None)), ("present", ("present", 2))):
+            rt, host, hub, be, floor, cid = await _deck(tmp_path / name, ready=2, done=False, origin_turn="t1",
+                                                        harness=STOPPABLE)
+            cs, ctl = rt.canvas_session, _Ctl(rt)
+            cs.control("present", 1)
+            _speaking(rt, cs.lecture_tick())
+            floor.user_speaks()
+            # the reply heard "stop" and held the walkthrough through the tool; the words of that turn are late
+            assert cs.tool_control("t3", "pause")["status"] == "ok" and cs.lecture.state == "paused"
+            # the next turn has her go on (or begin anew) before they arrive
+            assert cs.tool_control("t4", *again)["status"] == "ok" and cs.lecture.state != "paused", name
+            ctl._harness_check_stop("t3", "停", "transcript")
+            # they are that turn's stop, and the walkthrough's: nothing is held anew, and the pages go on
+            assert cs.lecture.active() and cs.lecture.state != "paused", name
+            assert rt.stop_of("t3") is None and not be.cancels, name
+            await host.shutdown()
+
+    asyncio.run(run())

@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import contextlib
+import copy
 import inspect
 import logging
 import os
@@ -1429,6 +1430,7 @@ class AgentTaskHost:
         if b is None:
             return {"status": "not_found", "error": f"unknown canvas {cid!r}"}
         key = (owner_id, cid)
+        screen = copy.deepcopy(screen)               # (as it was when they asked: the session's own goes on changing)
         s = b.add_steer(text, self.clock(), asked=asked, turn=origin_turn, session=origin_session)
         w = self._canvas_steers.note(key, seq=s.seq, anchor=existing.task_id, screen=screen, title=title,
                                      origin_turn=origin_turn, origin_session=origin_session, batch_id=batch_id)

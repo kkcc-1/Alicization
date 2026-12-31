@@ -472,12 +472,19 @@ class CanvasSession:
         if turn_id in self._stops:
             return self._stops[turn_id]
         # (on when the words were said: also when this turn's reply has held or ended it through the tool since)
-        stop = stop_word(text) if self.lecture.active() or turn_id in self._tool_holds else None
+        done = turn_id in self._tool_holds
+        stop = stop_word(text) if done or self.lecture.active() else None
         if stop is None:
             return None
-        r = self.lecture.pause(tell=stop[0] == "bare")
-        self._drop_beat(detach=False)
-        self._stops[turn_id] = (*stop, bool(r.get("remind")))
+        remind = False
+        if not done:
+            r = self.lecture.pause(tell=stop[0] == "bare")
+            self._drop_beat(detach=False)
+            remind = bool(r.get("remind"))
+        # (done: the reply held it then, and was told then whether to say how it goes on. The words are that
+        # turn's stop and hold nothing anew: a walkthrough that is on by now is one a later turn began or told
+        # to go on)
+        self._stops[turn_id] = (*stop, remind)
         while len(self._stops) > _TURNS_KEPT:
             self._stops.popitem(last=False)
         return self._stops[turn_id]

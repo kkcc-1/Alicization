@@ -695,3 +695,41 @@ def test_a_write_is_let_through_only_when_what_the_tool_was_given_is_one_file_an
         assert got.paths and not got.incomplete and not scoped_write(got, str(d)), raw
     # details that come without the tool's input say too little to go by
     assert not scoped_write(PermissionDetails(tool_kind="edit", paths=(inside,)), str(d))
+
+
+def test_a_write_that_says_where_it_runs_says_it_once_and_means_this_very_directory(tmp_path):
+    from alicization.harness.backends.describe import permission_details
+    d = tmp_path / "canvas"
+    d.mkdir()
+    other, inside = str(tmp_path / "other"), str(d / "page-1.html")
+    os.mkdir(other)
+
+    def det(raw, **call):
+        return permission_details({"toolCallId": "t1", "kind": "edit", "rawInput": raw, **call}, session_cwd=str(d))
+
+    for raw in (
+        {"file_path": "page-1.html", "content": "x"},                         # runs where its session does
+        {"file_path": "page-1.html", "content": "x", "cwd": str(d)},          # ... and says so
+        {"file_path": inside, "content": "x", "workdir": str(d)},
+    ):
+        assert scoped_write(det(raw), str(d)), raw
+    for raw, call in (
+        # the directory is named under several keys: the tool goes by one of them, and which is not ours to know
+        ({"path": "passwd", "content": "x", "cwd": None, "workdir": other}, {}),
+        ({"path": "passwd", "content": "x", "cwd": "", "workdir": other}, {}),
+        ({"path": "passwd", "content": "x", "cwd": ".", "working_directory": other}, {}),
+        ({"path": "passwd", "content": "x", "cwd": 1, "workdir": other}, {}),
+        ({"path": "passwd", "content": "x", "cwd": str(d), "workdir": other}, {}),
+        # named once, and not plainly this directory
+        ({"path": "page-1.html", "content": "x", "cwd": None}, {}),
+        ({"path": "page-1.html", "content": "x", "workdir": ""}, {}),
+        ({"path": "page-1.html", "content": "x", "cwd": "."}, {}),
+        ({"path": "page-1.html", "content": "x", "cwd": True}, {}),
+        # another directory, also with a file that is named in full
+        ({"file_path": inside, "content": "x", "cwd": other}, {}),
+        ({"file_path": inside, "content": "x", "working_directory": other}, {}),
+        # no file is named by the input itself: the place named beside it is not where it need go
+        ({"file_path": "", "content": "x"}, {"locations": [{"path": inside}]}),
+        ({"file_path": None, "content": "x"}, {"locations": [{"path": inside}]}),
+    ):
+        assert not scoped_write(det(raw, **call), str(d)), raw

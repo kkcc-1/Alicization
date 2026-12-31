@@ -811,3 +811,23 @@ def test_a_change_taken_back_takes_with_it_what_came_with_it(tmp_path):
         await host.shutdown()
 
     asyncio.run(run())
+
+
+def test_what_the_user_was_looking_at_when_they_asked_is_kept_as_it_was_then(tmp_path):
+    async def run():
+        rt, host, hub, be, _ = canvas_stack(tmp_path, canvas={"steer": {"boundary_wait_s": 0.3}})
+        cid = await make_canvas(rt, host, be, TITLES, ready=2)
+        # the session's own picture of the screen: one object, changed in place when the panel is closed or a
+        # page goes
+        screen = {"canvas_id": cid, "visible": True, "page": 1, "selection": "ATP",
+                  "focus": {"text": "类囊体", "id": "h-2", "step": 2}}
+        host.submit_handoff(rt.user_id, "这一页换成深色", task_id=cid, screen=screen)
+        screen.update(visible=False, page=None, selection="")
+        screen["focus"].update(text="别处", id="x-9")
+        await until(lambda: len(be.prompts) == 2)
+        text = be.prompts[1]["text"]
+        assert "On the user's screen when they asked: page 2 of 3" in text
+        assert 'They had just clicked "类囊体"' in text and "data-alice-id h-2" in text and '"ATP"' in text
+        await host.shutdown()
+
+    asyncio.run(run())

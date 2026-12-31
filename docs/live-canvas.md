@@ -190,8 +190,9 @@ Pages are written by a model, so the browser treats them as untrusted.
 - A background agent still asks before it writes, as it does for any task. `auto_allow_scoped_writes: true`
   answers one kind of request without asking: a file write or edit whose every path resolves inside the task's
   own canvas directory. A relative path counts only when the tool call runs in that directory and the path is
-  made of plain names (letters, digits, `.`, `_`, `-`); `~/.bashrc` or `$HOME/x` is asked about, and so is a
-  call that names a working directory somewhere else. The tool's input has to be that of one file: one file
+  made of plain names (letters, digits, `.`, `_`, `-`); `~/.bashrc` or `$HOME/x` is asked about. A call that
+  names a working directory of its own is asked about whatever its path, unless what it names is the canvas
+  directory itself, once and as a full path. The tool's input has to be that of one file: one file
   name, its text or replacements, and nothing else. A patch, a list of files or changes, or a key that is not
   known is asked about even when a file in the canvas directory is named beside it, because such an input can
   write elsewhere. Shell commands, network access, paths elsewhere and requests whose details are incomplete
