@@ -32,8 +32,9 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from alicization.harness.cua.actions import action_point, elements_at, find_element, number, sendable
-from alicization.harness.cua.types import (ACTION_KINDS, NOT_FOUND, STALE_FRAME, UNSUPPORTED, USER_BUSY, Action,
-                                           ActionResult, ComputerStatus, Element, Observation, Rect, frame_too_large)
+from alicization.harness.cua.types import (ACTION_KINDS, MAX_IMAGE_BYTES, NOT_FOUND, STALE_FRAME, UNSUPPORTED,
+                                           USER_BUSY, Action, ActionResult, ComputerStatus, Element, Observation,
+                                           Rect, frame_too_large)
 
 SCENARIO_FILE = "scenario.json"
 LARGEST_SCREEN = 100_000   # pixels a side: beyond any display, and beyond what coordinates are computed for
@@ -73,6 +74,30 @@ class Scenario:
 
 def _fail(name: str, why: str) -> ValueError:
     return ValueError(f"replay scenario {name!r}: {why}")
+
+
+def _read_image(name: str, sname: str, base_dir: str | None, image_name: Any) -> tuple[bytes, str]:
+    """The screenshot a state names. It is sent to a model, so a scenario can only name a picture, by its file
+    type, that lies inside the scenario's own directory (not above it, not elsewhere, not through a link that
+    leads out), and no more of it is read than a frame may hold."""
+    where = f"state {sname!r}: image file {image_name!r}"
+    if not isinstance(image_name, str) or base_dir is None:
+        raise _fail(name, f"{where} is missing: images are named by scenarios that come with a directory")
+    mime = _MIME.get(os.path.splitext(image_name)[1].lower())
+    if mime is None:
+        raise _fail(name, f"{where} is not a picture ({', '.join(sorted(_MIME))})")
+    root = os.path.realpath(base_dir)
+    path = os.path.realpath(os.path.join(root, image_name))
+    if os.path.commonpath([root, path]) != root:
+        raise _fail(name, f"{where} is outside the scenario's directory")
+    if os.path.splitext(path)[1].lower() not in _MIME:           # (a link called .png to something else)
+        raise _fail(name, f"{where} is not a picture ({', '.join(sorted(_MIME))})")
+    if not os.path.isfile(path):
+        raise _fail(name, f"{where} is missing")
+    if os.path.getsize(path) > MAX_IMAGE_BYTES:
+        raise _fail(name, f"{where} is a screenshot of more than {MAX_IMAGE_BYTES} bytes")
+    with open(path, "rb") as fh:
+        return fh.read(MAX_IMAGE_BYTES + 1), mime    # (a file that grew meanwhile is refused as too large later)
 
 
 def load_scenario(source: str | os.PathLike[str] | dict[str, Any], base_dir: str | None = None) -> Scenario:
@@ -119,12 +144,7 @@ def load_scenario(source: str | os.PathLike[str] | dict[str, Any], base_dir: str
             raise _fail(name, f"state {sname!r}: 'width' and 'height' are at most {LARGEST_SCREEN}")
         image_name = raw.get("image")
         if image_name:
-            image_path = os.path.join(base_dir or ".", str(image_name))
-            if not os.path.isfile(image_path):
-                raise _fail(name, f"state {sname!r}: image file {image_name!r} is missing")
-            with open(image_path, "rb") as fh:
-                image = fh.read()
-            mime = _MIME.get(os.path.splitext(image_path)[1].lower(), "image/png")
+            image, mime = _read_image(name, sname, base_dir, image_name)
         else:
             image, mime = f"replay:{name}:{sname}".encode("utf-8", "replace"), "image/png"
         elements: list[tuple[str, Element]] = []

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import math
+import unicodedata
 from dataclasses import dataclass
 from typing import Any
 
@@ -264,6 +265,9 @@ def parse_decision(tool_calls: list[Any], obs: Observation, index: dict[str, Ele
             return invalid(f"text is longer than {TEXT_CHARS} characters")
         if sendable(text) != text:
             return invalid("text holds characters that cannot be typed")
+        if any(unicodedata.category(c) == "Cc" and c not in "\n\r" for c in text):
+            # a tab moves on to the next field, where the rest would be typed unseen by the gate; Escape closes
+            return invalid("text holds a tab or another control character; type plain text into one field")
         if not isinstance(submit, bool):
             return invalid("submit must be true or false")
         action = Action("type", element=ref, point=point, text=text, submit=submit)

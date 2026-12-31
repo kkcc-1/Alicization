@@ -153,10 +153,11 @@ def _result(cfg: LLMConfig, resp: httpx.Response, t0: float) -> ChatResult:
     data = resp.json()
     choice = (data.get("choices") or [{}])[0]
     msg = choice.get("message") or {}
+    calls = msg.get("tool_calls")
     return ChatResult(text=msg.get("content") or "", latency_ms=(time.perf_counter() - t0) * 1000,
                       usage=data.get("usage") or {}, finish_reason=choice.get("finish_reason"),
                       model=data.get("model") or cfg.model,
-                      tool_calls=[c for c in (msg.get("tool_calls") or []) if isinstance(c, dict)])
+                      tool_calls=[c for c in calls if isinstance(c, dict)] if isinstance(calls, list) else [])
 
 
 # ------------------------------------------------------------------ pooled keep-alive clients (achat, earfix)

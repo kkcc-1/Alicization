@@ -73,8 +73,8 @@ class RunnerSettings:
             if too_small:
                 raise ValueError(f"cua settings {key} is out of range: {value!r}")
         s = cls(**d)
-        if s.stuck_hint >= s.stuck_fail:
-            raise ValueError("cua settings stuck_hint must be smaller than stuck_fail")
+        if not 2 <= s.stuck_hint < s.stuck_fail:     # (a step taken once counts as one: a hint at 1 is always given)
+            raise ValueError("cua settings stuck_hint must be at least 2 and smaller than stuck_fail")
         return s
 
 

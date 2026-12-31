@@ -151,6 +151,9 @@ class CuaModel:
             return await self.client.achat(messages, **over)
         except LLMError as exc:
             raise _failure(exc) from None
+        except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+            # a 200 that is not a chat answer: no JSON, or JSON of another shape
+            raise ModelError("the model call failed (the answer could not be read)") from None
 
     async def decide(self, instructions: list[str], history: list[str], obs: Observation,
                      index: dict[str, Element]) -> tuple[Decision, CallInfo]:

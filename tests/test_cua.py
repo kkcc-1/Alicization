@@ -29,7 +29,7 @@ from alicization.harness.backends.types import BackendAdaptor, PermissionDetails
 from alicization.harness.cua import NAME, RunnerSettings
 from alicization.harness.cua.__main__ import main as cli_main
 from alicization.harness.cua.actions import index_elements, parse_decision, tool_specs
-from alicization.harness.cua.model import CuaModel, Profile
+from alicization.harness.cua.model import CuaModel, ModelError, Profile
 from alicization.harness.cua.replay import ReplayComputer, load_scenario
 from alicization.harness.cua.risk import COMMIT, NAVIGATE, OBSERVE, REFUSED, REJECTED, classify
 from alicization.harness.cua.runner import CuaRunnerBackend, _same_target
@@ -260,6 +260,30 @@ class ReplayTests(unittest.IsolatedAsyncioTestCase):
                 fh.write(b"x" * 2_000_001)
             with self.assertRaisesRegex(ValueError, "screenshot of more than 2000000 bytes"):
                 load_scenario(data, base_dir=tmp)
+            # a scenario names pictures of its own directory and nothing else of this computer
+            fixture = os.path.join(FIXTURES, "feedback_send")
+            picture = os.path.join(fixture, next(f for f in sorted(os.listdir(fixture)) if f.endswith(".png")))
+            os.mkdir(os.path.join(tmp, "inner"))
+            os.symlink(picture, os.path.join(tmp, "inner", "link.png"))
+            with open(os.path.join(tmp, "notes.txt"), "w", encoding="utf-8") as fh:
+                fh.write("not a picture")
+            inner = os.path.join(tmp, "inner")
+            for image, words in ((picture, "outside the scenario's directory"),
+                                 ("../big.png", "outside the scenario's directory"),
+                                 ("link.png", "outside the scenario's directory"),
+                                 ("../notes.txt", "is not a picture"), ([1], "is missing")):
+                data["states"]["home"]["image"] = image
+                with self.assertRaisesRegex(ValueError, words, msg=image):
+                    load_scenario(data, base_dir=inner)
+            os.symlink(os.path.join(tmp, "notes.txt"), os.path.join(tmp, "alias.png"))
+            data["states"]["home"]["image"] = "alias.png"
+            with self.assertRaisesRegex(ValueError, "is not a picture"):
+                load_scenario(data, base_dir=tmp)
+            with open(os.path.join(inner, "ok.png"), "wb") as fh:
+                fh.write(b"picture")
+            data["states"]["home"]["image"] = "ok.png"
+            self.assertEqual(ReplayComputer(load_scenario(data, base_dir=inner)).scenario.states["home"].image,
+                             b"picture")
         for words, change in wrong_shapes.items():                               # the wrong kind of thing altogether
             with self.assertRaisesRegex(ValueError, words):
                 load_scenario(broken(change))
@@ -333,6 +357,8 @@ class ActionSpaceTests(unittest.IsolatedAsyncioTestCase):
             "empty text": [call("type_text", element="e1", text="", note="nothing")],
             "a text without end": [call("type_text", element="e1", text="ha" * 5001, note="laugh")],
             "half a character in the text": [call("type_text", element="e1", text="hi \ud83d there", note="greet")],
+            "a tab in the text": [call("type_text", element="e1", text="name\tsecret", note="fill both")],
+            "an escape in the text": [call("type_text", element="e1", text="hi\x1b", note="close it")],
             "brackets nested too deep to read": [{"id": "c", "type": "function", "function": {
                 "name": "click", "arguments": "[" * 100_000 + "]" * 100_000}}],
             "a point too far to be a number": [call("click", x=10 ** 400, y=5, note="far")],
@@ -408,14 +434,31 @@ class ModelTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((check.complete, check.reason), (False, "the check gave no readable answer"))
         self.assertLess(time.process_time() - started, 1.0)
 
+    async def test_an_answer_of_another_shape_is_an_unusable_answer_or_a_failed_call(self):
+        def answer(message: Any) -> httpx.Response:
+            return httpx.Response(200, json={"choices": [{"message": message, "finish_reason": "stop"}]})
+
+        odd_calls = [answer({"role": "assistant", "content": None, "tool_calls": value}) for value in (7, True, "x")]
+        shapes = [httpx.Response(200, json=body) for body in ({"choices": 5}, {"choices": ["x"]}, [1], "text")]
+        script = Script(odd_calls + shapes + [httpx.Response(200, content=b"<html>not JSON</html>")])
+        model = CuaModel(LLM, transport=script.transport())
+        for _ in odd_calls:                          # no list of function calls: nothing to carry out
+            decision, _info = await model.decide(["Send hello."], [], self.obs, index_elements(self.obs, 120))
+            self.assertEqual((decision.kind, decision.text), ("invalid", "no tool call in the answer"))
+        for _ in range(len(shapes) + 1):             # not a chat answer at all
+            with self.assertRaisesRegex(ModelError, "the model call failed"):
+                await model.decide(["Send hello."], [], self.obs, index_elements(self.obs, 120))
+        self.assertEqual(script.decisions, [])
+
     def test_profile_values_are_checked(self):
         for bad in ({"coords": "percent"}, {"tool_choice": "none"}, {"max_elements": -1}, {"colour": "red"},
                     {1: 2, "colour": "red"}, ["coords"]):
             with self.assertRaises(ValueError):
                 Profile.from_mapping(bad)
-        for bad in ({1: 2, "speed": 3}, ["max_steps"]):
+        for bad in ({1: 2, "speed": 3}, ["max_steps"], {"stuck_hint": 1}, {"stuck_hint": 2, "stuck_fail": 2}):
             with self.assertRaises(ValueError, msg=bad):
                 RunnerSettings.from_mapping(bad)
+        self.assertEqual(RunnerSettings.from_mapping({"stuck_hint": 2, "stuck_fail": 3}).stuck_hint, 2)
         for bad in ({"max_steps": 0}, {"max_seconds": 0}, {"speed": 2}, {"stuck_hint": 9}, {"max_steps": True},
                     {"max_seconds": float("inf")}, {"pause_timeout_s": float("nan")}, {"settle_s": float("nan")},
                     {"close_wait_s": float("inf")}, {"max_steps": 10 ** 400}, {"max_seconds": 10 ** 400},
@@ -468,7 +511,13 @@ class RiskTests(unittest.TestCase):
                 Element("b:9", "text field", "收货地址", Rect(20, 600, 300, 30)),
                 Element("b:10", "text field", "地址栏", Rect(400, 600, 300, 30)),
                 Element("b:11", "group", "Search results", Rect(0, 70, 340, 120)),       # its centre is in Message
-                Element("b:12", "text field", "Webhook URL", Rect(400, 400, 300, 30)))
+                Element("b:12", "text field", "Webhook URL", Rect(400, 400, 300, 30)),
+                Element("b:13", "searchbox", "", Rect(400, 100, 300, 30)),
+                Element("b:14", "AXSearchField", "", Rect(400, 200, 300, 30)),
+                Element("b:15", "AXTextField", "Message", Rect(400, 300, 300, 30)),
+                Element("b:16", "text area", "Notes", Rect(600, 500, 300, 100)),
+                Element("b:17", "search field", "Search", Rect(700, 540, 100, 20), enabled=False),   # in Notes
+                Element("b:18", "fieldset", "Search results", Rect(600, 620, 300, 60)))
         enter = {"text": "hello", "submit": True}
         for action, cls in ((Action("type", element="b:3", **enter), COMMIT),       # "Message", whatever is around
                             (Action("type", point=(30, 90), **enter), COMMIT),
@@ -477,6 +526,11 @@ class RiskTests(unittest.TestCase):
                             (Action("type", point=(30, 30), **enter), NAVIGATE),
                             (Action("type", element="b:5", **enter), NAVIGATE),     # a browser's, by its name
                             (Action("type", element="b:10", **enter), NAVIGATE),
+                            (Action("type", element="b:13", **enter), NAVIGATE),    # by other spellings of the role
+                            (Action("type", element="b:14", **enter), NAVIGATE),
+                            (Action("type", element="b:15", **enter), COMMIT),
+                            (Action("type", element="b:16", **enter), COMMIT),      # a search box that is off
+                            (Action("type", point=(750, 650), **enter), COMMIT),    # a "fieldset" is no field
                             (Action("type", element="b:7", **enter), COMMIT),       # an address is not an address bar
                             (Action("type", element="b:8", **enter), COMMIT),
                             (Action("type", element="b:9", **enter), COMMIT),
@@ -487,7 +541,7 @@ class RiskTests(unittest.TestCase):
         self.assertEqual(classify(Action("type", element="b:3", text="hello"), book).cls, NAVIGATE)   # no Enter
 
     def test_a_line_break_in_the_text_is_enter(self):
-        for text in ("hello\n", "one\r\ntwo", "one\rtwo"):
+        for text in ("hello\n", "one\r\ntwo", "one\rtwo", "one\u2028two", "one\u2029"):
             self.assertEqual(self.cls(Action("type", element="f:5", text=text)), COMMIT, repr(text))
             self.assertEqual(self.cls(Action("type", element="f:4", text=text)), NAVIGATE, repr(text))   # a search
         self.assertEqual(self.cls(Action("type", element="f:5", text="one two")), NAVIGATE)
@@ -496,24 +550,36 @@ class RiskTests(unittest.TestCase):
         def cls(name: str) -> str:
             return classify(Action("click", element="s:1"), (Element("s:1", "button", name, Rect(0, 0, 80, 30)),)).cls
 
-        for name in ("Sign-out", "Check-out", "send_button", "sendButton", "Make payment", "刪除", "發送", "登出"):
+        for name in ("Sign-out", "Check-out", "send_button", "sendButton", "Make payment", "刪除", "發送", "登出",
+                     "Sign\u00a0out", "Sign  out", "Sign\nout", "Step2Submit", "btn2Send", "Send2", "Delete文件"):
             self.assertEqual(cls(name), COMMIT, name)
         for name in ("Information", "Postpone", "Transformer", "Paypal settings"):   # words that only hold one
             self.assertEqual(cls(name), NAVIGATE, name)
+        self.assertEqual(classify(Action("click", element="f:1"), self.elements, "Commit").cls, COMMIT)   # its word
 
     def test_a_field_that_asks_for_a_password_by_its_name_is_not_typed_into(self):
-        shown = (Element("p:1", "window", "Change password", Rect(0, 0, 900, 700)),
+        shown = (Element("p:1", "window", "Sign in", Rect(0, 0, 900, 700)),
                  Element("p:2", "text field", "Password", Rect(20, 100, 300, 30)),       # shown in clear: not marked
                  Element("p:3", "text field", "User name", Rect(20, 200, 300, 30)),
                  Element("p:4", "search field", "Search passwords", Rect(20, 300, 300, 30)),
-                 Element("p:5", "text field", "密碼", Rect(20, 400, 300, 30)))
-        for action, cls in ((Action("type", element="p:2", text="x"), REFUSED),
+                 Element("p:5", "text field", "密碼", Rect(20, 400, 300, 30)),
+                 Element("p:6", "text", "", Rect(120, 105, 100, 20)),                    # a placeholder in p:2
+                 Element("p:7", "group", "Passcode", Rect(10, 490, 400, 60)),
+                 Element("p:8", "text field", "", Rect(20, 500, 300, 30)))               # ... and the field in it
+        for action, cls in ((Action("type", element="p:2", text="x"), REFUSED),     # though p:6 is at its centre
+                            (Action("type", point=(170, 115), text="x"), REFUSED),  # on the placeholder
                             (Action("type", point=(30, 110), text="x"), REFUSED),
                             (Action("type", element="p:5", text="x"), REFUSED),
-                            (Action("type", element="p:3", text="x"), NAVIGATE),    # the window's title is not it
+                            (Action("type", element="p:8", text="x"), REFUSED),     # the group around it asks
+                            (Action("type", element="p:3", text="x"), NAVIGATE),
                             (Action("type", element="p:4", text="x"), NAVIGATE),
                             (Action("click", element="p:2"), NAVIGATE)):            # clicking it is no secret
             self.assertEqual(classify(action, shown).cls, cls, action)
+        for name in ("password2", "Password1", "newPassword2"):
+            numbered = (Element("n:1", "text field", name, Rect(0, 0, 300, 30)),)
+            self.assertEqual(classify(Action("type", element="n:1", text="x"), numbered).cls, REFUSED, name)
+        changing = (dataclasses.replace(shown[0], name="Change password"),) + shown[1:]
+        self.assertEqual(classify(Action("type", element="p:3", text="x"), changing).cls, REFUSED)   # on that side
 
     def test_the_model_cannot_lower_a_rule(self):
         self.assertEqual(self.cls(Action("click", element="f:2"), "normal"), COMMIT)
@@ -923,6 +989,7 @@ class ConfirmationTests(unittest.IsolatedAsyncioTestCase):
         alone = ("button", "Delete", (10, 12, 80, 30), True)
         self.assertEqual(aimed(frame("a", row[0]), frame("b", alone), "a:1"), "b:1")         # the only one: its box
         self.assertIsNone(aimed(frame("a", row[0]), frame("b", alone, row[0]), "a:1"))       # two where it was
+        self.assertIsNone(aimed(frame("a", row[0]), frame("b", *row), "a:1"))    # a new item on top: whose button?
 
     async def test_an_approval_holds_on_an_unchanged_screen_with_a_look_alike_in_front(self):
         layers = [{"id": "backdrop", "role": "image", "name": "", "rect": [0, 0, 1000, 800]},
@@ -1015,6 +1082,37 @@ class ConfirmationTests(unittest.IsolatedAsyncioTestCase):
 
             await turn(backend, answer=answer)
             self.assertEqual(len(machine.executed), carried_out, (app, title))
+
+    async def test_an_approval_is_for_the_screen_as_it_was_when_asked(self):
+        def rows(*names: str, top: int = 100) -> list[dict[str, Any]]:
+            out = []
+            for i, name in enumerate(names):
+                out += [{"id": f"t{i}", "role": "text", "name": name, "rect": [100, top + 40 * i, 300, 30]},
+                        {"id": f"d{i}", "role": "button", "name": "Delete", "rect": [420, top + 40 * i, 80, 30]}]
+            return out
+
+        asking = [{"id": "q", "role": "text", "name": 'Delete "draft.txt"?', "rect": [300, 300, 400, 30]},
+                  {"id": "d0", "role": "button", "name": "Delete", "rect": [600, 400, 80, 30]}]
+        other = [dict(asking[0], name='Delete "thesis-final.docx"?'), asking[1]]
+        cases = {"the same screen": (rows("a.txt", "b.txt", "c.txt"), rows("a.txt", "b.txt", "c.txt"), 1),
+                 "a list that moved up a row": (rows("a.txt", "b.txt", "c.txt"),
+                                                rows("b.txt", "c.txt", "d.txt", top=110), 0),
+                 "a question about another file": (asking, other, 0)}
+        for label, (before, after, carried_out) in cases.items():
+            gone = [{"action": "click", "target": "d0", "goto": "gone"}]
+            data = {"name": "list", "start": "a", "goal_states": ["gone"], "states": {
+                "a": {**SCREEN, "elements": before, "on": gone}, "b": {**SCREEN, "elements": after, "on": gone},
+                "gone": {**SCREEN, "elements": []}}}
+            index = next(i for i, e in enumerate(before, 1) if e["id"] == "d0")
+            script = Script([call("click", element=f"e{index}", note="delete it"), call("fail", reason="enough")])
+            backend, machine = make(script, ReplayComputer(data))
+
+            def answer(ev: Any, machine: ReplayComputer = machine) -> str:
+                machine.goto("b")
+                return "allow"
+
+            await turn(backend, answer=answer)
+            self.assertEqual(len(machine.executed), carried_out, label)
 
     async def test_an_approval_for_a_bare_point_is_for_the_picture_it_was_asked_about(self):
         window = {"id": "win", "role": "window", "name": "Mail", "rect": [0, 0, 1000, 800]}

@@ -221,13 +221,13 @@ def _names(action: Action, obs: Observation) -> list[tuple[str, str, bool, bool]
 
 def _twin(was: Element, old: Observation, new: Observation) -> Element | None:
     """The element of ``new`` that ``was`` (an element of ``old``) is now, or None when there is none that can be
-    used. An element that is the only one of its sort (role, name and password flag) is found by its box: the one
-    of that sort that overlaps where it was. Several can look alike (two "Delete" buttons, an icon in front of a
-    picture, a node and its parent), and then boxes do not tell: a list that moved puts the next row's button
-    where this one was. Only the order among the look-alikes is left, and that means something only while there
-    are as many of them as before: the one at the same place is it, if it is still where the old one was. In
-    every other case there is no telling them apart, and no telling is answered with None, never with a guess
-    such as the nearest or the one that overlaps most."""
+    used. Elements of one sort (same role, name and password flag: two "Delete" buttons, an icon in front of a
+    picture, a node and its parent) cannot be told apart by their boxes: a list that moved, or gained an item,
+    puts another row's button where this one was. So nothing about the sort may have changed: there are as many
+    of them as before, and the one at the same place in their order is it, if it is still where the old one was
+    (its box overlaps the old one; where the old one had none, it has none either). In every other case there
+    is no telling, and no telling is answered with None, never with a guess such as the nearest, the only one
+    that overlaps, or the one that overlaps most."""
     def alike(e: Element) -> bool:
         return (e.role, e.name, e.secure) == (was.role, was.name, was.secure)
 
@@ -239,13 +239,10 @@ def _twin(was: Element, old: Observation, new: Observation) -> Element | None:
 
     before = [e for e in old.elements if alike(e)]
     now = [e for e in new.elements if alike(e)]
-    if len(before) == 1:
-        fits = [e for e in now if still_there(e)] if box(was) is not None or len(now) == 1 else []
-        twin = fits[0] if len(fits) == 1 else None
-    else:
-        place = next((i for i, e in enumerate(before) if e is was), None)
-        twin = now[place] if place is not None and len(now) == len(before) and still_there(now[place]) else None
-    return twin if twin is not None and twin.enabled else None   # (never the next best: that is another control)
+    place = next((i for i, e in enumerate(before) if e is was), None)
+    if place is None or len(now) != len(before) or not still_there(now[place]):
+        return None
+    return now[place] if now[place].enabled else None    # (never the next best: that is another control)
 
 
 def _same_target(action: Action, old: Observation, new: Observation) -> Action | None:
@@ -274,18 +271,30 @@ def _same_target(action: Action, old: Observation, new: Observation) -> Action |
     return aimed
 
 
+def _described(obs: Observation) -> list[tuple[Any, ...]]:
+    """Everything the element list says about a frame, in its order."""
+    return [(e.role, e.name, e.secure, e.enabled, e.rect) for e in obs.elements]
+
+
 def _reaim(action: Action, old: Observation, new: Observation, declared: str, verdict: Verdict) -> Action | None:
     """``_same_target``, and the gate asked again on the new frame: the action goes ahead only when the gate says
     of it what it said before. Whatever was approved, or was about to be retried, was an action the gate let
-    through as it then was. An approval for a bare point is for the picture the user was asked about: the elements
-    under a point (a window, a pane) do not say what is drawn there, so it holds only while the screenshot is
-    the same, byte for byte. (A real desktop redraws all the time: there this will need the region around the
-    point to be compared, and until then such an approval is asked for again.)"""
+    through as it then was.
+
+    An approval is for the screen the user was asked about, as far as it is known here: it holds only while every
+    element is what and where it was (a list that moved by a row, or a question in a dialog that now names
+    another file, leaves the button's own role, name and box as they were). For a bare point the elements say
+    little about what is drawn there, so the screenshot has to be the same too, byte for byte. (A real desktop
+    changes all the time, a clock is enough: there this will need to be narrowed to the window or the region
+    around the target, and until then an approval that meets a changed screen is asked for again.)"""
     aimed = _same_target(action, old, new)
     if aimed is None or classify(aimed, new.elements, declared).cls != verdict.cls:
         return None
-    if verdict.cls == COMMIT and aimed.element is None and old.image != new.image:
-        return None
+    if verdict.cls == COMMIT:
+        if _described(old) != _described(new):
+            return None
+        if aimed.element is None and old.image != new.image:
+            return None
     return aimed
 
 
