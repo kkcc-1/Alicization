@@ -229,6 +229,19 @@ class ReplayTests(unittest.IsolatedAsyncioTestCase):
         for value in (float("nan"), float("inf")):
             with self.assertRaisesRegex(ValueError, "needs 'rect'"):
                 load_scenario(broken(lambda d, v=value: d["states"]["home"]["elements"][0].update(rect=[v, 0, 9, 9])))
+        for value in (True, 1000.0, float("inf"), "1000", None):                 # a size is a whole number
+            with self.assertRaisesRegex(ValueError, "integer 'width' and 'height'"):
+                load_scenario(broken(lambda d, v=value: d["states"]["home"].update(width=v)))
+        wrong_shapes = {
+            "start state": lambda d: d.update(start=["home"]),
+            "goal state": lambda d: d.update(goal_states=[["sent"]]),
+            "unknown state": lambda d: d["states"]["home"]["on"][0].update(goto=["form"]),
+            "not an element": lambda d: d["states"]["home"]["on"][0].update(target=["open"]),
+            "must be lists": lambda d: d["states"]["home"].update(elements=7),
+        }
+        for words, change in wrong_shapes.items():                               # the wrong kind of thing altogether
+            with self.assertRaisesRegex(ValueError, words):
+                load_scenario(broken(change))
         for words, change in cases.items():
             with self.assertRaisesRegex(ValueError, words):
                 load_scenario(broken(change))
@@ -297,6 +310,14 @@ class ActionSpaceTests(unittest.IsolatedAsyncioTestCase):
             "count": [call("click", element="e1", count=3, note="triple")],
             "typing without a target": [call("type_text", text="hi", note="into nothing")],
             "empty text": [call("type_text", element="e1", text="", note="nothing")],
+            "a text without end": [call("type_text", element="e1", text="ha" * 5001, note="laugh")],
+            "a point too far to be a number": [call("click", x=10 ** 400, y=5, note="far")],
+            "seconds too many to be a number": [call("wait", seconds=10 ** 400, note="long")],
+            "a count too large to be a number": [call("click", element="e1", count=10 ** 400, note="many")],
+            "a number too long to be read": [{"id": "c", "type": "function", "function": {
+                "name": "click", "arguments": '{"x": ' + "9" * 5000 + ', "y": 5, "note": "far"}'}}],
+            "not a number at all": [{"id": "c", "type": "function", "function": {
+                "name": "click", "arguments": '{"x": NaN, "y": Infinity, "note": "nowhere"}'}}],
         }
         for name, calls in cases.items():
             self.assertEqual(self.parse(*calls).kind, "invalid", name)
@@ -735,6 +756,14 @@ class ConfirmationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(aimed(frame("a", *row), frame("b", *off), "a:2"))                  # not the other Delete
         flat = [("button", "Delete", (10, 10, 0, 0), True)] * 2                              # boxes that say nothing
         self.assertEqual(aimed(frame("a", *flat), frame("b", *flat), "a:2"), "b:2")
+        # where nothing tells them apart, the answer is "gone", never the other one
+        boxed = ("button", "Delete", (10, 50, 80, 30), True)
+        self.assertIsNone(aimed(frame("a", *twins), frame("b", twins[0], boxed), "a:2"))     # its place got a box
+        self.assertEqual(aimed(frame("a", *twins), frame("b", twins[0], boxed), "a:1"), "b:1")
+        same_box = [row[0]] * 2
+        self.assertEqual(aimed(frame("a", *same_box), frame("b", *same_box), "a:2"), "b:2")  # a tie, same number
+        self.assertIsNone(aimed(frame("a", *same_box), frame("b", *same_box, row[0]), "a:2"))   # a tie, one more
+        self.assertIsNone(aimed(frame("a", *same_box), frame("b", row[0]), "a:2"))              # one left: which?
 
     async def test_an_approval_holds_on_an_unchanged_screen_with_a_look_alike_in_front(self):
         layers = [{"id": "backdrop", "role": "image", "name": "", "rect": [0, 0, 1000, 800]},
@@ -765,6 +794,20 @@ class ConfirmationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("[disabled]", script.text_of(0))
         self.assertIn('(not done: click "Send": the control is disabled)', script.text_of(2))
         self.assertNotIn("the screen changed", script.text_of(2))
+
+    async def test_nothing_is_asked_when_the_turn_has_no_time_left_to_act_on_the_answer(self):
+        backend, machine = make(Script())
+        machine.goto("typed")
+
+        async def send_as_time_runs_out() -> Any:
+            backend._job.deadline = time.monotonic() - 1                # the answer arrives, the time is up
+            return call("click", element="e2", note="send it")
+
+        backend.model = CuaModel(LLM, transport=Script([send_as_time_runs_out]).transport())
+        _, events = await turn(backend, answer="allow")
+        self.assertEqual(types(events), ["turn_started", "turn_error"])                      # no request was shown
+        self.assertIn("time budget exhausted", events[-1].error)
+        self.assertEqual((backend.broker.pending(), machine.executed), ([], []))
 
     async def test_an_answer_that_is_not_a_one_time_approval_lets_nothing_through(self):
         _, backend, machine = self.start()
@@ -1316,6 +1359,15 @@ class CommandTests(unittest.TestCase):
             code, trace, err = self.run_cli("settings_dark_mode", script, *flags)
             self.assertEqual((code, script.bodies, trace["_raw"]), (2, [], "{}"), flags)
             self.assertIn("error:", err)
+
+    def test_a_place_the_trace_cannot_be_written_to_stops_the_run_before_it_starts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for out in (os.path.join(tmp, "no-such-folder", "trace.json"), tmp):
+                script = Script([DONE], [YES])
+                code, _, err = self.run_cli("settings_dark_mode", script, "--out", out)
+                self.assertEqual((code, script.bodies), (2, []), out)
+                self.assertIn("--out", err)
+            self.assertEqual(os.listdir(tmp), [])                                # looking created nothing
 
     def test_the_trace_names_the_endpoint_by_host_and_port_only(self):
         code, trace, _ = self.run_cli("settings_dark_mode", Script([DONE], [YES]),

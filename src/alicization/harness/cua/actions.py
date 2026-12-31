@@ -16,6 +16,7 @@ Either way a decision carries pixels of the frame it was made on.
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass
 from typing import Any
 
@@ -24,6 +25,7 @@ from alicization.harness.cua.types import Action, Element, Observation
 COORDS = ("norm1000", "pixel")
 MAX_WAIT_S = 5.0
 NOTE_CHARS = 120
+TEXT_CHARS = 10_000    # the longest text one step may type: longer answers are a model gone wrong, not a message
 PROGRESS_CHARS = 200
 NAME_CHARS = 60
 
@@ -153,7 +155,15 @@ class Decision:
 
 
 def _number(value: Any) -> float | None:
-    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+    """A finite number, or None: also for what JSON allows and nothing can be done with (an integer of hundreds
+    of digits, infinity, NaN)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) else None
 
 
 def _target(args: dict[str, Any], obs: Observation, index: dict[str, Element],
@@ -244,6 +254,8 @@ def parse_decision(tool_calls: list[Any], obs: Observation, index: dict[str, Ele
         text, submit = args.get("text"), _given(args, "submit", False)
         if not isinstance(text, str) or not text:
             return invalid("text must be a non-empty string")
+        if len(text) > TEXT_CHARS:
+            return invalid(f"text is longer than {TEXT_CHARS} characters")
         if not isinstance(submit, bool):
             return invalid("submit must be true or false")
         action = Action("type", element=ref, point=point, text=text, submit=submit)

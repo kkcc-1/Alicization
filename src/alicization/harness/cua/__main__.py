@@ -22,6 +22,7 @@ import argparse
 import asyncio
 import json
 import math
+import os
 import sys
 import time
 from typing import Any
@@ -84,6 +85,17 @@ def _host(url: str) -> str:
     except ValueError:
         port = None
     return f"{parts.hostname or ''}:{port}" if port else parts.hostname or ""
+
+
+def _check_writable(path: str) -> None:
+    """Refuse a place where the trace cannot be written. Nothing is created or changed by looking."""
+    folder = os.path.dirname(os.path.abspath(path))
+    if os.path.isdir(path):
+        raise ValueError(f"--out {path!r} is a directory")
+    if not os.path.isdir(folder):
+        raise ValueError(f"--out: the directory of {path!r} does not exist")
+    if not os.access(path if os.path.exists(path) else folder, os.W_OK):
+        raise ValueError(f"--out {path!r} cannot be written")
 
 
 def _total(calls: list[dict[str, Any]], key: str) -> float | None:
@@ -158,16 +170,23 @@ def main(argv: list[str] | None = None, *, transport: Any = None) -> int:
     """``transport``: an ``httpx`` transport in place of the network, for tests."""
     args = build_parser().parse_args(argv)
     try:
+        if args.out:
+            _check_writable(args.out)                # now, not after the model calls have been paid for
         code, trace = asyncio.run(run(args, transport))
     except (ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     text = json.dumps(trace, ensure_ascii=False, indent=1) + "\n"
-    if args.out:
+    if not args.out:
+        sys.stdout.write(text)
+        return code
+    try:
         with open(args.out, "w", encoding="utf-8") as fh:
             fh.write(text)
-    else:
+    except OSError as exc:                           # the run is done: its trace is not thrown away
         sys.stdout.write(text)
+        print(f"error: the trace could not be written to --out ({exc}); it is on standard output", file=sys.stderr)
+        return 2
     return code
 
 

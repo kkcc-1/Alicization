@@ -94,23 +94,22 @@ def load_scenario(source: str | os.PathLike[str] | dict[str, Any], base_dir: str
     if not isinstance(raw_states, dict) or not raw_states:
         raise _fail(name, "needs a non-empty 'states' object")
     start = data.get("start")
-    if start not in raw_states:
+    if not isinstance(start, str) or start not in raw_states:
         raise _fail(name, f"start state {start!r} does not exist")
     goals = data.get("goal_states")
     if not isinstance(goals, list) or not goals:
         raise _fail(name, "needs a non-empty 'goal_states' list")
     for g in goals:
-        if g not in raw_states:
+        if not isinstance(g, str) or g not in raw_states:
             raise _fail(name, f"goal state {g!r} does not exist")
 
     states: dict[str, _State] = {}
     for sname, raw in raw_states.items():
         if not isinstance(raw, dict):
             raise _fail(name, f"state {sname!r} must be an object")
-        try:
-            width, height = int(raw["width"]), int(raw["height"])
-        except (KeyError, TypeError, ValueError):
-            raise _fail(name, f"state {sname!r} needs integer 'width' and 'height'") from None
+        width, height = raw.get("width"), raw.get("height")
+        if any(isinstance(v, bool) or not isinstance(v, int) for v in (width, height)):
+            raise _fail(name, f"state {sname!r} needs integer 'width' and 'height'")
         if width <= 0 or height <= 0:
             raise _fail(name, f"state {sname!r} has an empty screen")
         image_name = raw.get("image")
@@ -124,6 +123,8 @@ def load_scenario(source: str | os.PathLike[str] | dict[str, Any], base_dir: str
         else:
             image, mime = f"replay:{name}:{sname}".encode(), "image/png"
         elements: list[tuple[str, Element]] = []
+        if not all(isinstance(raw.get(key) or [], list) for key in ("elements", "on")):
+            raise _fail(name, f"state {sname!r}: 'elements' and 'on' must be lists")
         for e in raw.get("elements") or []:
             eid = e.get("id") if isinstance(e, dict) else None
             if not isinstance(eid, str) or not eid or any(eid == k for k, _ in elements):
@@ -143,10 +144,10 @@ def load_scenario(source: str | os.PathLike[str] | dict[str, Any], base_dir: str
         for r in raw.get("on") or []:
             if not isinstance(r, dict) or r.get("action") not in ACTION_KINDS:
                 raise _fail(name, f"state {sname!r}: a transition needs 'action' in {ACTION_KINDS}")
-            if r.get("goto") not in raw_states:
+            if not isinstance(r.get("goto"), str) or r["goto"] not in raw_states:
                 raise _fail(name, f"state {sname!r}: transition to unknown state {r.get('goto')!r}")
             target = r.get("target")
-            if target is not None and target not in ids:
+            if target is not None and (not isinstance(target, str) or target not in ids):
                 raise _fail(name, f"state {sname!r}: transition target {target!r} is not an element of it")
             contains = r.get("text_contains")
             rules.append(_Rule(r["action"], target, r["goto"],

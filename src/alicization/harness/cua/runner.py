@@ -212,9 +212,11 @@ def _shared(a: Rect | None, b: Rect | None) -> float:
 def _twin(was: Element, old: Observation, new: Observation) -> Element | None:
     """The element of ``new`` that ``was`` (an element of ``old``) is now, or None when there is none that can be
     used. Several elements can look alike (same role, name and password flag: two "Delete" buttons, an icon in
-    front of a picture, a node and its parent). They are told apart by their boxes, the one sharing most with the
-    old box being it; where boxes do not decide (there are none, or two share as much), by their order among the
-    look-alikes, which only means something while there are as many of them as before."""
+    front of a picture, a node and its parent). They are told apart by their boxes: the one sharing most with the
+    old box is it. Where boxes do not decide (the old element has none, or several share as much) only the order
+    among the look-alikes is left, and that means something only while there are as many of them as before: then
+    the one at the same place is it, if it is of the same sort. Otherwise there is no telling them apart, and no
+    telling is answered with None, never with a guess."""
     def alike(e: Element) -> bool:
         return (e.role, e.name, e.secure) == (was.role, was.name, was.secure)
 
@@ -223,15 +225,19 @@ def _twin(was: Element, old: Observation, new: Observation) -> Element | None:
 
     before = [e for e in old.elements if alike(e)]
     now = [e for e in new.elements if alike(e)]
-    place = next((i for i, e in enumerate(before) if e is was), 0)
+    place = next((i for i, e in enumerate(before) if e is was), None)
+    same_place = now[place] if place is not None and len(now) == len(before) else None
     if box(was) is None:
-        fits = [(i, e) for i, e in enumerate(now) if box(e) is None] if len(now) == len(before) else []
+        twin = same_place if same_place is not None and box(same_place) is None else None
     else:
-        fits = [(i, e) for i, e in enumerate(now) if box(e) is not None and e.rect.overlaps(was.rect)]
-    if not fits:
-        return None
-    twin = max(fits, key=lambda fit: (_shared(box(was), box(fit[1])), -abs(fit[0] - place)))[1]
-    return twin if twin.enabled else None            # (never the next best: that is another control)
+        scores = [(_shared(box(was), box(e)), e) for e in now if box(e) is not None and e.rect.overlaps(was.rect)]
+        best = max((score for score, _ in scores), default=0.0)
+        top = [e for score, e in scores if score == best]
+        if len(top) == 1:
+            twin = top[0]
+        else:                                        # none, or several that the boxes cannot tell apart
+            twin = same_place if any(e is same_place for e in top) else None
+    return twin if twin is not None and twin.enabled else None   # (never the next best: that is another control)
 
 
 def _same_target(action: Action, old: Observation, new: Observation) -> Action | None:
@@ -664,7 +670,9 @@ class CuaRunnerBackend:
         """Ask for the user's yes. Returns only on a one-time approval; everything else ends the turn."""
         s, cfg = job.session, self.settings
         if job.cancelled:
-            raise self._stopped()                    # nothing is asked on behalf of a turn that was stopped
+            raise self._stopped()                    # nothing is asked on behalf of a turn that was stopped ...
+        if job.deadline <= time.monotonic():
+            raise self._out_of_time()                # ... or that has no time left to act on the answer
         title = what[:1].upper() + what[1:]
         if key in s.committed:
             title += " (again: this was already done once in this task)"
