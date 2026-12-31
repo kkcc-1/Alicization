@@ -1,0 +1,278 @@
+{
+ "name": "feedback_send",
+ "task": "Open Feedback, write \"The app is great\" in the message box, and send it.",
+ "start": "home",
+ "goal_states": [
+  "sent"
+ ],
+ "states": {
+  "home": {
+   "image": "home.png",
+   "width": 1280,
+   "height": 800,
+   "app": "Help Center",
+   "title": "Articles",
+   "elements": [
+    {
+     "id": "nav_articles",
+     "role": "button",
+     "name": "Articles",
+     "rect": [
+      12,
+      57,
+      196,
+      36
+     ]
+    },
+    {
+     "id": "nav_feedback",
+     "role": "button",
+     "name": "Feedback",
+     "rect": [
+      12,
+      95,
+      196,
+      36
+     ]
+    },
+    {
+     "id": "nav_about",
+     "role": "button",
+     "name": "About",
+     "rect": [
+      12,
+      133,
+      196,
+      36
+     ]
+    }
+   ],
+   "on": [
+    {
+     "action": "click",
+     "target": "nav_feedback",
+     "goto": "feedback"
+    }
+   ]
+  },
+  "feedback": {
+   "image": "feedback.png",
+   "width": 1280,
+   "height": 800,
+   "app": "Help Center",
+   "title": "Feedback",
+   "elements": [
+    {
+     "id": "nav_articles",
+     "role": "button",
+     "name": "Articles",
+     "rect": [
+      12,
+      57,
+      196,
+      36
+     ]
+    },
+    {
+     "id": "nav_feedback",
+     "role": "button",
+     "name": "Feedback",
+     "rect": [
+      12,
+      95,
+      196,
+      36
+     ]
+    },
+    {
+     "id": "nav_about",
+     "role": "button",
+     "name": "About",
+     "rect": [
+      12,
+      133,
+      196,
+      36
+     ]
+    },
+    {
+     "id": "message",
+     "role": "text area",
+     "name": "Message",
+     "rect": [
+      264,
+      109,
+      640,
+      180
+     ]
+    },
+    {
+     "id": "send",
+     "role": "button",
+     "name": "Send",
+     "rect": [
+      264,
+      305,
+      100,
+      40
+     ]
+    },
+    {
+     "id": "send_icon",
+     "role": "image",
+     "name": "",
+     "rect": [
+      278,
+      316,
+      18,
+      18
+     ]
+    }
+   ],
+   "on": [
+    {
+     "action": "type",
+     "target": "message",
+     "text_contains": "great",
+     "goto": "typed"
+    }
+   ]
+  },
+  "typed": {
+   "image": "typed.png",
+   "width": 1280,
+   "height": 800,
+   "app": "Help Center",
+   "title": "Feedback",
+   "elements": [
+    {
+     "id": "nav_articles",
+     "role": "button",
+     "name": "Articles",
+     "rect": [
+      12,
+      57,
+      196,
+      36
+     ]
+    },
+    {
+     "id": "nav_feedback",
+     "role": "button",
+     "name": "Feedback",
+     "rect": [
+      12,
+      95,
+      196,
+      36
+     ]
+    },
+    {
+     "id": "nav_about",
+     "role": "button",
+     "name": "About",
+     "rect": [
+      12,
+      133,
+      196,
+      36
+     ]
+    },
+    {
+     "id": "message",
+     "role": "text area",
+     "name": "Message",
+     "rect": [
+      264,
+      109,
+      640,
+      180
+     ]
+    },
+    {
+     "id": "send",
+     "role": "button",
+     "name": "Send",
+     "rect": [
+      264,
+      305,
+      100,
+      40
+     ]
+    },
+    {
+     "id": "send_icon",
+     "role": "image",
+     "name": "",
+     "rect": [
+      278,
+      316,
+      18,
+      18
+     ]
+    }
+   ],
+   "on": [
+    {
+     "action": "click",
+     "target": "send",
+     "goto": "sent"
+    }
+   ]
+  },
+  "sent": {
+   "image": "sent.png",
+   "width": 1280,
+   "height": 800,
+   "app": "Help Center",
+   "title": "Feedback",
+   "elements": [
+    {
+     "id": "nav_articles",
+     "role": "button",
+     "name": "Articles",
+     "rect": [
+      12,
+      57,
+      196,
+      36
+     ]
+    },
+    {
+     "id": "nav_feedback",
+     "role": "button",
+     "name": "Feedback",
+     "rect": [
+      12,
+      95,
+      196,
+      36
+     ]
+    },
+    {
+     "id": "nav_about",
+     "role": "button",
+     "name": "About",
+     "rect": [
+      12,
+      133,
+      196,
+      36
+     ]
+    },
+    {
+     "id": "write_another",
+     "role": "button",
+     "name": "Write another",
+     "rect": [
+      264,
+      157,
+      133,
+      36
+     ]
+    }
+   ],
+   "on": []
+  }
+ }
+}

@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Settings</title>
+<!-- Source of the replay fixture "settings_dark_mode". Open with ?state=home, ?state=appearance or
+     ?state=dark_on in a 1280x800 window. Elements carry data-el / data-role / data-name; the script at the end
+     writes their boxes into #els, which is how the rects in scenario.json were read. -->
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; width: 1280px; height: 800px; overflow: hidden; }
+  body { font: 15px/1.4 system-ui, "Helvetica Neue", Arial, sans-serif; background: #ececec; color: #1d1d1f; }
+  .window { display: flex; width: 1280px; height: 800px; }
+  .side { width: 240px; background: #e3e3e6; border-right: 1px solid #c9c9cc; padding: 16px 12px; }
+  .search { width: 100%; height: 30px; border: 1px solid #c2c2c6; border-radius: 7px; padding: 0 10px;
+            background: #fff; color: #8a8a8e; display: flex; align-items: center; margin-bottom: 14px; }
+  .nav { display: block; width: 100%; height: 34px; margin: 2px 0; padding: 0 10px; border: 0; border-radius: 7px;
+         background: transparent; font: inherit; color: inherit; text-align: left; }
+  .nav.on { background: #2f6fed; color: #fff; }
+  .main { flex: 1; padding: 28px 40px; background: #f6f6f7; }
+  h1 { font-size: 24px; margin: 0 0 22px; }
+  .card { background: #fff; border: 1px solid #d9d9dc; border-radius: 10px; }
+  .row { display: flex; align-items: center; justify-content: space-between; height: 52px; padding: 0 16px;
+         border-bottom: 1px solid #ececee; }
+  .row:last-child { border-bottom: 0; }
+  .muted { color: #6e6e73; }
+  .switch { width: 44px; height: 24px; border-radius: 12px; background: #c7c7cc; position: relative; }
+  .switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 20px; height: 20px;
+                   border-radius: 50%; background: #fff; }
+  .switch.on { background: #34c759; }
+  .switch.on::after { left: 22px; }
+  .swatches { display: flex; gap: 10px; }
+  .swatch { width: 22px; height: 22px; border-radius: 50%; border: 2px solid #fff; outline: 1px solid #c2c2c6; }
+  section { display: none; }
+  body[data-state="home"] #general,
+  body[data-state="appearance"] #appearance,
+  body[data-state="dark_on"] #appearance { display: block; }
+  body[data-state="dark_on"] { background: #1c1c1e; color: #f2f2f7; }
+  body[data-state="dark_on"] .side { background: #2a2a2d; border-color: #3a3a3d; }
+  body[data-state="dark_on"] .main { background: #1e1e20; }
+  body[data-state="dark_on"] .card { background: #2c2c2e; border-color: #3a3a3c; }
+  body[data-state="dark_on"] .row { border-color: #3a3a3c; }
+  body[data-state="dark_on"] .search { background: #3a3a3c; border-color: #4a4a4d; color: #a1a1a6; }
+  body[data-state="dark_on"] .muted { color: #a1a1a6; }
+  #els { display: none; }
+</style>
+</head>
+<body data-state="home">
+<div class="window">
+  <div class="side">
+    <div class="search" data-el="search" data-role="search field" data-name="Search">Search</div>
+    <button class="nav" id="nav_general" data-el="nav_general" data-role="button" data-name="General">General</button>
+    <button class="nav" id="nav_appearance" data-el="nav_appearance" data-role="button" data-name="Appearance">Appearance</button>
+    <button class="nav" data-el="nav_notifications" data-role="button" data-name="Notifications">Notifications</button>
+    <button class="nav" data-el="nav_privacy" data-role="button" data-name="Privacy">Privacy</button>
+  </div>
+  <div class="main">
+    <section id="general">
+      <h1>General</h1>
+      <div class="card">
+        <div class="row"><span>Language</span><span class="muted">English</span></div>
+        <div class="row"><span>Start at login</span>
+          <div class="switch" data-el="toggle_login" data-role="switch" data-name="Start at login"></div></div>
+      </div>
+    </section>
+    <section id="appearance">
+      <h1>Appearance</h1>
+      <div class="card">
+        <div class="row"><span>Dark mode</span>
+          <div class="switch" id="dark" data-el="toggle_dark" data-role="switch" data-name="Dark mode"></div></div>
+        <div class="row"><span>Accent color</span>
+          <div class="swatches">
+            <div class="swatch" style="background:#2f6fed" data-el="accent_blue" data-role="button" data-name="Accent color blue"></div>
+            <div class="swatch" style="background:#af52de" data-el="accent_purple" data-role="button" data-name="Accent color purple"></div>
+            <div class="swatch" style="background:#ff9500" data-el="accent_orange" data-role="button" data-name="Accent color orange"></div>
+          </div></div>
+      </div>
+    </section>
+  </div>
+</div>
+<pre id="els"></pre>
+<script>
+  const state = new URLSearchParams(location.search).get("state") || "home";
+  document.body.dataset.state = state;
+  document.getElementById(state === "home" ? "nav_general" : "nav_appearance").classList.add("on");
+  if (state === "dark_on") document.getElementById("dark").classList.add("on");
+  document.getElementById("els").textContent = JSON.stringify(
+    [...document.querySelectorAll("[data-el]")].filter(e => e.getClientRects().length > 0).map(e => {
+      const r = e.getBoundingClientRect();
+      return {id: e.dataset.el, role: e.dataset.role, name: e.dataset.name,
+              rect: [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)]};
+    }));
+</script>
+</body>
+</html>

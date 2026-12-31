@@ -124,6 +124,8 @@ class ChatResult:
     usage: dict[str, Any] = field(default_factory=dict)
     finish_reason: str | None = None
     model: str = ""
+    # the function calls of the answer, as the endpoint returned them (empty when it made none)
+    tool_calls: list[dict[str, Any]] = field(default_factory=list)
 
     def json(self) -> Any:
         return parse_json(self.text)
@@ -153,7 +155,8 @@ def _result(cfg: LLMConfig, resp: httpx.Response, t0: float) -> ChatResult:
     msg = choice.get("message") or {}
     return ChatResult(text=msg.get("content") or "", latency_ms=(time.perf_counter() - t0) * 1000,
                       usage=data.get("usage") or {}, finish_reason=choice.get("finish_reason"),
-                      model=data.get("model") or cfg.model)
+                      model=data.get("model") or cfg.model,
+                      tool_calls=[c for c in (msg.get("tool_calls") or []) if isinstance(c, dict)])
 
 
 # ------------------------------------------------------------------ pooled keep-alive clients (achat, earfix)

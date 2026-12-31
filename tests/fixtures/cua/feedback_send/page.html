@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Help Center</title>
+<!-- Source of the replay fixture "feedback_send". Open with ?state=home, ?state=feedback, ?state=typed or
+     ?state=sent in a 1280x800 window. Elements carry data-el / data-role / data-name; the script at the end
+     writes their boxes into #els, which is how the rects in scenario.json were read. -->
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; width: 1280px; height: 800px; overflow: hidden; }
+  body { font: 15px/1.4 system-ui, "Helvetica Neue", Arial, sans-serif; background: #f6f6f7; color: #1d1d1f; }
+  .window { display: flex; width: 1280px; height: 800px; }
+  .side { width: 220px; background: #24292f; color: #d0d7de; padding: 18px 12px; }
+  .brand { font-weight: 600; color: #fff; padding: 0 10px 16px; }
+  .nav { display: block; width: 100%; height: 36px; margin: 2px 0; padding: 0 10px; border: 0; border-radius: 6px;
+         background: transparent; font: inherit; color: inherit; text-align: left; }
+  .nav.on { background: #3d444d; color: #fff; }
+  .main { flex: 1; padding: 30px 44px; }
+  h1 { font-size: 24px; margin: 0 0 18px; }
+  .article { background: #fff; border: 1px solid #d9d9dc; border-radius: 8px; padding: 14px 16px; margin-bottom: 10px; }
+  .field-label { display: block; margin-bottom: 6px; color: #57606a; }
+  .box { width: 640px; height: 180px; border: 1px solid #b6bcc4; border-radius: 8px; background: #fff;
+         padding: 12px 14px; color: #1d1d1f; }
+  .box.empty { color: #8c959f; }
+  .send { margin-top: 16px; height: 40px; padding: 0 18px 0 14px; border: 0; border-radius: 8px; background: #1f883d;
+          color: #fff; font: inherit; font-weight: 600; display: inline-flex; align-items: center; gap: 8px; }
+  .send svg { width: 18px; height: 18px; }
+  .okbox { width: 640px; background: #dafbe1; border: 1px solid #4ac26b; border-radius: 8px; padding: 18px; }
+  .again { margin-top: 16px; height: 36px; padding: 0 14px; border: 1px solid #b6bcc4; border-radius: 8px;
+           background: #fff; font: inherit; }
+  section { display: none; }
+  body[data-state="home"] #articles,
+  body[data-state="feedback"] #form, body[data-state="typed"] #form,
+  body[data-state="sent"] #sent { display: block; }
+  #els { display: none; }
+</style>
+</head>
+<body data-state="home">
+<div class="window">
+  <div class="side">
+    <div class="brand">Help Center</div>
+    <button class="nav" id="nav_articles" data-el="nav_articles" data-role="button" data-name="Articles">Articles</button>
+    <button class="nav" id="nav_feedback" data-el="nav_feedback" data-role="button" data-name="Feedback">Feedback</button>
+    <button class="nav" data-el="nav_about" data-role="button" data-name="About">About</button>
+  </div>
+  <div class="main">
+    <section id="articles">
+      <h1>Articles</h1>
+      <div class="article">Getting started</div>
+      <div class="article">Keyboard shortcuts</div>
+      <div class="article">Syncing between devices</div>
+    </section>
+    <section id="form">
+      <h1>Tell us what you think</h1>
+      <span class="field-label">Message</span>
+      <div class="box" id="box" data-el="message" data-role="text area" data-name="Message"></div>
+      <div>
+        <button class="send" data-el="send" data-role="button" data-name="Send">
+          <svg data-el="send_icon" data-role="image" data-name="" viewBox="0 0 24 24" fill="#fff"><path d="M2 21l21-9L2 3v7l15 2-15 2z"/></svg>
+          Send
+        </button>
+      </div>
+    </section>
+    <section id="sent">
+      <h1>Thank you</h1>
+      <div class="okbox">Your message was delivered to the team.</div>
+      <button class="again" data-el="write_another" data-role="button" data-name="Write another">Write another</button>
+    </section>
+  </div>
+</div>
+<pre id="els"></pre>
+<script>
+  const state = new URLSearchParams(location.search).get("state") || "home";
+  document.body.dataset.state = state;
+  document.getElementById(state === "home" ? "nav_articles" : "nav_feedback").classList.add("on");
+  const box = document.getElementById("box");
+  if (state === "typed") box.textContent = "The app is great";
+  else { box.textContent = "Type your message here"; box.classList.add("empty"); }
+  document.getElementById("els").textContent = JSON.stringify(
+    [...document.querySelectorAll("[data-el]")].filter(e => e.getClientRects().length > 0).map(e => {
+      const r = e.getBoundingClientRect();
+      return {id: e.dataset.el, role: e.dataset.role, name: e.dataset.name,
+              rect: [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)]};
+    }));
+</script>
+</body>
+</html>

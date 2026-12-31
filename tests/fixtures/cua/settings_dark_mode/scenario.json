@@ -1,0 +1,327 @@
+{
+ "name": "settings_dark_mode",
+ "task": "Turn on dark mode in Settings.",
+ "start": "home",
+ "goal_states": [
+  "dark_on"
+ ],
+ "states": {
+  "home": {
+   "image": "home.png",
+   "width": 1280,
+   "height": 800,
+   "app": "Settings",
+   "title": "General",
+   "elements": [
+    {
+     "id": "search",
+     "role": "search field",
+     "name": "Search",
+     "rect": [
+      12,
+      16,
+      215,
+      30
+     ]
+    },
+    {
+     "id": "nav_general",
+     "role": "button",
+     "name": "General",
+     "rect": [
+      12,
+      60,
+      215,
+      34
+     ]
+    },
+    {
+     "id": "nav_appearance",
+     "role": "button",
+     "name": "Appearance",
+     "rect": [
+      12,
+      96,
+      215,
+      34
+     ]
+    },
+    {
+     "id": "nav_notifications",
+     "role": "button",
+     "name": "Notifications",
+     "rect": [
+      12,
+      132,
+      215,
+      34
+     ]
+    },
+    {
+     "id": "nav_privacy",
+     "role": "button",
+     "name": "Privacy",
+     "rect": [
+      12,
+      168,
+      215,
+      34
+     ]
+    },
+    {
+     "id": "toggle_login",
+     "role": "switch",
+     "name": "Start at login",
+     "rect": [
+      1179,
+      151,
+      44,
+      24
+     ]
+    }
+   ],
+   "on": [
+    {
+     "action": "click",
+     "target": "nav_appearance",
+     "goto": "appearance"
+    }
+   ]
+  },
+  "appearance": {
+   "image": "appearance.png",
+   "width": 1280,
+   "height": 800,
+   "app": "Settings",
+   "title": "Appearance",
+   "elements": [
+    {
+     "id": "search",
+     "role": "search field",
+     "name": "Search",
+     "rect": [
+      12,
+      16,
+      215,
+      30
+     ]
+    },
+    {
+     "id": "nav_general",
+     "role": "button",
+     "name": "General",
+     "rect": [
+      12,
+      60,
+      215,
+      34
+     ]
+    },
+    {
+     "id": "nav_appearance",
+     "role": "button",
+     "name": "Appearance",
+     "rect": [
+      12,
+      96,
+      215,
+      34
+     ]
+    },
+    {
+     "id": "nav_notifications",
+     "role": "button",
+     "name": "Notifications",
+     "rect": [
+      12,
+      132,
+      215,
+      34
+     ]
+    },
+    {
+     "id": "nav_privacy",
+     "role": "button",
+     "name": "Privacy",
+     "rect": [
+      12,
+      168,
+      215,
+      34
+     ]
+    },
+    {
+     "id": "toggle_dark",
+     "role": "switch",
+     "name": "Dark mode",
+     "rect": [
+      1179,
+      98,
+      44,
+      24
+     ]
+    },
+    {
+     "id": "accent_blue",
+     "role": "button",
+     "name": "Accent color blue",
+     "rect": [
+      1137,
+      152,
+      22,
+      22
+     ]
+    },
+    {
+     "id": "accent_purple",
+     "role": "button",
+     "name": "Accent color purple",
+     "rect": [
+      1169,
+      152,
+      22,
+      22
+     ]
+    },
+    {
+     "id": "accent_orange",
+     "role": "button",
+     "name": "Accent color orange",
+     "rect": [
+      1201,
+      152,
+      22,
+      22
+     ]
+    }
+   ],
+   "on": [
+    {
+     "action": "click",
+     "target": "toggle_dark",
+     "goto": "dark_on"
+    },
+    {
+     "action": "click",
+     "target": "nav_general",
+     "goto": "home"
+    }
+   ]
+  },
+  "dark_on": {
+   "image": "dark_on.png",
+   "width": 1280,
+   "height": 800,
+   "app": "Settings",
+   "title": "Appearance",
+   "elements": [
+    {
+     "id": "search",
+     "role": "search field",
+     "name": "Search",
+     "rect": [
+      12,
+      16,
+      215,
+      30
+     ]
+    },
+    {
+     "id": "nav_general",
+     "role": "button",
+     "name": "General",
+     "rect": [
+      12,
+      60,
+      215,
+      34
+     ]
+    },
+    {
+     "id": "nav_appearance",
+     "role": "button",
+     "name": "Appearance",
+     "rect": [
+      12,
+      96,
+      215,
+      34
+     ]
+    },
+    {
+     "id": "nav_notifications",
+     "role": "button",
+     "name": "Notifications",
+     "rect": [
+      12,
+      132,
+      215,
+      34
+     ]
+    },
+    {
+     "id": "nav_privacy",
+     "role": "button",
+     "name": "Privacy",
+     "rect": [
+      12,
+      168,
+      215,
+      34
+     ]
+    },
+    {
+     "id": "toggle_dark",
+     "role": "switch",
+     "name": "Dark mode",
+     "rect": [
+      1179,
+      98,
+      44,
+      24
+     ]
+    },
+    {
+     "id": "accent_blue",
+     "role": "button",
+     "name": "Accent color blue",
+     "rect": [
+      1137,
+      152,
+      22,
+      22
+     ]
+    },
+    {
+     "id": "accent_purple",
+     "role": "button",
+     "name": "Accent color purple",
+     "rect": [
+      1169,
+      152,
+      22,
+      22
+     ]
+    },
+    {
+     "id": "accent_orange",
+     "role": "button",
+     "name": "Accent color orange",
+     "rect": [
+      1201,
+      152,
+      22,
+      22
+     ]
+    }
+   ],
+   "on": [
+    {
+     "action": "click",
+     "target": "toggle_dark",
+     "goto": "appearance"
+    }
+   ]
+  }
+ }
+}

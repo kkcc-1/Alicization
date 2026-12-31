@@ -1,0 +1,248 @@
+"""A scripted machine: the ``Computer`` the executor is built and tested on before a real desktop exists.
+
+A scenario is a small state machine written as JSON::
+
+    {"name": "settings_dark_mode", "task": "Turn on dark mode.", "start": "home", "goal_states": ["dark_on"],
+     "states": {"home": {"image": "home.png", "width": 1280, "height": 800, "app": "Settings", "title": "General",
+                         "elements": [{"id": "appearance", "role": "button", "name": "Appearance",
+                                       "rect": [24, 132, 200, 36]}],
+                         "on": [{"action": "click", "target": "appearance", "goto": "appearance"}]}, ...}}
+
+Each state is one screen: an image (a file next to the scenario; without one a placeholder is used, which is enough
+for tests that never show the pixels to a model), its size, its controls, and the transitions that leave it. A
+transition fires on an action of its kind that lands inside its target's box (the centre of a named element, or the
+point given); for typing it may also ask that the text contains something (``text_contains``, case ignored) or
+that Enter was or was not pressed (``submit``). When several fit, the one with the smallest target wins. An action
+that fits none is carried out and changes nothing, like a click on empty space.
+
+The machine behaves like the real thing where the executor depends on it: every observation is a new frame, an
+action decided on an older frame is refused (``stale_frame``), an element reference of another frame is not found,
+and a paused machine refuses to act (``user_busy``). Whether the scenario's goal was reached (``goal_reached``) is
+read off the state, never off what a model said.
+
+``goto`` and ``inject`` are for tests: they change the screen behind the executor's back and make the next actions
+fail with a given code.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass, field
+from typing import Any
+
+from alicization.harness.cua.actions import action_point, find_element
+from alicization.harness.cua.types import (ACTION_KINDS, NOT_FOUND, STALE_FRAME, UNSUPPORTED, USER_BUSY, Action,
+                                           ActionResult, ComputerStatus, Element, Observation, Rect)
+
+SCENARIO_FILE = "scenario.json"
+_MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
+
+
+@dataclass(frozen=True)
+class _Rule:
+    action: str
+    target: str | None
+    goto: str
+    text_contains: str | None = None
+    submit: bool | None = None
+
+
+@dataclass(frozen=True)
+class _State:
+    name: str
+    image: bytes
+    mime: str
+    width: int
+    height: int
+    app: str | None
+    title: str | None
+    elements: tuple[tuple[str, Element], ...]     # (id in the scenario, element without its per-frame ref)
+    rules: tuple[_Rule, ...]
+
+
+@dataclass(frozen=True)
+class Scenario:
+    name: str
+    task: str
+    start: str
+    goal_states: tuple[str, ...]
+    states: dict[str, _State] = field(default_factory=dict)
+
+
+def _fail(name: str, why: str) -> ValueError:
+    return ValueError(f"replay scenario {name!r}: {why}")
+
+
+def load_scenario(source: str | os.PathLike[str] | dict[str, Any], base_dir: str | None = None) -> Scenario:
+    """A scenario from a directory (its ``scenario.json``), a JSON file, or a dict. Anything it refers to that
+    does not exist (a state, a target, an image file) is an error here, not later."""
+    if isinstance(source, dict):
+        data = source
+    else:
+        path = os.fspath(source)
+        if os.path.isdir(path):
+            path = os.path.join(path, SCENARIO_FILE)
+        base_dir = base_dir or os.path.dirname(os.path.abspath(path))
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    if not isinstance(data, dict):
+        raise ValueError("replay scenario: the top level must be an object")
+    name = str(data.get("name") or "scenario")
+    raw_states = data.get("states")
+    if not isinstance(raw_states, dict) or not raw_states:
+        raise _fail(name, "needs a non-empty 'states' object")
+    start = data.get("start")
+    if start not in raw_states:
+        raise _fail(name, f"start state {start!r} does not exist")
+    goals = data.get("goal_states")
+    if not isinstance(goals, list) or not goals:
+        raise _fail(name, "needs a non-empty 'goal_states' list")
+    for g in goals:
+        if g not in raw_states:
+            raise _fail(name, f"goal state {g!r} does not exist")
+
+    states: dict[str, _State] = {}
+    for sname, raw in raw_states.items():
+        if not isinstance(raw, dict):
+            raise _fail(name, f"state {sname!r} must be an object")
+        try:
+            width, height = int(raw["width"]), int(raw["height"])
+        except (KeyError, TypeError, ValueError):
+            raise _fail(name, f"state {sname!r} needs integer 'width' and 'height'") from None
+        if width <= 0 or height <= 0:
+            raise _fail(name, f"state {sname!r} has an empty screen")
+        image_name = raw.get("image")
+        if image_name:
+            image_path = os.path.join(base_dir or ".", str(image_name))
+            if not os.path.isfile(image_path):
+                raise _fail(name, f"state {sname!r}: image file {image_name!r} is missing")
+            with open(image_path, "rb") as fh:
+                image = fh.read()
+            mime = _MIME.get(os.path.splitext(image_path)[1].lower(), "image/png")
+        else:
+            image, mime = f"replay:{name}:{sname}".encode(), "image/png"
+        elements: list[tuple[str, Element]] = []
+        for e in raw.get("elements") or []:
+            eid = e.get("id") if isinstance(e, dict) else None
+            if not isinstance(eid, str) or not eid or any(eid == k for k, _ in elements):
+                raise _fail(name, f"state {sname!r}: every element needs a unique 'id'")
+            box = e.get("rect")
+            if not (isinstance(box, list) and len(box) == 4 and all(isinstance(v, (int, float)) for v in box)):
+                raise _fail(name, f"state {sname!r}: element {eid!r} needs 'rect' as [x, y, w, h]")
+            elements.append((eid, Element(ref="", role=str(e.get("role") or ""), name=str(e.get("name") or ""),
+                                          rect=Rect(*map(float, box)), enabled=bool(e.get("enabled", True)),
+                                          secure=bool(e.get("secure", False)))))
+        ids = {k for k, _ in elements}
+        rules: list[_Rule] = []
+        for r in raw.get("on") or []:
+            if not isinstance(r, dict) or r.get("action") not in ACTION_KINDS:
+                raise _fail(name, f"state {sname!r}: a transition needs 'action' in {ACTION_KINDS}")
+            if r.get("goto") not in raw_states:
+                raise _fail(name, f"state {sname!r}: transition to unknown state {r.get('goto')!r}")
+            target = r.get("target")
+            if target is not None and target not in ids:
+                raise _fail(name, f"state {sname!r}: transition target {target!r} is not an element of it")
+            contains = r.get("text_contains")
+            rules.append(_Rule(r["action"], target, r["goto"],
+                               str(contains).lower() if contains else None,
+                               r["submit"] if isinstance(r.get("submit"), bool) else None))
+        states[sname] = _State(sname, image, mime, width, height, raw.get("app"), raw.get("title"),
+                               tuple(elements), tuple(rules))
+    return Scenario(name, str(data.get("task") or ""), start, tuple(goals), states)
+
+
+class ReplayComputer:
+    """See the module docstring."""
+
+    def __init__(self, scenario: Scenario | str | os.PathLike[str] | dict[str, Any]):
+        self.scenario = scenario if isinstance(scenario, Scenario) else load_scenario(scenario)
+        self.state = self.scenario.start
+        self.paused = False
+        self.executed: list[dict[str, Any]] = []      # what was carried out: kind, target id, state before/after
+        self.visited: list[str] = [self.state]
+        self._frames = 0
+        self._frame: Observation | None = None        # the latest frame issued
+        self._frame_ids: dict[str, str] = {}          # its element ref -> the element's id in the scenario
+        self._frame_state = self.state                # the state that frame showed
+        self._inject: list[str] = []
+        self.closed = False
+
+    # ------------------------------------------------------------------ what tests and the dev CLI read
+    @property
+    def goal_reached(self) -> bool:
+        return self.state in self.scenario.goal_states
+
+    def goto(self, state: str) -> None:
+        """Change the screen without an action (tests: something happened while nobody looked)."""
+        if state not in self.scenario.states:
+            raise KeyError(state)
+        self.state = state
+        self.visited.append(state)
+
+    def inject(self, code: str, times: int = 1) -> None:
+        """The next ``times`` actions are not carried out and answer with ``code``."""
+        self._inject += [code] * times
+
+    # ------------------------------------------------------------------ Computer
+    async def observe(self) -> Observation:
+        st = self.scenario.states[self.state]
+        self._frames += 1
+        frame_id = f"{self.scenario.name}-{self._frames}"
+        self._frame_ids = {f"{frame_id}:{eid}": eid for eid, _ in st.elements}
+        elements = tuple(Element(f"{frame_id}:{eid}", el.role, el.name, el.rect, el.enabled, el.secure)
+                         for eid, el in st.elements)
+        self._frame_state = self.state
+        self._frame = Observation(frame_id, st.image, st.mime, st.width, st.height, elements, st.app, st.title)
+        return self._frame
+
+    async def act(self, actions: list[Action], frame_id: str) -> list[ActionResult]:
+        return [self._act_one(a, frame_id) for a in actions]
+
+    def _act_one(self, action: Action, frame_id: str) -> ActionResult:
+        frame = self._frame
+        if self._inject:
+            return ActionResult(False, self._inject.pop(0), "injected by the test")
+        if self.paused:
+            return ActionResult(False, USER_BUSY, "the user is using the computer")
+        if frame is None or frame_id != frame.frame_id or self.state != self._frame_state:
+            return ActionResult(False, STALE_FRAME, "the screen is no longer the one this frame showed")
+        if action.kind not in ACTION_KINDS:
+            return ActionResult(False, UNSUPPORTED, f"unknown action {action.kind!r}")
+        if action.element is not None and find_element(frame.elements, action.element) is None:
+            return ActionResult(False, NOT_FOUND, "the element does not belong to this frame")
+        st = self.scenario.states[self.state]
+        point = action_point(action, frame.elements)
+        boxes = {eid: el.rect for eid, el in st.elements if el.enabled}
+        fits = [r for r in st.rules if self._fits(r, action, point, boxes)]
+        before = self.state
+        if fits:
+            rule = min(fits, key=lambda r: boxes[r.target].area if r.target else float("inf"))
+            self.state = rule.goto
+            self.visited.append(self.state)
+        hit = self._frame_ids.get(action.element or "") or next(
+            (eid for eid, box in sorted(boxes.items(), key=lambda kv: kv[1].area)
+             if point is not None and box.contains(*point)), None)
+        self.executed.append({"kind": action.kind, "target": hit, "from": before, "to": self.state})
+        return ActionResult(True)
+
+    @staticmethod
+    def _fits(rule: _Rule, action: Action, point: tuple[float, float] | None, boxes: dict[str, Rect]) -> bool:
+        if rule.action != action.kind:
+            return False
+        if rule.target is not None:
+            box = boxes.get(rule.target)
+            if box is None or point is None or not box.contains(*point):
+                return False
+        if rule.text_contains is not None and rule.text_contains not in (action.text or "").lower():
+            return False
+        return rule.submit is None or rule.submit == action.submit
+
+    async def status(self) -> ComputerStatus:
+        return ComputerStatus(paused=self.paused, reason="user_input" if self.paused else None)
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+__all__ = ["ReplayComputer", "Scenario", "load_scenario"]

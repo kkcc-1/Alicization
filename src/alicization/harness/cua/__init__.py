@@ -1,0 +1,65 @@
+"""ALICE's own computer-use executor, the background-agent backend ``cua_runner``.
+
+It looks at a screen, asks a vision model for one step, checks whether that step needs the user's yes, carries it
+out, and looks again, until the model says the task is finished and a second look at the screen agrees.
+
+* ``types.py``    the data and the ``Computer`` protocol (observe / act / status / close)
+* ``replay.py``   a scripted machine, for development and tests
+* ``actions.py``  what the model may ask for and how its answer becomes one decision
+* ``model.py``    the two model calls (decide, verify) and the per-endpoint ``Profile``
+* ``risk.py``     which actions need a confirmation
+* ``runner.py``   ``CuaRunnerBackend``: sessions, the step loop, confirmations, budgets, stopping
+* ``__main__.py`` a development command that runs one task on a replay scenario and writes a trace
+
+What exists so far runs on scripted screens only. Nothing here reaches a real desktop yet, no server configuration
+enables it, and the conversation model has no route to it.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, fields
+from typing import Any
+
+NAME = "cua_runner"
+
+
+@dataclass(frozen=True)
+class RunnerSettings:
+    """Limits of one turn and of the backend. All of them are defaults that a deployment may change."""
+
+    max_steps: int = 40                  # model decisions per turn, usable or not
+    max_seconds: float = 600.0           # one deadline per turn: model calls, checks, confirmations, pauses
+    pause_timeout_s: float = 120.0       # how long a turn waits while the user is using the machine
+    verify_rejections: int = 2           # "finished" claims the check may reject before the turn fails
+    permission_timeout_s: float = 300.0  # how long a confirmation waits for an answer
+    settle_s: float = 0.4                # pause after an action before the screen is looked at again
+    invalid_decisions: int = 2           # unusable model answers in a row before the turn fails
+    action_errors: int = 3               # failed actions in a row before the turn fails
+    stuck_hint: int = 3                  # the same action on an unchanged screen: tell the model ...
+    stuck_fail: int = 5                  # ... and give up
+    history_max: int = 50                # step lines a session keeps
+    max_sessions: int = 8                # idle sessions kept before the oldest is dropped
+    pause_poll_s: float = 0.25
+
+    @classmethod
+    def from_mapping(cls, raw: dict[str, Any] | None) -> "RunnerSettings":
+        d = dict(raw or {})
+        known = {f.name: f.type for f in fields(cls)}
+        unknown = sorted(set(d) - set(known))
+        if unknown:
+            raise ValueError(f"unknown cua settings keys: {unknown}")
+        for key, value in d.items():
+            whole = known[key] == "int"
+            if isinstance(value, bool) or not isinstance(value, int if whole else (int, float)):
+                raise ValueError(f"cua settings {key} must be {'an integer' if whole else 'a number'}")
+            # counts start at 1; durations are positive, except the settle pause, which may be switched off
+            too_small = value < 1 if whole else value < 0 if key == "settle_s" else value <= 0
+            if too_small:
+                raise ValueError(f"cua settings {key} is out of range: {value!r}")
+        s = cls(**d)
+        if s.stuck_hint >= s.stuck_fail:
+            raise ValueError("cua settings stuck_hint must be smaller than stuck_fail")
+        return s
+
+
+__all__ = ["NAME", "RunnerSettings"]

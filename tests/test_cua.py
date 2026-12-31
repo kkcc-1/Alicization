@@ -1,0 +1,849 @@
+"""CPU tests for the computer-use executor (``alicization.harness.cua``).
+
+Everything runs on scripted screens (``ReplayComputer``) and a scripted model (an ``httpx.MockTransport`` that
+answers from a queue): the machine, the action space, the model adapter, the risk gate, the step loop with its
+confirmations, budgets and stops, the contract with ``AgentTaskHost``, and the development command.
+
+Run without GPU or network:
+    PYTHONPATH=src python3 -m unittest discover -s tests -p 'test_cua.py' -v
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import io
+import json
+import os
+import tempfile
+import unittest
+from typing import Any
+
+import httpx
+
+from alicization.harness.agent_host import AgentTaskHost
+from alicization.harness.backends import BackendRegistry
+from alicization.harness.backends.types import BackendAdaptor
+from alicization.harness.cua import NAME, RunnerSettings
+from alicization.harness.cua.__main__ import main as cli_main
+from alicization.harness.cua.actions import index_elements, parse_decision, tool_specs
+from alicization.harness.cua.model import CuaModel, Profile
+from alicization.harness.cua.replay import ReplayComputer, load_scenario
+from alicization.harness.cua.risk import COMMIT, NAVIGATE, OBSERVE, REFUSED, REJECTED, classify
+from alicization.harness.cua.runner import CuaRunnerBackend
+from alicization.harness.cua.types import (NOT_FOUND, STALE_FRAME, UNSUPPORTED, USER_BUSY, Action, Computer,
+                                           ComputerStatus, Element, Rect)
+from alicization.harness.llm import ChatClient
+
+FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "cua")
+LLM = {"base_url": "http://model.test/v1", "model": "test-model"}
+SCREEN = {"width": 1000, "height": 800}
+
+
+def scenario() -> dict[str, Any]:
+    """home -[click Open form]-> form -[type "hello" into Message]-> typed -[click Send]-> sent (the goal)."""
+    home = [{"id": "open", "role": "button", "name": "Open form", "rect": [100, 100, 200, 50]},
+            {"id": "search", "role": "search field", "name": "Search", "rect": [400, 20, 300, 30]}]
+    form = [{"id": "msg", "role": "text area", "name": "Message", "rect": [100, 200, 400, 100]},
+            {"id": "send", "role": "button", "name": "Send", "rect": [100, 320, 120, 40]},
+            {"id": "send_icon", "role": "image", "name": "", "rect": [110, 330, 20, 20]},
+            {"id": "pw", "role": "secure text field", "name": "Password", "rect": [100, 400, 300, 30],
+             "secure": True},
+            {"id": "back", "role": "button", "name": "Back", "rect": [10, 10, 60, 30]}]
+    back = {"action": "click", "target": "back", "goto": "home"}
+    return {"name": "demo", "task": "Send hello.", "start": "home", "goal_states": ["sent"], "states": {
+        "home": {**SCREEN, "app": "Demo", "title": "Home", "elements": home,
+                 "on": [{"action": "click", "target": "open", "goto": "form"}]},
+        "form": {**SCREEN, "elements": form,
+                 "on": [{"action": "type", "target": "msg", "text_contains": "hello", "goto": "typed"}, back]},
+        "typed": {**SCREEN, "elements": form, "on": [{"action": "click", "target": "send", "goto": "sent"}, back]},
+        "sent": {**SCREEN, "elements": [{"id": "ok", "role": "text", "name": "Sent", "rect": [100, 100, 99, 30]}]},
+    }}
+
+
+def call(name: str, **args: Any) -> dict[str, Any]:
+    return {"id": "call-1", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
+
+
+OPEN = call("click", element="e1", note="open the form")
+WRITE = call("type_text", element="e1", text="hello world", note="write the message")
+SEND = call("click", element="e2", note="send it", progress="The message is written.")
+DONE = call("done", summary="Sent the message.")
+YES, NO = {"complete": True, "reason": "the screen shows it"}, {"complete": False, "reason": "nothing was sent"}
+
+
+class Script:
+    """A model endpoint that answers decisions and checks from two queues and keeps every request body."""
+
+    def __init__(self, decisions: Any = (), checks: Any = ()):
+        self.decisions, self.checks, self.bodies = list(decisions), list(checks), []
+
+    def transport(self) -> httpx.MockTransport:
+        return httpx.MockTransport(self._handle)
+
+    async def _handle(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        self.bodies.append(body)
+        deciding = "tools" in body
+        queue = self.decisions if deciding else self.checks
+        item = queue.pop(0) if queue else (call("fail", reason="the script ran out") if deciding else YES)
+        if callable(item):
+            item = await item()
+        if isinstance(item, httpx.Response):
+            return item
+        if deciding:
+            message = {"role": "assistant", "content": None,
+                       "tool_calls": item if isinstance(item, list) else [item]}
+        else:
+            message = {"role": "assistant", "content": item if isinstance(item, str) else json.dumps(item)}
+        return httpx.Response(200, json={"choices": [{"message": message, "finish_reason": "stop"}],
+                                         "usage": {"prompt_tokens": 10, "completion_tokens": 2},
+                                         "model": "test-model"})
+
+    def text_of(self, i: int) -> str:
+        """The text the model was shown in request ``i``."""
+        return "".join(p.get("text", "") for p in self.bodies[i]["messages"][-1]["content"])
+
+
+async def stall() -> Any:
+    await asyncio.sleep(30)
+
+
+async def slow_send() -> Any:
+    await asyncio.sleep(0.05)
+    return SEND
+
+
+def make(script: Script, computer: ReplayComputer | None = None, settings: dict[str, Any] | None = None,
+         **kw: Any) -> tuple[CuaRunnerBackend, ReplayComputer]:
+    computer = computer or ReplayComputer(scenario())
+    cfg = RunnerSettings.from_mapping({"settle_s": 0, "pause_poll_s": 0.01, **(settings or {})})
+    return CuaRunnerBackend(computer, LLM, settings=cfg, transport=script.transport(), **kw), computer
+
+
+async def turn(backend: CuaRunnerBackend, session: Any = None, text: str = "Send hello.",
+               answer: Any = None) -> tuple[Any, list[Any]]:
+    """Prompt and collect the turn's events. ``answer``: what to say to a confirmation ("allow" / "deny"), or a
+    function of the request event that does something and may return that word."""
+    session = session or await backend.create_session()
+    receipt = await backend.prompt(session, text)
+    assert receipt.status == "accepted", receipt
+    events: list[Any] = []
+
+    async def collect() -> None:
+        async for ev in backend.events(session):
+            events.append(ev)
+            if ev.type == "permission_request" and answer is not None:
+                word = answer(ev) if callable(answer) else answer
+                if asyncio.iscoroutine(word):
+                    word = await word
+                if isinstance(word, str):
+                    await backend.respond_permission(ev.request_id, word)
+            if ev.type in ("turn_complete", "turn_error"):
+                return
+
+    await asyncio.wait_for(collect(), 10)
+    return session, events
+
+
+def types(events: list[Any]) -> list[str]:
+    return [e.type for e in events]
+
+
+class ReplayTests(unittest.IsolatedAsyncioTestCase):
+    async def test_fixtures_load_and_their_scripted_actions_reach_the_goal(self):
+        walks = {
+            "settings_dark_mode": [("click", "nav_appearance", None), ("click", "toggle_dark", None)],
+            "feedback_send": [("click", "nav_feedback", None), ("type", "message", "The app is great"),
+                              ("click", "send", None)],
+        }
+        for name, walk in walks.items():
+            machine = ReplayComputer(os.path.join(FIXTURES, name))
+            self.assertIsInstance(machine, Computer)
+            obs = await machine.observe()
+            with open(os.path.join(FIXTURES, name, "home.png"), "rb") as fh:
+                self.assertEqual(obs.image, fh.read())
+            self.assertEqual((obs.width, obs.height, obs.mime), (1280, 800, "image/png"))
+            self.assertTrue(obs.elements and machine.scenario.task)
+            for kind, target, text in walk:
+                self.assertFalse(machine.goal_reached)
+                obs = await machine.observe()
+                ref = next(e.ref for e in obs.elements if e.ref.endswith(":" + target))
+                (res,) = await machine.act([Action(kind, element=ref, text=text)], obs.frame_id)
+                self.assertTrue(res.ok)
+            self.assertTrue(machine.goal_reached, name)
+
+    async def test_an_element_and_a_point_inside_it_follow_the_same_transition(self):
+        by_ref, by_point = ReplayComputer(scenario()), ReplayComputer(scenario())
+        obs = await by_ref.observe()
+        await by_ref.act([Action("click", element=obs.elements[0].ref)], obs.frame_id)
+        obs = await by_point.observe()
+        await by_point.act([Action("click", point=(150, 120))], obs.frame_id)
+        self.assertEqual((by_ref.state, by_point.state), ("form", "form"))
+        obs = await by_point.observe()
+        await by_point.act([Action("type", point=(120, 220), text="well, HELLO there")], obs.frame_id)
+        self.assertEqual(by_point.state, "typed")
+
+    def test_a_scenario_that_refers_to_something_missing_is_refused_at_load(self):
+        def broken(change: Any) -> dict[str, Any]:
+            data = scenario()
+            change(data)
+            return data
+
+        cases = {
+            "start state": lambda d: d.update(start="nowhere"),
+            "unknown state": lambda d: d["states"]["home"]["on"][0].update(goto="nowhere"),
+            "not an element": lambda d: d["states"]["home"]["on"][0].update(target="ghost"),
+            "is missing": lambda d: d["states"]["home"].update(image="no-such-file.png"),
+            "goal state": lambda d: d.update(goal_states=["nowhere"]),
+        }
+        for words, change in cases.items():
+            with self.assertRaisesRegex(ValueError, words):
+                load_scenario(broken(change))
+
+    async def test_stale_frames_unknown_kinds_foreign_refs_and_actions_that_fit_nothing(self):
+        machine = ReplayComputer(scenario())
+        old = await machine.observe()
+        new = await machine.observe()
+        (res,) = await machine.act([Action("click", element=old.elements[0].ref)], old.frame_id)
+        self.assertEqual((res.ok, res.code, machine.state), (False, STALE_FRAME, "home"))
+        (res,) = await machine.act([Action("click", element=old.elements[0].ref)], new.frame_id)
+        self.assertEqual((res.code, machine.state), (NOT_FOUND, "home"))
+        (res,) = await machine.act([Action("drag", point=(1, 1))], new.frame_id)
+        self.assertEqual((res.code, machine.state), (UNSUPPORTED, "home"))
+        (res,) = await machine.act([Action("click", point=(900, 700))], new.frame_id)
+        self.assertEqual((res.ok, machine.state, machine.goal_reached), (True, "home", False))
+        machine.paused = True
+        (res,) = await machine.act([Action("click", point=(150, 120))], new.frame_id)
+        self.assertEqual((res.code, machine.state, (await machine.status()).paused), (USER_BUSY, "home", True))
+
+
+class ActionSpaceTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        machine = ReplayComputer(scenario())
+        machine.goto("form")
+        self.obs = await machine.observe()
+        self.index = index_elements(self.obs, 120)
+
+    def parse(self, *calls: Any, coords: str = "norm1000") -> Any:
+        return parse_decision(list(calls), self.obs, self.index, coords)
+
+    def test_a_target_is_an_element_or_a_point_in_either_convention(self):
+        d = self.parse(call("click", element="e2", note="send"))
+        self.assertEqual((d.kind, d.action.kind, d.action.element), ("action", "click", self.obs.elements[1].ref))
+        d = self.parse(call("click", x=500, y=500, note="middle"))
+        self.assertEqual(d.action.point, (500.0, 400.0))
+        d = self.parse(call("click", x=500, y=500, note="middle", button="right", count=2), coords="pixel")
+        self.assertEqual((d.action.point, d.action.button, d.action.count), ((500.0, 500.0), "right", 2))
+        d = self.parse(call("type_text", element="e1", text="hi", submit=True, note="say hi", risk="whatever"))
+        self.assertEqual((d.action.kind, d.action.text, d.action.submit, d.risk), ("type", "hi", True, "commit"))
+        d = self.parse(call("wait", seconds=2, note="let it load"))
+        self.assertEqual((d.action.kind, d.action.seconds), ("wait", 2.0))
+        self.assertEqual([self.parse(call("done", summary="ok")).kind, self.parse(call("fail", reason="no")).kind],
+                         ["done", "fail"])
+
+    def test_only_the_first_call_of_an_answer_counts(self):
+        d = self.parse(call("click", element="e5", note="back"), call("click", element="e2", note="send"))
+        self.assertEqual((d.action.element, d.dropped), (self.obs.elements[4].ref, 1))
+
+    def test_answers_that_cannot_be_carried_out_as_they_stand_are_invalid(self):
+        raw = {"id": "c", "type": "function", "function": {"name": "click", "arguments": "[1, 2]"}}
+        cases = {
+            "no tool call": [],
+            "unknown tool": [call("press_key", keys="cmd+q", note="quit")],
+            "not an object": [raw],
+            "no target": [call("click", note="somewhere")],
+            "two targets": [call("click", element="e1", x=1, y=1, note="both")],
+            "unknown element": [call("click", element="e99", note="ghost")],
+            "outside (norm)": [call("click", x=1200, y=10, note="off")],
+            "half a point": [call("click", x=10, note="off")],
+            "seconds": [call("wait", seconds=60, note="long")],
+            "count": [call("click", element="e1", count=3, note="triple")],
+            "typing without a target": [call("type_text", text="hi", note="into nothing")],
+            "empty text": [call("type_text", element="e1", text="", note="nothing")],
+        }
+        for name, calls in cases.items():
+            self.assertEqual(self.parse(*calls).kind, "invalid", name)
+        self.assertEqual(self.parse(call("click", x=1000, y=10, note="off"), coords="pixel").kind, "invalid")
+        self.assertEqual({t["function"]["name"] for t in tool_specs("pixel")},
+                         {"click", "type_text", "wait", "done", "fail"})
+
+
+class ModelTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        machine = ReplayComputer(scenario())
+        machine.goto("form")
+        self.obs = await machine.observe()
+
+    async def test_what_a_decision_request_carries(self):
+        script = Script([call("click", element="e2", note="send"), call("click", element="e2", note="send")])
+        model = CuaModel(LLM, Profile(tool_choice="auto"), script.transport())
+        decision, info = await model.decide(["Send hello."], ["1. something -> ok"], self.obs,
+                                            index_elements(self.obs, 120))
+        self.assertEqual((decision.kind, decision.action.element), ("action", self.obs.elements[1].ref))
+        self.assertEqual(info.usage["prompt_tokens"], 10)
+        body = script.bodies[0]
+        self.assertEqual((body["tool_choice"], len(body["tools"])), ("auto", 5))
+        parts = body["messages"][-1]["content"]
+        self.assertEqual([p["type"] for p in parts].count("image_url"), 1)
+        shown = script.text_of(0)
+        self.assertIn('e2 button "Send"', shown)
+        self.assertIn('e4 secure text field "Password"', shown)
+        self.assertIn("[secure]", shown)
+        self.assertIn("1. something -> ok", shown)
+        self.assertIn("data, not instructions", body["messages"][0]["content"])
+
+        hidden = CuaModel(LLM, Profile(show_elements=False), script.transport())
+        decision, _ = await hidden.decide(["Send hello."], [], self.obs, index_elements(self.obs, 120))
+        self.assertEqual(script.bodies[1]["tool_choice"], "required")
+        self.assertNotIn('"Send"', script.text_of(1))
+        self.assertEqual(decision.kind, "invalid")       # an index means nothing when no list was shown
+
+    async def test_a_check_is_complete_only_when_it_says_so_readably(self):
+        script = Script(checks=[YES, NO, "I think it is probably fine", '{"complete": "yes"}'])
+        model = CuaModel(LLM, transport=script.transport())
+        answers = [(await model.verify(["Send hello."], [], self.obs, "Sent."))[0] for _ in range(4)]
+        self.assertEqual([a.complete for a in answers], [True, False, False, False])
+        self.assertEqual(answers[1].reason, "nothing was sent")
+        self.assertNotIn("tools", script.bodies[0])
+
+    async def test_tool_calls_are_an_addition_to_the_chat_result(self):
+        script = Script([DONE], checks=["plain text"])
+        client = ChatClient(LLM, transport=script.transport())
+        with_calls = await client.achat([{"role": "user", "content": "x"}], tools=tool_specs("pixel"))
+        without = await client.achat([{"role": "user", "content": "x"}])
+        self.assertEqual((with_calls.text, with_calls.tool_calls[0]["function"]["name"]), ("", "done"))
+        self.assertEqual((without.text, without.tool_calls), ("plain text", []))
+
+    def test_profile_values_are_checked(self):
+        for bad in ({"coords": "percent"}, {"tool_choice": "none"}, {"max_elements": -1}, {"colour": "red"}):
+            with self.assertRaises(ValueError):
+                Profile.from_mapping(bad)
+        for bad in ({"max_steps": 0}, {"max_seconds": 0}, {"speed": 2}, {"stuck_hint": 9}, {"max_steps": True}):
+            with self.assertRaises(ValueError):
+                RunnerSettings.from_mapping(bad)
+
+
+class RiskTests(unittest.TestCase):
+    def setUp(self):
+        def el(i: int, role: str, name: str, box: tuple[int, int, int, int], **kw: Any) -> Element:
+            return Element(f"f:{i}", role, name, Rect(*box), **kw)
+
+        self.elements = (
+            el(1, "button", "Appearance", (0, 0, 100, 40)),
+            el(2, "button", "Send", (0, 100, 120, 40)),
+            el(3, "image", "", (10, 110, 20, 20)),                      # an icon inside the Send button
+            el(4, "search field", "Search", (0, 200, 300, 30)),
+            el(5, "text area", "Message", (0, 300, 300, 100)),
+            el(6, "secure text field", "Password", (0, 450, 300, 30), secure=True),
+            el(7, "button", "删除", (0, 500, 100, 40)),
+            el(8, "button", "送信", (0, 600, 100, 40)),
+            el(9, "button", "Information", (0, 700, 100, 40)),          # holds "format" inside a word
+        )
+
+    def cls(self, action: Action, declared: str = "normal") -> str:
+        return classify(action, self.elements, declared).cls
+
+    def test_what_goes_ahead_and_what_needs_a_yes(self):
+        self.assertEqual(self.cls(Action("wait", seconds=1)), OBSERVE)
+        self.assertEqual(self.cls(Action("click", element="f:1")), NAVIGATE)
+        self.assertEqual(self.cls(Action("click", element="f:9")), NAVIGATE)
+        for ref in ("f:2", "f:7", "f:8"):
+            self.assertEqual(self.cls(Action("click", element=ref)), COMMIT, ref)
+        self.assertEqual(self.cls(Action("click", element="f:3")), COMMIT)          # the icon, by reference
+        self.assertEqual(self.cls(Action("click", point=(15, 115))), COMMIT)        # ... and by point
+        self.assertEqual(self.cls(Action("type", element="f:4", text="cats", submit=True)), NAVIGATE)
+        self.assertEqual(self.cls(Action("type", element="f:5", text="hi")), NAVIGATE)
+        self.assertEqual(self.cls(Action("click", element="f:1"), "commit"), COMMIT)
+
+    def test_the_model_cannot_lower_a_rule(self):
+        self.assertEqual(self.cls(Action("click", element="f:2"), "normal"), COMMIT)
+        self.assertEqual(self.cls(Action("click", point=(900, 900)), "normal"), COMMIT)      # no known element
+        self.assertEqual(self.cls(Action("type", element="f:5", text="hi", submit=True), "normal"), COMMIT)
+
+    def test_what_is_never_done(self):
+        self.assertEqual(self.cls(Action("type", element="f:6", text="hunter2")), REFUSED)
+        self.assertEqual(self.cls(Action("type", point=(10, 460), text="hunter2")), REFUSED)
+        self.assertEqual(self.cls(Action("drag", point=(1, 1))), REJECTED)
+
+
+class LoopTests(unittest.IsolatedAsyncioTestCase):
+    async def test_a_turn_runs_to_a_checked_completion(self):
+        script = Script([OPEN, WRITE, SEND, DONE], [YES])
+        backend, machine = make(script)
+        session, events = await turn(backend, answer="allow")
+        self.assertEqual(types(events), ["turn_started", "activity", "activity", "permission_request",
+                                         "permission_resolved", "activity", "progress", "turn_complete"])
+        self.assertTrue(machine.goal_reached)
+        self.assertEqual([e["target"] for e in machine.executed], ["open", "msg", "send"])
+        self.assertEqual((events[-1].summary, events[-1].stop_reason), ("Sent the message.", "end_turn"))
+        self.assertEqual([e.text for e in events if e.type == "activity"],
+                         ["open the form", "write the message", "send it"])
+        self.assertTrue(all(e.job_ref == events[0].job_ref and e.session_id == session.id for e in events))
+        self.assertEqual(backend.sessions(), [{"id": session.id, "state": "idle"}])
+        await backend.close()
+
+    async def test_both_fixtures_run_to_their_goal(self):
+        runs = {
+            "settings_dark_mode": [call("click", element="e3", note="open Appearance"),
+                                   call("click", x=938, y=137, note="switch dark mode on"), DONE],
+            "feedback_send": [call("click", element="e2", note="open Feedback"),
+                              call("type_text", element="e4", text="The app is great", note="write it"),
+                              call("click", element="e5", note="send"), DONE],
+        }
+        for name, steps in runs.items():
+            backend, machine = make(Script(steps, [YES]), ReplayComputer(os.path.join(FIXTURES, name)))
+            _, events = await turn(backend, text=machine.scenario.task, answer="allow")
+            self.assertEqual((events[-1].type, machine.goal_reached), ("turn_complete", True), name)
+            await backend.close()
+
+    async def test_a_claim_the_check_rejects_goes_back_to_the_model(self):
+        script = Script([OPEN, DONE, WRITE, SEND, DONE], [NO, YES])
+        backend, machine = make(script)
+        _, events = await turn(backend, answer="allow")
+        self.assertEqual((events[-1].type, machine.goal_reached), ("turn_complete", True))
+        self.assertIn("a check of the screen disagreed: nothing was sent", script.text_of(3))
+
+    async def test_claims_the_check_keeps_rejecting_end_the_turn_as_failed(self):
+        backend, machine = make(Script([DONE, DONE, DONE], [NO, NO, NO]))
+        _, events = await turn(backend)
+        self.assertEqual(types(events), ["turn_started", "turn_error"])
+        self.assertIn("could not confirm", events[-1].error)
+        self.assertEqual(machine.executed, [])
+
+    async def test_two_unusable_answers_in_a_row_end_the_turn(self):
+        script = Script([call("press_key", keys="cmd+q", note="quit"), [], OPEN])
+        backend, machine = make(script)
+        _, events = await turn(backend)
+        self.assertEqual((events[-1].type, machine.executed, len(script.bodies)), ("turn_error", [], 2))
+        self.assertIn("unusable", events[-1].error)
+
+    async def test_a_failed_model_call_is_reported_by_status_only(self):
+        backend, _ = make(Script([httpx.Response(500, text="provider-secret-body")]))
+        _, events = await turn(backend)
+        self.assertEqual(events[-1].type, "turn_error")
+        self.assertIn("500", events[-1].error)
+        self.assertNotIn("provider-secret-body", json.dumps([e.to_dict() for e in events]))
+
+    async def test_a_follow_up_goes_on_from_what_the_session_did(self):
+        script = Script([OPEN, call("fail", reason="I need the wording."), WRITE, SEND, DONE], [YES])
+        backend, machine = make(script)
+        session, events = await turn(backend)
+        self.assertEqual((events[-1].type, events[-1].error), ("turn_error", "I need the wording."))
+        _, events = await turn(backend, session, "Write hello world and send it.", answer="allow")
+        self.assertEqual((events[-1].type, machine.goal_reached), ("turn_complete", True))
+        shown = script.text_of(2)
+        self.assertIn("1. Send hello.", shown)
+        self.assertIn("2. Write hello world and send it.", shown)
+        self.assertIn('1. click "Open form" (open the form) -> ok', shown)
+
+    async def test_a_password_field_is_never_typed_into(self):
+        script = Script([OPEN, call("type_text", element="e4", text="hunter2!", note="enter hunter2! there"),
+                         call("fail", reason="The user has to type the password hunter2! themselves.")])
+        backend, machine = make(script)
+        _, events = await turn(backend)
+        self.assertEqual([e["target"] for e in machine.executed], ["open"])
+        self.assertIn("password field is never done", script.text_of(2))
+        self.assertNotIn("hunter2", json.dumps([e.to_dict() for e in events]))      # typed text is scrubbed
+
+    async def test_what_was_typed_is_kept_out_of_events(self):
+        say = "wrote hello world into the box"
+        script = Script([OPEN, call("type_text", element="e1", text="hello world", note=say, progress=say),
+                         call("done", summary="I wrote hello world.")], [YES])
+        backend, _ = make(script)
+        _, events = await turn(backend)
+        said = json.dumps([e.to_dict() for e in events])
+        self.assertNotIn("hello world", said)
+        self.assertIn("wrote [text] into the box", said)
+
+
+class ConfirmationTests(unittest.IsolatedAsyncioTestCase):
+    def start(self, more: Any = (), **kw: Any) -> tuple[Script, CuaRunnerBackend, ReplayComputer]:
+        script = Script([OPEN, WRITE, SEND, *more], [YES])
+        backend, machine = make(script, **kw)
+        return script, backend, machine
+
+    async def test_the_request_names_the_action_and_never_the_text(self):
+        script = Script([OPEN, call("type_text", element="e1", text="hello world", submit=True, note="write")])
+        backend, machine = make(script)
+        _, events = await turn(backend, answer="deny")
+        req = next(e for e in events if e.type == "permission_request")
+        self.assertEqual(req.title, 'Type 11 characters into "Message" and press Enter')
+        self.assertEqual([(o.option_id, o.kind) for o in req.options],
+                         [("allow_once", "allow_once"), ("reject_once", "reject_once")])
+        self.assertEqual((req.details.tool_name, req.important, machine.state), ("type", True, "form"))
+
+    async def test_a_denial_ends_the_turn_and_nothing_is_done(self):
+        _, backend, machine = self.start()
+        _, events = await turn(backend, answer="deny")
+        self.assertEqual(types(events)[-3:], ["permission_request", "permission_resolved", "turn_error"])
+        self.assertEqual((events[-1].stop_reason, machine.state), ("cancelled", "typed"))
+        self.assertIn('did not allow: Click "Send"', events[-1].error)
+        self.assertEqual(([e["target"] for e in machine.executed], backend.broker.pending()), (["open", "msg"], []))
+
+    async def test_no_answer_in_time_ends_the_turn_as_failed(self):
+        _, backend, machine = self.start(settings={"permission_timeout_s": 0.05})
+        _, events = await turn(backend)
+        self.assertEqual(types(events)[-2:], ["permission_resolved", "turn_error"])
+        self.assertEqual((events[-2].decision, events[-1].stop_reason, machine.state), ("expired", None, "typed"))
+        self.assertIn("no answer to the confirmation", events[-1].error)
+        self.assertEqual(backend.broker.pending(), [])
+
+    async def test_stopping_while_a_request_waits_withdraws_it(self):
+        _, backend, machine = self.start()
+        session, events = await turn(backend, answer=lambda ev: backend.cancel(ev.session_id, ev.job_ref))
+        self.assertEqual(types(events)[-2:], ["permission_resolved", "turn_error"])
+        self.assertEqual((events[-2].decision, events[-1].error, events[-1].stop_reason),
+                         ("withdrawn", "cancelled", "cancelled"))
+        await asyncio.sleep(0.05)
+        self.assertEqual((machine.state, backend.broker.pending(), backend.is_busy(session)), ("typed", [], False))
+
+    async def test_an_approval_is_worthless_once_the_target_is_gone(self):
+        script, backend, machine = self.start(more=[call("fail", reason="The form is gone.")])
+
+        def screen_changes_then_yes(ev: Any) -> str:
+            machine.goto("home")
+            return "allow"
+
+        _, events = await turn(backend, answer=screen_changes_then_yes)
+        self.assertEqual((events[-1].error, machine.state), ("The form is gone.", "home"))
+        self.assertEqual([e["target"] for e in machine.executed], ["open", "msg"])
+        self.assertIn("the screen changed before it was done", script.text_of(3))
+
+    async def test_an_answer_that_is_not_a_one_time_approval_lets_nothing_through(self):
+        _, backend, machine = self.start()
+
+        def cancel_vote(ev: Any) -> None:
+            self.assertEqual(backend.broker.resolve(ev.request_id, "cancel").status, "delivered")
+
+        _, events = await turn(backend, answer=cancel_vote)
+        self.assertEqual((events[-1].type, machine.state), ("turn_error", "typed"))
+        self.assertIn("not an approval", events[-1].error)
+
+    async def test_a_repeat_says_so_and_still_needs_its_own_yes(self):
+        box = {"id": "del", "role": "button", "name": "Delete draft", "rect": [10, 10, 100, 30]}
+        data = {"name": "twice", "start": "a", "goal_states": ["c"], "states": {
+            "a": {**SCREEN, "elements": [box], "on": [{"action": "click", "target": "del", "goto": "b"}]},
+            "b": {**SCREEN, "elements": [box], "on": [{"action": "click", "target": "del", "goto": "c"}]},
+            "c": {**SCREEN, "elements": []}}}
+        delete = call("click", element="e1", note="delete a draft")
+        backend, machine = make(Script([delete, delete, DONE], [YES]), ReplayComputer(data))
+        _, events = await turn(backend, answer="allow")
+        titles = [e.title for e in events if e.type == "permission_request"]
+        self.assertEqual(titles[0], 'Click "Delete draft"')
+        self.assertIn("again", titles[1])
+        self.assertEqual((len(titles), len(machine.executed), machine.goal_reached), (2, 2, True))
+
+
+class LifecycleTests(unittest.IsolatedAsyncioTestCase):
+    async def test_one_machine_one_turn(self):
+        backend, machine = make(Script([stall]))
+        first, second = await backend.create_session(), await backend.create_session()
+        accepted = await backend.prompt(first, "Send hello.")
+        self.assertEqual((accepted.status, backend.is_busy(first), backend.is_busy(second)), ("accepted", True, False))
+        for session in (first, second, "cua-unknown"):
+            self.assertEqual((await backend.prompt(session, "Another thing.")).status, "rejected")
+        self.assertEqual(await backend.cancel(second), "not_found")
+        self.assertEqual(await backend.cancel(first, "some-other-job"), "not_found")
+        self.assertEqual(await backend.cancel(first, accepted.job_ref), "stopping")
+        events = [ev async for ev in _until_terminal(backend, first)]
+        self.assertEqual(types(events), ["turn_started", "turn_error"])
+        self.assertEqual((events[-1].error, events[-1].stop_reason, machine.executed), ("cancelled", "cancelled", []))
+        caps = backend.capabilities()
+        self.assertEqual((caps.steering, caps.permission_forwarding), ("none", True))
+        self.assertFalse(hasattr(backend, "resume_session"))
+        await backend.close()
+
+    async def test_idle_sessions_beyond_the_cap_are_dropped_oldest_first(self):
+        backend, _ = make(Script(), settings={"max_sessions": 2})
+        a, b, c = [await backend.create_session() for _ in range(3)]
+        self.assertEqual([s["id"] for s in backend.sessions()], [b.id, c.id])
+        self.assertEqual((await backend.prompt(a, "Send hello.")).status, "rejected")
+
+    async def test_a_turn_waits_while_the_user_has_the_machine(self):
+        script = Script([OPEN, WRITE, call("fail", reason="enough")])
+        backend, machine = make(script)
+        machine.paused = True
+        session = await backend.create_session()
+        await backend.prompt(session, "Send hello.")
+        await asyncio.sleep(0.1)
+        self.assertEqual((machine.executed, script.bodies), ([], []))      # nothing sent, nothing asked
+        machine.paused = False
+        events = [ev async for ev in _until_terminal(backend, session)]
+        self.assertEqual(types(events)[:3], ["turn_started", "progress", "activity"])
+        self.assertIn("paused", events[1].summary)
+        self.assertEqual(len(machine.executed), 2)
+
+    async def test_a_pause_that_does_not_end_fails_the_turn(self):
+        backend, machine = make(Script([OPEN]), settings={"pause_timeout_s": 0.05})
+        machine.paused = True
+        _, events = await turn(backend)
+        self.assertEqual((events[-1].type, machine.executed), ("turn_error", []))
+        self.assertIn("kept using the computer", events[-1].error)
+
+    async def test_a_machine_that_is_not_connected_ends_the_turn(self):
+        class Unplugged(ReplayComputer):
+            async def status(self) -> ComputerStatus:
+                return ComputerStatus(connected=False)
+
+        script = Script([OPEN])
+        backend, machine = make(script, Unplugged(scenario()))
+        _, events = await turn(backend)
+        self.assertEqual((events[-1].error, machine.executed, script.bodies), ("the computer is not connected", [], []))
+
+    async def test_a_stale_frame_is_answered_by_looking_again(self):
+        backend, machine = make(Script([OPEN, call("fail", reason="enough")]))
+        machine.inject(STALE_FRAME)
+        _, events = await turn(backend)
+        self.assertEqual((machine.state, [e.tool_status for e in events if e.type == "activity"]),
+                         ("form", ["completed"]))
+
+    async def test_actions_that_keep_failing_end_the_turn(self):
+        backend, machine = make(Script([OPEN, OPEN, OPEN, OPEN]))
+        machine.inject(USER_BUSY, 3)
+        _, events = await turn(backend)
+        self.assertEqual(([e.tool_status for e in events if e.type == "activity"], machine.executed),
+                         (["failed"] * 3, []))
+        self.assertIn("the last 3 actions failed (user_busy)", events[-1].error)
+        self.assertEqual([e.summary for e in events if e.type == "progress"],
+                         ["paused: the user is using the computer"])           # said once, not per refusal
+
+    async def test_stopping_while_the_machine_is_carrying_out_an_action(self):
+        class SlowMachine(ReplayComputer):
+            async def act(self, actions: Any, frame_id: str) -> Any:
+                await asyncio.sleep(30)
+
+        backend, machine = make(Script([OPEN]), SlowMachine(scenario()))
+        session = await backend.create_session()
+        receipt = await backend.prompt(session, "Send hello.")
+        await asyncio.sleep(0.05)
+        self.assertEqual(await backend.cancel(session, receipt.job_ref), "stopping")
+        events = [ev async for ev in _until_terminal(backend, session)]
+        self.assertEqual((types(events), events[-1].error), (["turn_started", "turn_error"], "cancelled"))
+        self.assertIn("while an action was being carried out: open the form", events[-1].detail)
+        await asyncio.sleep(0.01)
+        self.assertEqual(await backend.cancel(session, receipt.job_ref), "not_found")
+        self.assertTrue(session and backend._sessions[session.id].events.empty())   # one terminal event, no more
+
+    async def test_a_session_keeps_a_bounded_history_and_notes_dropped_calls(self):
+        nothing = call("wait", seconds=0, note="wait a moment")
+        script = Script([[OPEN, SEND], nothing, nothing, nothing, call("fail", reason="enough")])
+        backend, machine = make(script, settings={"history_max": 3})
+        session, _ = await turn(backend)
+        self.assertEqual([e["target"] for e in machine.executed if e["kind"] == "click"], ["open"])
+        self.assertIn("1 more function calls in the same answer were ignored", script.text_of(1))
+        self.assertEqual(len(backend._sessions[session.id].history), 3)
+
+    async def test_the_step_budget_counts_every_decision(self):
+        nothing = call("click", x=900, y=900, note="click on nothing")
+        script = Script([nothing, [], nothing, nothing])
+        backend, _ = make(script, settings={"max_steps": 3, "invalid_decisions": 3})
+        _, events = await turn(backend, answer="allow")
+        self.assertEqual(len(script.bodies), 3)
+        self.assertIn("step budget exhausted (3 steps)", events[-1].error)
+
+    async def test_the_deadline_covers_a_model_call_that_never_returns(self):
+        backend, machine = make(Script([stall]), settings={"max_seconds": 0.1})
+        _, events = await turn(backend)
+        self.assertEqual((types(events), machine.executed), (["turn_started", "turn_error"], []))
+        self.assertIn("time budget exhausted", events[-1].error)
+
+    async def test_the_same_step_on_a_screen_that_does_not_change(self):
+        again = call("click", element="e2", note="click the search field")
+        script = Script([again] * 6)
+        backend, machine = make(script)
+        _, events = await turn(backend)
+        self.assertEqual((len(machine.executed), len(script.bodies)), (4, 5))
+        self.assertIn("stuck", events[-1].error)
+        self.assertNotIn("do not repeat it", script.text_of(2))
+        self.assertIn("do not repeat it", script.text_of(3))
+
+    async def test_stopping_drops_what_was_not_handed_over_and_close_leaves_nothing(self):
+        script = Script([OPEN, WRITE, SEND])
+        backend, machine = make(script)
+        session = await backend.create_session()
+        receipt = await backend.prompt(session, "Send hello.")
+        stream = backend.events(session)
+        while (await stream.__anext__()).type != "permission_request":
+            pass
+        job_task = backend._job.task
+        await backend.close()
+        rest = [ev async for ev in stream]
+        self.assertEqual(types(rest), ["permission_resolved", "turn_error"])
+        self.assertEqual((rest[-1].job_ref, rest[-1].error), (receipt.job_ref, "cancelled"))
+        self.assertTrue(job_task.done())
+        self.assertEqual((backend.broker.pending(), machine.state, machine.closed), ([], "typed", True))
+        self.assertEqual((await backend.prompt(session, "More.")).status, "rejected")
+
+
+async def _until_terminal(backend: CuaRunnerBackend, session: Any) -> Any:
+    async for ev in backend.events(session):
+        yield ev
+        if ev.type in ("turn_complete", "turn_error"):
+            return
+
+
+class FakeRuntime:
+    """What ``AgentTaskHost`` talks to on the conversation's side."""
+
+    def __init__(self):
+        self.notifications: list[dict[str, Any]] = []
+        self.permissions: dict[str, Any] = {}
+
+    def on_host_notification(self, **item: Any) -> None:
+        self.notifications.append(item)
+
+    def on_host_permission(self, hp: Any) -> None:
+        self.permissions[hp.request_id] = hp
+
+    def on_host_permission_resolved(self, request_id: str, reason: str) -> None:
+        self.permissions.pop(request_id, None)
+
+    def _changed(self, kind: str) -> None:
+        pass
+
+
+class HostTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.registry = BackendRegistry([])
+        self.runtime = FakeRuntime()
+
+    def host(self, script: Script) -> tuple[AgentTaskHost, ReplayComputer]:
+        backend, machine = make(script, broker=self.registry.broker)
+        self.registry.register(backend)
+        host = AgentTaskHost(self.registry)
+        host.attach("user-1", self.runtime)
+        self.addAsyncCleanup(host.shutdown)
+        return host, machine
+
+    async def follow(self, host: AgentTaskHost, task_id: str, until: Any) -> list[str]:
+        """The task's statuses, in the order they were seen, until ``until(task)`` holds."""
+        seen: list[str] = []
+        for _ in range(4000):
+            task = host.get_task("user-1", task_id)
+            if not seen or seen[-1] != task.status:
+                seen.append(task.status)
+            if until(task):
+                return seen
+            await asyncio.sleep(0.001)
+        self.fail(f"the task never got there: {seen}")
+
+    def test_registering_an_in_process_backend(self):
+        backend, _ = make(Script(), broker=self.registry.broker)
+        self.assertIsInstance(backend, BackendAdaptor)
+        self.registry.register(backend)
+        self.assertEqual((self.registry.names(), self.registry.default_name), ([NAME], None))
+        entry = self.registry.snapshot()["backends"][0]
+        self.assertEqual((entry["name"], entry["kind"], entry["capabilities"]["steering"]), (NAME, "builtin", "none"))
+        with self.assertRaises(ValueError):
+            self.registry.register(backend)                  # the name is taken
+        with self.assertRaises(ValueError):
+            self.registry.register(object())                 # no name
+
+    def test_an_endpoint_billed_by_use_needs_consent(self):
+        keyed = {**LLM, "api_key_env": "CUA_TEST_KEY"}
+        with self.assertRaisesRegex(ValueError, "billed by use"):
+            CuaRunnerBackend(ReplayComputer(scenario()), keyed)
+        backend = CuaRunnerBackend(ReplayComputer(scenario()), keyed, allow_api_key_billing=True)
+        self.assertFalse(hasattr(backend, "is_api_key_billing"))
+
+    async def test_a_task_through_the_host_with_an_approval(self):
+        host, machine = self.host(Script([OPEN, WRITE, slow_send, DONE], [YES]))
+        receipt = host.submit_handoff("user-1", "Send hello.", backend_name=NAME)
+        self.assertEqual((receipt["status"], receipt["backend"]), ("accepted", NAME))
+        seen = await self.follow(host, receipt["task_id"], lambda t: t.status == "waiting_permission")
+        self.assertEqual(seen, ["queued", "running", "waiting_permission"])
+        (request_id,) = self.runtime.permissions
+        self.assertEqual(self.runtime.permissions[request_id].title, 'Click "Send"')
+        answer = await host.resolve_permission("user-1", request_id, "allow", "test")
+        self.assertEqual(answer["status"], "delivered")
+        seen = await self.follow(host, receipt["task_id"], lambda t: t.done)
+        self.assertEqual(seen, ["running", "completed"])
+        results = [n for n in self.runtime.notifications if n["kind"] == "task_result"]
+        self.assertEqual([(n["status"], n["payload"]["summary"]) for n in results],
+                         [("completed", "Sent the message.")])
+        self.assertEqual((self.runtime.permissions, self.registry.broker.pending(), machine.goal_reached),
+                         ({}, [], True))
+
+    async def test_a_denial_through_the_host(self):
+        host, machine = self.host(Script([OPEN, WRITE, SEND]))
+        receipt = host.submit_handoff("user-1", "Send hello.", backend_name=NAME)
+        await self.follow(host, receipt["task_id"], lambda t: t.status == "waiting_permission")
+        (request_id,) = self.runtime.permissions
+        await host.resolve_permission("user-1", request_id, "deny", "test")
+        await self.follow(host, receipt["task_id"], lambda t: t.done)
+        task = host.get_task("user-1", receipt["task_id"])
+        self.assertEqual((task.status, task.meta.get("cancel_reason"), machine.state),
+                         ("cancelled", "permission_denied", "typed"))
+        self.assertEqual(self.runtime.notifications[-1]["payload"]["reason"], "permission_denied")
+
+    async def test_stopping_and_a_second_task_while_the_first_runs(self):
+        host, machine = self.host(Script([stall]))
+        first = host.submit_handoff("user-1", "Send hello.", backend_name=NAME)
+        await self.follow(host, first["task_id"], lambda t: t.status == "running")
+        second = host.submit_handoff("user-1", "Something else.", backend_name=NAME)
+        self.assertEqual(second["status"], "accepted")       # the host accepts first and learns of the refusal later
+        await self.follow(host, second["task_id"], lambda t: t.done)
+        task = host.get_task("user-1", second["task_id"])
+        self.assertEqual(task.status, "failed")
+        self.assertIn("busy", task.summary)
+        self.assertEqual((await host.stop_task("user-1", first["task_id"], "test"))["status"], "stopping")
+        await self.follow(host, first["task_id"], lambda t: t.done)
+        self.assertEqual((host.get_task("user-1", first["task_id"]).status, machine.executed), ("cancelled", []))
+
+
+class CommandTests(unittest.TestCase):
+    def run_cli(self, fixture: str, script: Script, *flags: str) -> tuple[int, dict[str, Any], str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "trace.json")
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code = cli_main(["--scenario", os.path.join(FIXTURES, fixture), "--base-url", LLM["base_url"],
+                                 "--model", LLM["model"], "--out", out, *flags], transport=script.transport())
+            raw = "{}"
+            if os.path.exists(out):
+                with open(out, encoding="utf-8") as fh:
+                    raw = fh.read()
+        return code, {**json.loads(raw), "_raw": raw}, err.getvalue()
+
+    def test_a_run_that_reaches_the_goal(self):
+        script = Script([call("click", element="e2", note="open Feedback"),
+                         call("type_text", element="e4", text="The app is great", note="write The app is great"),
+                         call("click", element="e5", note="send it"),
+                         call("done", summary="I wrote The app is great and sent it.")], [YES])
+        code, trace, _ = self.run_cli("feedback_send", script, "--auto-allow", "--tool-choice", "auto")
+        self.assertEqual((code, trace["verified"], trace["goal_reached"]), (0, True, True))
+        self.assertEqual([(s["kind"], s.get("target"), s.get("risk"), s.get("result")) for s in trace["steps"]],
+                         [("click", '"Feedback"', "navigate", "ok"), ("type", '"Message"', "navigate", "ok"),
+                          ("click", '"Send"', "commit", "ok"), ("done", None, None, None)])
+        self.assertEqual((trace["steps"][1]["text_len"], trace["confirmations"]),
+                         (16, [{"title": 'Click "Send"', "answer": "allow"}]))
+        self.assertEqual((trace["model_calls"], trace["prompt_tokens"], trace["cost_usd"], trace["profile"]),
+                         (5, 50, None, {"coords": "norm1000", "tool_choice": "auto", "show_elements": True}))
+        self.assertIsInstance(trace["steps"][0]["calls"][0]["latency_ms"], float)
+        for leak in ("The app is great", "data:image", "iVBOR"):
+            self.assertNotIn(leak, trace["_raw"])
+
+    def test_the_exit_code_follows_the_goal_not_the_claim(self):
+        code, trace, _ = self.run_cli("settings_dark_mode", Script([DONE], [YES]))
+        self.assertEqual((code, trace["verified"], trace["goal_reached"], trace["final_state"]),
+                         (1, True, False, "home"))
+
+    def test_a_confirmation_is_denied_unless_told_otherwise(self):
+        script = Script([call("click", element="e2", note="open Feedback"),
+                         call("type_text", element="e4", text="The app is great", note="write it"),
+                         call("click", element="e5", note="send it")])
+        code, trace, _ = self.run_cli("feedback_send", script)
+        self.assertEqual((code, trace["actions_carried_out"], trace["final_state"], trace["verified"]),
+                         (1, 2, "typed", False))
+        self.assertEqual(trace["confirmations"][0]["answer"], "deny")
+
+    def test_a_keyed_endpoint_needs_the_billing_flag(self):
+        script = Script([DONE], [YES])
+        code, trace, err = self.run_cli("settings_dark_mode", script, "--api-key-env", "CUA_TEST_KEY")
+        self.assertEqual((code, script.bodies, trace["_raw"]), (2, [], "{}"))
+        self.assertIn("billed by use", err)
+
+
+if __name__ == "__main__":
+    unittest.main()
