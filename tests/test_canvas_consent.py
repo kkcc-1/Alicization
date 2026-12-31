@@ -102,3 +102,42 @@ def test_a_complaint_about_being_asked_does_not_answer_the_request():
             pass                                      # (what follows a delivered answer is not this stand-in's)
         assert sent == [("perm-1", "allow")]
     asyncio.run(go())
+
+
+def test_an_answer_given_on_the_panel_is_known_to_the_reply_model():
+    def runtime(tell=True):
+        now = [100.0]
+        rt = SimpleNamespace(permissions={"perm-1": SimpleNamespace(title="write page-2.html", received_at=10.0, task_id=None)},
+                             background_agents_cfg={"tell_panel_answers": tell}, _answered={}, clock=lambda: now[0],
+                             agent_host=None, user_id="u1")
+        rt._panel_answers = lambda: HarnessRuntime._panel_answers(rt)
+        return rt, now
+
+    async def ask(rt):
+        ctx = SimpleNamespace(real_user_turn=True, turn_started_at=200.0, user_text="可以", turn_text="")
+        return await HarnessRuntime.resolve_permission(rt, "perm-1", "allow", "voice", ctx)
+
+    async def go():
+        rt, now = runtime()
+        HarnessRuntime._note_answer(rt, "perm-1", "deny", "panel")
+        del rt.permissions["perm-1"]                                    # answered: the request itself is gone
+        r = await ask(rt)
+        assert (r["status"], r["decision"], r["answered_by"]) == ("already_answered", "deny", "panel")
+        # the next turn of the user is told once, in its reply language; the turn after it is not
+        line = HarnessRuntime._answered_line(rt, "zh", "t7")
+        assert line and "write page-2.html" in line
+        assert HarnessRuntime._answered_line(rt, "zh", "t7") == line and HarnessRuntime._answered_line(rt, "zh", "t8") is None
+        assert HarnessRuntime._answered_line(rt, "zh", None) is None       # (a turn the system begins uses none up)
+        now[0] += 301.0                                                    # ... and after a while it is no news at all
+        assert (await ask(rt))["status"] == "not_found"
+
+        # an answer given by voice is the reply model's own call: not kept. Nor is any with the setting off
+        rt, _ = runtime()
+        HarnessRuntime._note_answer(rt, "perm-1", "allow", "voice")
+        del rt.permissions["perm-1"]
+        assert (await ask(rt))["status"] == "not_found"
+        rt, _ = runtime(tell=False)
+        HarnessRuntime._note_answer(rt, "perm-1", "allow", "panel")
+        del rt.permissions["perm-1"]
+        assert (await ask(rt))["status"] == "not_found" and HarnessRuntime._answered_line(rt, "zh", "t7") is None
+    asyncio.run(go())

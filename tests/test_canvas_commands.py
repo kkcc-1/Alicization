@@ -524,3 +524,51 @@ def test_a_view_never_goes_out_before_the_boards_it_is_about(tmp_path):
         await host.shutdown()
 
     asyncio.run(run())
+
+
+def test_the_screen_turns_once_to_the_page_a_request_brings(tmp_path):
+    import json as _json
+
+    async def run():
+        rt, host, hub, be, _ = canvas_stack(tmp_path)
+        cid = await make_canvas(rt, host, be, ["一", "二"], origin_turn="t1")
+        cs = rt.canvas_session
+        b = host.canvas_board(rt.user_id, cid)
+        d = be.cwd_of(be.prompts[-1]["session"])
+        seqs = iter(range(1, 99))
+        look = lambda page: cs.on_state({"canvas_id": cid, "page": page, "visible": True, "seq": next(seqs)})  # noqa: E731
+        add = lambda n, title: (write(os.path.join(d, "manifest.json"), _json.dumps({"title": "光合作用入门", "pages": [  # noqa: E731
+            {"file": f"page-{i + 1}.html", "title": t} for i, t in enumerate(["一", "二", "三", "四"][:n])]})),
+            write(os.path.join(d, f"page-{n}.html"), PAGE.format(title=title, body="<p>…</p>")))
+
+        # asked for one more page while looking at the first: when it is done the panel turns to it, once
+        look(0)
+        views(cs)
+        cs.follow(cid)
+        cs.tick()
+        assert views(cs) == []                                   # nothing new yet
+        add(3, "三")
+        await until(lambda: len(b.pages) == 3 and b.pages[2].ready)
+        cs.tick()
+        assert views(cs) == [{"canvas_id": cid, "reason": "follow", "page": 2, "visible": True}]
+        cs.tick()
+        assert views(cs) == []
+
+        # the page builder says which page a request writes again: the one they are on -> they see it change, no turn
+        look(2)
+        cs.follow(cid)
+        cs.on_writes(cid, ["page-3.html"])
+        write(os.path.join(d, "page-3.html"), PAGE.format(title="三", body="<p>改过</p>"))
+        await until(lambda: b.pages[2].rev > 1)
+        cs.tick()
+        assert views(cs) == []
+
+        # a walkthrough of the canvas, or a wait that outlasts the request, turns nothing
+        cs.follow(cid)
+        rt.clock = lambda t=rt.clock(): t + 10_000.0
+        add(4, "四")
+        await until(lambda: len(b.pages) == 4 and b.pages[3].ready)
+        cs.tick()
+        assert views(cs) == []
+        await host.shutdown()
+    asyncio.run(run())

@@ -22,3 +22,37 @@ def test_a_stop_said_to_the_work(text):
 def test_a_redirect_keeps_what_follows():
     it = detect_stop("别说了，给我讲讲黄仁勋")
     assert (it.kind, it.rest, it.speech) == ("redirect", "给我讲讲黄仁勋", True)
+
+
+# ---- what such a stop does to the work in the background (harness/runtime.py) ---------------------------------
+
+import asyncio  # noqa: E402
+
+from canvas_fakes import canvas_stack, make_canvas  # noqa: E402
+
+TITLES = ["一", "二", "三"]
+
+
+def test_a_stop_said_to_the_voice_leaves_the_pages_being_made_alone(tmp_path):
+    previous = {"stale_results": {"stop_phrases": True, "stop_agent": "previous_turn"}}
+
+    async def run():
+        rt, host, hub, be, _ = canvas_stack(tmp_path, harness=previous)
+        cid = await make_canvas(rt, host, be, TITLES, ready=0, origin_turn="t5")
+        host.submit_handoff(rt.user_id, "换成深色背景", task_id=cid, origin_turn="t5", origin_session=rt.session_id)
+        board = host.canvas_board(rt.user_id, cid)
+        r = rt.on_user_stop(turn_id="t6", text="停停停！别说了，别说了。", prev_turn="t5")
+        # the task of the turn before goes on, and so does the change that turn asked for
+        assert r["speech_only"] is True and r["tasks"] == []
+        assert {"task_id": cid, "kind": "agent", "reason": "speech_only"} in r["kept"]
+        assert host.get_task(rt.user_id, cid).status == "running" and not host.get_task(rt.user_id, cid).meta.get("dismissed")
+        assert [s.state for s in board.steers] != ["dropped"]
+        await host.shutdown()
+
+        # the same moment, with a stop that names no talking: the task of the turn before is stopped
+        rt, host, hub, be, _ = canvas_stack(tmp_path / "plain", harness=previous)
+        cid = await make_canvas(rt, host, be, TITLES, ready=0, origin_turn="t5")
+        r = rt.on_user_stop(turn_id="t6", text="停，不用做了。", prev_turn="t5")
+        assert "speech_only" not in r and [t["task_id"] for t in r["tasks"]] == [cid]
+        await host.shutdown()
+    asyncio.run(run())

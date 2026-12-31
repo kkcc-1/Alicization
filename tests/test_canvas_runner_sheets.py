@@ -89,3 +89,60 @@ def test_a_stylesheet_of_ones_own_has_no_layouts_so_pages_stay_html(tmp_path):
         assert "<h1 data-step='1'>一</h1>" in _read(work, "page-1.html")
         await be.close()
     asyncio.run(run())
+
+
+def _sse(*pieces: str, done: bool = True) -> httpx.Response:
+    lines = [f'data: {__import__("json").dumps({"choices": [{"delta": {"content": p}}]}, ensure_ascii=False)}\n\n' for p in pieces]
+    if done:
+        lines += ['data: {"choices": [{"delta": {}, "finish_reason": "stop"}]}\n\n', "data: [DONE]\n\n"]
+    return httpx.Response(200, headers={"content-type": "text/event-stream"}, content="".join(lines).encode("utf-8"))
+
+
+def test_a_page_is_shown_while_it_is_written_and_a_broken_stream_is_asked_for_in_one_piece(tmp_path, monkeypatch):
+    import alicization.harness.canvas.runner as runner_mod
+    monkeypatch.setattr(runner_mod, "DRAFT_EVERY_S", 0.0)                # every piece may be a draft
+
+    class Streamed(SheetEndpoint):
+        broken = 0
+
+        async def __call__(self, request):
+            body = __import__("json").loads(request.content)
+            if not body.get("stream"):
+                return await super().__call__(request)
+            assert body["messages"][0]["content"].startswith("You write ONE page")    # only pages are streamed
+            self.calls.append(("stream", body))
+            if self.broken:
+                self.broken -= 1
+                return _sse("page: content\ntitle: 叶绿", done=False)                  # ends before it is done
+            return _sse("page: con", "tent\ntitle: 叶绿体\nlead: 第一句\n[bullets]\n光反应 | 在类囊体膜上\n暗反", "应 | 在基质里\n")
+
+    async def run():
+        ep = Streamed(titles=["叶绿体"])
+        be = _themed(ep)
+        sess = await be.create_session(str(tmp_path))
+        _, evs = await _turn(be, sess, "一页")
+        drafts = [e.extra for e in evs if e.type == "activity" and e.kind == "draft"]
+        assert drafts and all(d["file"] == "page-1.html" for d in drafts)
+        assert [d["seq"] for d in drafts] == sorted(d["seq"] for d in drafts)
+        # laid out from the lines that have come: the heading first, then the first point; never half a line
+        assert len(drafts) == 2                                           # ("page: con" alone is nothing to show)
+        assert "叶绿体" in drafts[0]["html"] and 'class="bk-page' in drafts[0]["html"]
+        assert "光反应" in drafts[0]["html"] and "暗反" not in drafts[0]["html"]
+        assert "暗反应" in drafts[1]["html"]
+        assert all("<script" not in d["html"] and "data-alice-theme" in d["html"] for d in drafts)
+        page = _read(tmp_path, "page-1.html")
+        assert "暗反应" in page and "在基质里" in page and evs[-1].type == "turn_complete"
+
+        # the stream breaks off: the page is asked for once more, in one piece, and the turn goes on
+        ep2 = Streamed(titles=["叶绿体"])
+        ep2.broken = 1
+        work = tmp_path / "again"
+        work.mkdir()
+        be2 = _themed(ep2)
+        sess2 = await be2.create_session(str(work))
+        _, evs2 = await _turn(be2, sess2, "一页")
+        assert ep2.kinds() == ["plan", "stream", "page-1"] and evs2[-1].type == "turn_complete"
+        assert 'class="bk-page' in _read(work, "page-1.html")
+        await be.close()
+        await be2.close()
+    asyncio.run(run())
