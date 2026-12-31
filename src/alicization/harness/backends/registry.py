@@ -91,6 +91,17 @@ DEFAULT_CONFIG: dict[str, Any] = {
 }
 
 
+def config_options(raw: Any, name: str) -> dict[str, str]:
+    """A backend's ``config_options`` as written in a config (None = none), in the order written."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, Mapping) or not all(isinstance(k, str) and k and isinstance(v, str) and v
+                                               for k, v in raw.items()):
+        raise ValueError(f"backend {name!r}: config_options must map option ids to values, both strings "
+                         f"(e.g. {{model: ..., thought_level: ...}})")
+    return dict(raw)
+
+
 @dataclass(frozen=True)
 class BackendConfig:
     name: str
@@ -101,6 +112,8 @@ class BackendConfig:
     default: bool = False
     strict_asking_mode: bool = False
     turn_timeout_s: float | None = None
+    # session options the agent offers (its model, how hard it thinks), set on every session in this order
+    config_options: dict[str, str] = field(default_factory=dict)
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> BackendConfig:
@@ -133,7 +146,7 @@ class BackendConfig:
         return cls(name=name, argv=list(argv), env=dict(env), cwd=cwd, session_mode=mode,
                    default=bool(raw.get("default", False)),
                    strict_asking_mode=bool(raw.get("strict_asking_mode", False)),
-                   turn_timeout_s=tmo)
+                   turn_timeout_s=tmo, config_options=config_options(raw.get("config_options"), name))
 
 
 class BackendRegistry:
@@ -155,7 +168,7 @@ class BackendRegistry:
         self._backends: dict[str, AcpBackend] = {
             c.name: AcpBackend(c.name, c.argv, env=c.env, default_cwd=c.cwd, session_mode=c.session_mode,
                                log_dir=log_dir, broker=self.broker, strict_asking_mode=c.strict_asking_mode,
-                               turn_timeout_s=c.turn_timeout_s)
+                               turn_timeout_s=c.turn_timeout_s, config_options=c.config_options)
             for c in configs
         }
 

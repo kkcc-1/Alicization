@@ -8,6 +8,10 @@ Design follows Qwen-Live-Harness `src/adaptor/acp-adaptor.ts` (Apache-2.0). Prot
   fs.readTextFile / fs.writeTextFile / terminal all false so the agent uses its own tools.
 - `session/new` {cwd, mcpServers: []} -> {sessionId, modes?: {currentModeId, availableModes[{id,name}]},
   configOptions?}. `session/set_mode` {sessionId, modeId} picks the asking approval mode.
+- `configOptions`: [{id, category, type: "select", currentValue, options: [{value, name}] or groups of them}].
+  `session/set_config_option` {sessionId, configId, value} -> {configOptions} sets one. A backend's
+  `config_options` (its model, how hard it thinks) are set this way on every session, new or resumed, in the
+  order written; one the agent does not offer, or would not take, fails the session.
 - `session/prompt` {sessionId, prompt: ContentBlock[]} -> {stopReason}. A second prompt while one is
   in flight would preempt the running turn, so prompts are queued here and sent one at a time.
 - `session/cancel` {sessionId} is a notification; the agent then ends the turn with
@@ -52,6 +56,17 @@ CLIENT_NAME = "alicization"
 CLIENT_VERSION = "0.0.1"
 # Modes known to ask before acting: Claude / AGY "default"; Codex "read-only".
 ASKING_MODES = ("default", "read-only")
+
+
+def option_values(opt: Mapping[str, Any]) -> list[str]:
+    """The values a ``select`` config option can take (flat, or in groups)."""
+    out: list[Any] = []
+    for v in opt.get("options") or []:
+        if isinstance(v, dict) and "value" in v:
+            out.append(v["value"])
+        elif isinstance(v, dict) and isinstance(v.get("options"), list):
+            out += [x.get("value") for x in v["options"] if isinstance(x, dict)]
+    return [v for v in out if isinstance(v, str)]
 
 
 def _default_log_dir() -> str:
@@ -135,6 +150,7 @@ class AcpBackend:
         strict_asking_mode: bool = False,
         require_subscription: bool = False,
         turn_timeout_s: float | None = None,
+        config_options: Mapping[str, str] | None = None,
 ):
         self.name = name
         self.argv = list(argv)
@@ -149,6 +165,7 @@ class AcpBackend:
         self.strict_asking_mode = strict_asking_mode
         self.require_subscription = require_subscription
         self.turn_timeout_s = turn_timeout_s
+        self.config_options: dict[str, str] = dict(config_options or {})
         # Optional ``fn(session: BackendSession, details: PermissionDetails) -> "allow" | None`` consulted before a
         # permission request is parked for the user. None (the default) = every request asks, as before. Set by
         # the canvas hub for file writes inside a task's own canvas directory (harness/canvas, opt-in).
@@ -287,6 +304,7 @@ class AcpBackend:
             raise BackendError(f"backend {self.name!r}: session/new returned no sessionId")
         sid = resp["sessionId"]
         info = await self._select_mode(proc, sid, cwd, resp)
+        await self._apply_config_options(proc, sid, resp)
         self._sessions[sid] = _Session(info=info, generation=self._generation, mode_current=info.mode_selected)
         return info
 
@@ -335,6 +353,7 @@ class AcpBackend:
                 raise BackendError(f"backend {self.name!r}: {method} failed: {exc!r}") from exc
             resp_dict = resp if isinstance(resp, dict) else {}
             info = await self._select_mode(proc, session_id, cwd, resp_dict)
+            await self._apply_config_options(proc, session_id, resp_dict)
         except Exception:
             if self._sessions.get(session_id) is placeholder:
                 self._sessions.pop(session_id, None)
@@ -528,6 +547,40 @@ class AcpBackend:
 )
         self._proc = proc
         return proc
+
+    async def _apply_config_options(self, proc: Any, sid: str, resp: dict) -> None:
+        """Set this backend's ``config_options`` on session ``sid``, in the order written, each checked against
+        what the agent offers (``resp``: the answer that opened the session). Nothing is sent when none are
+        configured. An option or a value the agent does not offer, a refused request, or an answer that shows
+        another value raises ``BackendError``: the session is not used with the agent's own defaults."""
+        if not self.config_options:
+            return
+        offered = resp.get("configOptions") if isinstance(resp.get("configOptions"), list) else []
+        for cid, value in self.config_options.items():
+            opt = next((o for o in offered if isinstance(o, dict) and o.get("id") == cid), None)
+            if opt is None:
+                ids = ", ".join(str(o.get("id")) for o in offered if isinstance(o, dict)) or "none"
+                raise BackendError(f"backend {self.name!r}: config option {cid!r} is not offered (offered: {ids})")
+            if opt.get("category") == "mode":
+                raise BackendError(f"backend {self.name!r}: config option {cid!r} is the approval mode: "
+                                   f"set it with session_mode, not config_options")
+            allowed = option_values(opt)
+            if value not in allowed:
+                raise BackendError(f"backend {self.name!r}: config option {cid!r} cannot be {value!r} "
+                                   f"(allowed: {', '.join(allowed) or 'none'})")
+            try:
+                out = await proc.request("session/set_config_option",
+                                         {"sessionId": sid, "configId": cid, "value": value}, self.request_timeout_s)
+            except (TimeoutError, RpcError, AgentExited) as exc:
+                raise BackendError(f"backend {self.name!r}: could not set config option {cid!r} to {value!r}: "
+                                   f"{exc}") from exc
+            if isinstance(out, dict) and isinstance(out.get("configOptions"), list):
+                offered = out["configOptions"]       # (one choice can change what the next option offers)
+                now = next((o.get("currentValue") for o in offered if isinstance(o, dict) and o.get("id") == cid),
+                           value)
+                if now != value:
+                    raise BackendError(f"backend {self.name!r}: the agent kept config option {cid!r} at "
+                                       f"{now!r}, not {value!r}")
 
     async def _select_mode(self, proc: JsonRpcProcess, sid: str, cwd: str, resp: dict) -> BackendSession:
         modes = resp.get("modes") if isinstance(resp.get("modes"), dict) else None

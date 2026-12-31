@@ -221,6 +221,27 @@ All keys live under `controller.harness.canvas`. The values shown are the defaul
 A chart library can be offered to pages by putting `NAME.min.js` into `web/vendor/canvas-libs/`. A page asks
 for it with `<script data-alice-lib="NAME"></script>` and the server inlines it. None ships with the repository.
 
+### Session options of a background agent
+
+An ACP agent may report options for a session: its model, how hard it thinks. Whatever it starts with is its
+own default, which for some agents is the slowest choice. `config_options` sets them:
+
+```yaml
+    background_agents:
+      config_options:
+        agy: {model: gemini-helium, thought_level: medium}
+```
+
+The same key can stand in an entry of a backend registry config (`backends: [{name: agy, ..., config_options:
+{...}}]`); the one under `background_agents` is laid over it per backend. The options are set with
+`session/set_config_option` on every session, new or resumed, in the order written, after the approval mode has
+been picked. An id or a value the agent does not offer, a refused request, or an answer that shows another
+value fails the session with the list of what is offered; the task is not run on the agent's defaults. The
+approval mode is not set this way (`session_mode`). With no `config_options` nothing is sent, and none of the
+configs in the repository sets any: the ids and values are the agent's own and differ between agents and
+versions. On one machine a session of `agy` with the two above was ready 1.1 seconds after it was asked for,
+and a one-word answer took 1.5 seconds; one run.
+
 ## Protocol
 
 The canvas adds six event types to the existing `/ws` connection. There is no HTTP route for pages.

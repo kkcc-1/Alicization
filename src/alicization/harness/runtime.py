@@ -361,6 +361,9 @@ BACKGROUND_AGENTS_DEFAULTS: dict[str, Any] = {
     "allowed_cwd_roots": [],       # optional whitelist of allowed root directories for local ACP cwd
     "default_backend": None,       # optional override default backend name
     "config": None,                # BackendRegistry config dict or YAML/JSON path
+    # session options per backend, {backend: {option id: value}} (ACP configOptions: an agent's model, how hard
+    # it thinks): set on every session of that backend; on top of the same key of an entry in ``config``
+    "config_options": {},
     "prompt_note": {},             # per-backend dict or string note prepended to instructions
     "require_subscription": True,  # refuse backends reporting API-key billing
     "strict_asking_mode": True,    # fail closed if asking/read-only mode cannot be applied (never allow auto)
@@ -3145,6 +3148,15 @@ def build_agent_host(cfg: HarnessConfig | dict[str, Any] | None) -> tuple[Any, A
         if conf is None and hc.backend and hc.backend.get("config"):
             conf = hc.backend.get("config")
         reg = BackendRegistry.from_file(conf) if isinstance(conf, str) else BackendRegistry.from_config(conf)
+        from alicization.harness.backends.registry import config_options as _options
+        per = bg.get("config_options") or {}
+        if not isinstance(per, dict):
+            raise ValueError("background_agents.config_options must map backend names to their options")
+        for bname, raw in per.items():
+            if bname not in reg.names():
+                raise ValueError(f"background_agents.config_options names backend {bname!r}, which is not "
+                                 f"configured (configured: {', '.join(reg.names()) or 'none'})")
+            reg.get(bname).config_options.update(_options(raw, bname))
         if bg.get("strict_asking_mode") or bg.get("require_subscription"):
             for bname in reg.names():
                 b = reg.get(bname)
