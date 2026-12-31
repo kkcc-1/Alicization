@@ -1011,3 +1011,38 @@ def test_a_change_that_came_while_the_one_before_it_was_being_sent_does_not_push
         await host.shutdown()
 
     asyncio.run(run())
+
+
+def test_a_change_whose_turn_is_replaced_the_moment_it_begins_goes_with_the_one_that_replaces_it(tmp_path):
+    async def run():
+        rt, host, hub, be, _ = canvas_stack(tmp_path, backend=QueueingBackend())
+        cid = await make_canvas(rt, host, be, TITLES, ready=len(TITLES))
+        b, sid = host.canvas_board(rt.user_id, cid), be.prompts[0]["session"]
+        be.ended(sid, "done")                                                       # the canvas is finished
+        await until(lambda: host.get_task(rt.user_id, cid).status == "completed")
+        gate, prompt, sent = asyncio.Event(), be.prompt, []
+
+        async def slow(session, text, *, replace=False):                           # the way to the agent is long
+            sent.append(text)
+            await gate.wait()
+            return await prompt(session, text, replace=replace)
+
+        be.prompt = slow
+        # nothing is at work: the change gets a turn of its own at once, and that is on its way
+        one = host.submit_handoff(rt.user_id, "标题大一点", task_id=cid)["task_id"]
+        await until(lambda: sent)
+        r = host.submit_handoff(rt.user_id, "历史那段不要", task_id=cid)
+        assert r["task_id"] == one and "has not started yet" in r["note"]
+        gate.set()
+        # the first turn begins (nothing was in its way) and is replaced in that same moment by the turn of the
+        # second change: it has done nothing of what it was to do
+        await until(lambda: len(be.prompts) == 3 and host.get_task(rt.user_id, one).meta.get("stop_requested"))
+        assert be.started[-1] == be.prompts[1]["job"]                               # (it had begun)
+        at, _under = _asked_in(be.prompts[2]["text"], "标题大一点", "历史那段不要")
+        assert at[0] < at[1]
+        two = {s.task_id for s in b.steers}
+        assert len(two) == 1 and one not in two and [s.state for s in b.steers] == ["applied", "applied"]
+        await host.shutdown()
+
+    asyncio.run(run())
+

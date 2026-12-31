@@ -1543,7 +1543,8 @@ class AgentTaskHost:
         self._canvas_clear_replaced(owner_id, task, queued_only=True)
         b = self.canvas.get(owner_id, cid)
         if b is not None and b.pending_steers() and not self._canvas_hand_steers(owner_id, cid, task, backend):
-            self._canvas_apply_steers(owner_id, cid)
+            # (``task`` is replaced before it has done anything: what it was to carry out goes along)
+            self._canvas_apply_steers(owner_id, cid, fresh=task)
 
     async def _canvas_steer_wait(self, owner_id: str, canvas_id: str, seq: int) -> None:
         """No page boundary came in time: the change is not kept waiting any longer."""
@@ -1552,30 +1553,35 @@ class AgentTaskHost:
         if b is not None and any(s.seq == seq for s in b.pending_steers()):
             self._canvas_boundary(owner_id, canvas_id)
 
-    def _canvas_unread_steers(self, owner_id: str, b: Any) -> list[Any]:
-        """The change requests of ``b`` whose turn has not begun: it waits in its agent's queue, behind a turn
-        that is on its way out. The agent has read nothing of it, and the turn that replaces it takes it out of
-        that queue (``_canvas_started``): what it was to carry out is then in no instruction, unless the turn
-        that takes its place says it too. (One the user stopped is not among them: that is taken back.)"""
+    def _canvas_unread_steers(self, owner_id: str, b: Any, fresh: Task | None = None) -> list[Any]:
+        """The change requests of ``b`` whose turn has done nothing of them. One that has not begun: it waits in
+        its agent's queue, behind a turn that is on its way out; the agent has read nothing of it, and the turn
+        that replaces it takes it out of that queue (``_canvas_started``). And ``fresh``, a turn replaced in the
+        moment its instruction reached the agent: begun or not, it is stopped before it has done anything. What
+        such a turn was to carry out is in no instruction that is acted on, unless the turn that takes its place
+        says it too. (One the user stopped is not among them: that is taken back.)"""
         st = self._owners.get(owner_id)
         out = []
         for s in b.steers:
             t = st.ledger.get(s.task_id) if (st is not None and s.state == "applied" and s.task_id) else None
-            if t is not None and t.status == "queued" and t.meta.get("stop_requested") in (None, "replace"):
+            if t is None or t.done or t.meta.get("stop_requested") not in (None, "replace"):
+                continue
+            if t.status == "queued" or (fresh is not None and t.task_id == fresh.task_id):
                 out.append(s)
         return out
 
-    def _canvas_apply_steers(self, owner_id: str, canvas_id: str) -> dict[str, Any] | None:
+    def _canvas_apply_steers(self, owner_id: str, canvas_id: str, fresh: Task | None = None) -> dict[str, Any] | None:
         """Carry out every pending change request of a canvas in one turn of its session: replacing the turn
-        that is running, or as one more turn when none is. Replacing a turn that has not begun, the new one
-        carries out what that one was to carry out as well (``_canvas_unread_steers``), in the order asked."""
+        that is running, or as one more turn when none is. Replacing a turn that has done nothing yet (it has not
+        begun, or it is ``fresh``), the new one carries out what that one was to carry out as well
+        (``_canvas_unread_steers``), in the order asked."""
         b = self.canvas.get(owner_id, canvas_id)
         pend = b.pending_steers() if b is not None else []
         if not pend:
             return None
         st = self._owner(owner_id)
         replace = self._canvas_running(owner_id, canvas_id)
-        unread = self._canvas_unread_steers(owner_id, b) if replace else []
+        unread = self._canvas_unread_steers(owner_id, b, fresh) if replace else []
         w = self._canvas_steers.take((owner_id, canvas_id))
         # the turn goes into the canvas's session: that of the newest of its tasks that has one
         known = [t for t in (st.ledger.get(i) for i in reversed(b.task_ids)) if t is not None]
