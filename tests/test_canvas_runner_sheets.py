@@ -102,12 +102,17 @@ def test_a_sheet_about_html_is_still_a_sheet_and_a_remark_alone_is_no_draft(tmp_
         assert evs[-1].type == "turn_complete" and "bk-page" in page and "&lt;!doctype html&gt;" in page
         assert be._is_sheet(sheet) and be._is_sheet("title: T\n") and be._is_sheet("随便几行字\n- 一\n")
         assert not be._is_sheet("好的，这是示意图：\n```html\n<!doctype html><html>") and not be._is_sheet("<!doctype html>")
+        assert not be._is_sheet("[HTML]\n<!doctype html><html>") and not be._is_sheet("Title: 剖面\n```html\n<!doctype html>")
         await be.close()
     asyncio.run(run())
 
     from alicization.harness.canvas import blocks
-    assert blocks.begins("title: T") and blocks.begins("```\n[bullets]\n- a") and blocks.begins("\n\npage: cover\n")
+    assert blocks.begins("title: T\nlead: L") and blocks.begins("```\n[bullets]\n- a") and blocks.begins("\n\npage: cover\n[note]\n")
+    assert blocks.begins("[points]\n- a") and blocks.begins("title: T\n[cards]")
     assert not blocks.begins("好的，这是示意图：\n") and not blocks.begins("") and not blocks.begins("<!doctype html>")
+    # one line of a sheet says nothing yet; a label in front of a drawing is not a sheet
+    assert not blocks.begins("title: T") and not blocks.begins("[HTML]\n<!doctype html>")
+    assert not blocks.begins("[Diagram] 剖面\n<!doctype html>") and not blocks.begins("Title: Cross-section\n```html\n<!doctype html>")
 
 
 def test_a_failed_turn_is_said_in_the_users_language_whatever_was_put_around_the_request(tmp_path):

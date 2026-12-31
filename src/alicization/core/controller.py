@@ -41,7 +41,7 @@ from alicization.core.canvas_hooks import CanvasHooks
 from alicization.core.companion_hooks import CompanionHooks
 from alicization.core.repair_hooks import RepairHooks
 from alicization.core.audio_brain import AbRedo, AudioBrainHooks, AudioBrainSettings
-from alicization.core.harness_hooks import HarnessHooks
+from alicization.core.harness_hooks import STOPPED_KIND, HarnessHooks
 from alicization.core.repeat_cut import repeats_opening
 from alicization.core.overlap2_hooks import Overlap2Hooks
 from alicization.core.resume import ResumeHooks
@@ -4319,6 +4319,8 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
                 if h.turn_id != turn_id and h.status == "done" and h.text_for_model.strip():
                     words.append(h.text_for_model.strip())
                 continue
+            if h.role == "notification" and STOPPED_KIND in str((h.data or {}).get("envelope") or ""):
+                continue                              # (the note of this stop stands after its words: not a reply)
             # (a cut inside the reply's last clause commits the whole clause and is not ``cut``: still "interrupted")
             if h.role == "assistant" and (h.cut or h.status == "interrupted"):
                 return " ".join(reversed(words))

@@ -34,6 +34,10 @@ def test_a_commitment_to_page_work(reply, user):
     ("好的，我先不改封面了。", "别改封面了。"),                                     # says it will not
     ("那这页就不用再加内容了。", "这页不用加了。"),
     ("OK, I won't change the cover.", "leave the cover"),
+    ("好的，我先不把第二页改掉了。", "别改第二页了。"),
+    ("好，我先不给第二页加内容了。", "第二页先别加了。"),
+    ("I cannot make that slide right away.", "make a slide"),
+    ("わかりました、追加しなくて大丈夫ですよ、このまま進めますね。", "表紙は追加しなくていいよ"),
     ("わかりました、このページは作らないでおきます。", "このページは作らなくていい"),
     ("好的，这就帮你换到下一页。", "下一页。"),                                     # turning a page is not making one
     ("Sure, I'll put the slide away.", "hide the slide"),

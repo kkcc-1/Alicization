@@ -95,7 +95,8 @@ def test_screen_line_says_what_the_user_sees():
         assert part in line, part
     assert "2/3" in screen_line(b, _state(), lang="ja") and "page 2 of 3" in screen_line(b, _state(), lang="en")
     # the work was stopped (or failed) before the last page came: it is not "still being made" any more
-    for status in ("cancelled", "stopping", "failed"):
+    # (also once a later task that changed another page has finished: no task is making that page)
+    for status in ("cancelled", "stopping", "failed", "completed"):
         b.status = status
         line = screen_line(b, _state(), lang="zh")
         assert "第 3 页没有做出来" in line and "还在做" not in line, status

@@ -21,11 +21,14 @@ import unicodedata
 _NOUN = (r"(?:页|頁|封面|幻灯|ppt|画布|畫布|图表|圖表|示意图|示意圖|地图|地圖|表格|目录|目錄"
          r"|ページ|スライド|表紙|図|キャンバス|\bpages?\b|\bslides?\b|\bcover\b|\bdeck\b|\bdiagram\b|\bchart\b|\bcanvas\b)")
 _ASK = re.compile(r"[?？]|(?:吗|嗎|呢|ですか|ますか|でしょうか)[。.!！~～]*$")
-# a "no" that stands before the verb of making, in the same clause
+# a "no" that stands before the verb of making, in the same clause ("我先不把第二页改掉了", "追加しなくて大丈夫",
+# "I cannot make it"). Idioms that have one and promise all the same are taken out first
+_IDIOM = re.compile(r"没问题|沒問題|不好意思|没关系|沒關係|不客气|不客氣|不错|不錯|不过|不過|no problem|no worries"
+                    r"|すみません|すいません", re.I)
 _NOT = re.compile(
-    r"(?:不|别|別|没|沒|甭)[^，。、,.!！?？\s]{0,3}?(?:做|加|补|補|改|画|畫|写|寫|生成|删|刪|添|调整|調整|更新)"
-    r"|(?:作|足|直|描|書|変|消|追加)[^、。\s]{0,3}?(?:ません|ない|ずに)"
-    r"|(?:n't|\bnot|\bnever)\s+(?:\w+\s+){0,2}(?:make|add|draw|write|fix|change|update|create|build|redo|remove)\b",
+    r"(?:不|别|別|没|沒|甭)[^，。、,.!！?？\s]{0,8}?(?:做|加|补|補|改|画|畫|写|寫|生成|删|刪|添|调整|調整|更新)"
+    r"|(?:作|足|直|描|書|変|消|追加|作成)[^、。\s]{0,4}?(?:ません|ない|なく|ずに)"
+    r"|(?:n't|\bnot|\bnever|\bcannot)\s+(?:\w+\s+){0,3}(?:make|add|draw|write|fix|change|update|create|build|redo|remove)\b",
     re.I)
 _WILL = {
     "zh": re.compile(r"我来|我來|这就|這就|马上|馬上|我先|帮你|幫你|给你|給你|立刻|稍等|我去|等我"),
@@ -50,7 +53,7 @@ def promised(reply: str, user: str) -> bool:
     """See the module docstring. ``reply``: what was said in this round; ``user``: the words it answers."""
     said = unicodedata.normalize("NFKC", reply or "").strip().lower()
     heard = unicodedata.normalize("NFKC", user or "").strip().lower()
-    if not said or not heard or _ASK.search(said) or _NOT.search(said):
+    if not said or not heard or _ASK.search(said) or _NOT.search(_IDIOM.sub("", said)):
         return False
     lang = _lang(said)
     if not (_WILL[lang].search(said) and _MAKE[lang].search(said)):

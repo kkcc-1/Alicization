@@ -146,13 +146,24 @@ def is_sheet(text: str) -> bool:
 
 
 def begins(text: str) -> bool:
-    """Whether an answer begins the way a sheet does: its first line (after a code fence's, if any) is a field
-    (``title: …``) or the name of a block (``[bullets]``). A remark in front of something else does not."""
+    """Whether an answer begins the way a sheet does: its first line (after a code fence's, if any) names a block
+    there is (``[bullets]``), or it and the line after it are both a field or such a block (``title: …`` and
+    ``lead: …``). A remark does not, nor does a label in front of something else (``[HTML]``, ``Title: …`` and a
+    fence)."""
     if not isinstance(text, str):
         return False
     t = _FENCE.sub("", text, count=1) if text.lstrip().startswith("```") else text
-    first = next((ln.strip() for ln in t.split("\n") if ln.strip()), "")
-    return bool(_FIELD.match(first) or _BLOCK.match(first))
+    lines = [ln.strip() for ln in t.split("\n") if ln.strip()][:2]
+
+    def block(ln: str) -> bool:
+        m = _BLOCK.match(ln)
+        return bool(m) and _ALIASES.get(m.group(1).lower(), m.group(1).lower()) in KINDS
+
+    if not lines:
+        return False
+    if block(lines[0]):
+        return True
+    return bool(_FIELD.match(lines[0])) and len(lines) > 1 and bool(_FIELD.match(lines[1]) or block(lines[1]))
 
 
 def _clean(text: str, partial: bool) -> str:

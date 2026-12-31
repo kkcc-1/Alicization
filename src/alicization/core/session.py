@@ -551,6 +551,18 @@ class Session:
         if self.on_commit is not None:
             self.on_commit(item)
 
+    def insert_after_user(self, turn_id: str, item: HistoryItem) -> None:
+        """A typed item that belongs right after a user turn's words, before the reply to them: there it keeps its
+        place whenever that reply is committed, resumed or restored, and whatever was said since. (A turn whose
+        words are not in the history: at the end.)"""
+        at = next((i + 1 for i, h in enumerate(self.history) if h.role == "user" and h.turn_id == turn_id),
+                  len(self.history))
+        item.revision = self.history_revision
+        self.history.insert(at, item)
+        self.history_revision += 1
+        if self.on_commit is not None:
+            self.on_commit(item)
+
     # -- user turns --
     def add_user_turn(self, turn_id: str, audio_ref: str, audio_s: float) -> HistoryItem:
         item = HistoryItem("user", "", turn_id, status="pending", audio_ref=audio_ref, audio_s=audio_s,

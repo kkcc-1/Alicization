@@ -71,7 +71,8 @@ class _Ctl(HarnessHooks, CanvasHooks):
 
     def __init__(self, rt):
         self.harness, self.closed, self.logs = rt, False, []
-        self.session = SimpleNamespace(log=lambda kind, **kw: self.logs.append((kind, kw)), history=[])
+        self.session = SimpleNamespace(log=lambda kind, **kw: self.logs.append((kind, kw)), history=[],
+                                       insert_after_user=lambda turn_id, item: self.session.history.append(item))
 
     def _harness_prev_user_turn(self, turn_id):
         return None

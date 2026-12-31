@@ -296,9 +296,9 @@ def _quoted(template: str, text: str, room: int, **vars: Any) -> str:
     return template.format(t=text, **vars)
 
 
-# the work on a canvas ended without all its pages (stopped by the user, failed), or a stop is under way. (Not
-# "completed": there a page that is not ready is one the watcher has yet to read)
-_WORK_OVER = ("failed", "cancelled", "stopping")
+# no task is working on the canvas (board.ENDED: the last one finished, failed or was stopped; the host reads the
+# directory one last time before it says so), or a stop is under way: a page that is not there is not coming
+_WORK_OVER = ("completed", "failed", "cancelled", "stopping")
 
 
 def screen_line(board: Any, state: dict[str, Any] | None, *, lang: str = "ja",
@@ -327,8 +327,9 @@ def screen_line(board: Any, state: dict[str, Any] | None, *, lang: str = "ja",
         core = t["hidden"].format(title=title, cid=board.canvas_id, total=total)
     pending = [str(p.index + 1) for p in board.pages if not p.ready][:8]
     if pending:
-        # a canvas whose work is over (stopped by the user, failed) still lists the pages that never came: said
-        # as "still being made" they outweighed the note that the task was stopped
+        # a canvas whose work is over still lists the pages that never came (a task stopped half way; a later
+        # one that changed another page and finished): said as "still being made" they outweighed the note that
+        # the task was stopped
         over = getattr(board, "status", "") in _WORK_OVER
         core += t["unmade" if over else "unfinished"].format(pages=t["sep"].join(pending))
     room = (LINE_CHARS_LATIN if lang == "en" else LINE_CHARS) - len(t["head"]) - len(core) - len(t["tail"])

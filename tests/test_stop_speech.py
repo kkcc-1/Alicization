@@ -65,39 +65,67 @@ def test_a_stop_said_to_the_voice_leaves_the_pages_being_made_alone(tmp_path):
     asyncio.run(run())
 
 
-def test_what_a_stop_ended_is_written_after_the_reply_to_it_or_at_once_when_that_reply_is_over():
+def test_what_a_stop_ended_is_written_right_after_the_words_of_the_stop():
     from types import SimpleNamespace as NS
 
-    from alicization.core.harness_hooks import STOPPED_NOTE, HarnessHooks
+    from alicization.core.harness_hooks import STOPPED_KIND, STOPPED_NOTE, HarnessHooks
+    from alicization.core.session import HistoryItem, Session
 
     class C(HarnessHooks):
-        def __init__(self):
+        def __init__(self, session):
             self.harness = NS(ledger=NS(get=lambda tid: NS(title=f"task {tid}")), agent_host=None, user_id="u")
-            self.session = NS(history=[], history_revision=7)
-            self.session._append = self.session.history.append
+            self.session = session
 
-    def told(c):
-        return [(it.turn_id, it.role, it.revision, it.data["envelope"]) for it in c.session.history]
+    def session(*items):
+        s = Session.__new__(Session)
+        s.history, s.history_revision, s.on_commit = list(items), 7, None
+        return s
 
-    # the stop was recognised before its reply: nothing is written until that reply is in the history
-    c = C()
-    c._harness_stop_notes = {"t4": ["a1"]}
-    c._harness_tell_stopped()
-    assert told(c) == [] and c._harness_stop_notes == {"t4": ["a1"]}
-    c._harness_settled_turns = ["t4"]                      # (the reply to t4 settled)
-    c._harness_tell_stopped()
-    (turn, role, rev, env), = told(c)
-    assert (turn, role, rev) == ("t4", "notification", 7) and STOPPED_NOTE in env and "a1" in env
-    assert c._harness_stop_notes == {}
-    c._harness_tell_stopped()                              # told once
-    assert len(told(c)) == 1
+    def user(turn, text):
+        return HistoryItem("user", text, turn, status="done")
 
-    # the next reply is about to be written and an older stop was never told: it is, before that reply reads the
-    # history. The stop of the very turn being answered waits for its own reply
-    c = C()
-    c._harness_stop_notes = {"t4": ["a1"], "t6": ["a2"]}
-    c._harness_tell_stopped(before="t6")
-    assert [x[0] for x in told(c)] == ["t4"] and c._harness_stop_notes == {"t6": ["a2"]}
+    def roles(s):
+        return [(h.role, h.turn_id) for h in s.history]
+
+    # recognised before the reply (the ordinary case): the note follows the user's words, and the reply and its
+    # calls are committed after it
+    s = session(HistoryItem("assistant", "好的，我来做。", "t3"), user("t4", "停，帮我查一下明天的天气"))
+    c = C(s)
+    c._harness_tell_stopped("t4", ["a1", "a2"])
+    assert roles(s) == [("assistant", "t3"), ("user", "t4"), ("notification", "t4")]
+    note = s.history[-1]
+    assert note.revision == 7 and s.history_revision == 8
+    assert STOPPED_KIND in note.data["envelope"] and STOPPED_NOTE in note.data["envelope"] and "a2" in note.data["envelope"]
+
+    # recognised late (the transcript came in after the reply, and the user has spoken again): the same place,
+    # not between the next turn's words and the reply to them
+    s = session(user("t4", "停"), HistoryItem("assistant", "好。", "t4"), user("t5", "帮我查一下明天的天气"))
+    C(s)._harness_tell_stopped("t4", ["a1"])
+    assert roles(s) == [("user", "t4"), ("notification", "t4"), ("assistant", "t4"), ("user", "t5")]
+
+    # nothing was stopped: nothing is written; a turn whose words are not in the history: at the end
+    s = session(user("t4", "停"))
+    C(s)._harness_tell_stopped("t4", [])
+    assert roles(s) == [("user", "t4")]
+    C(s)._harness_tell_stopped("t9", ["a1"])
+    assert roles(s) == [("user", "t4"), ("notification", "t9")]
+
+
+def test_the_note_of_a_stop_does_not_hide_that_her_reply_before_it_was_cut():
+    from types import SimpleNamespace as NS
+
+    from alicization.core.controller import DuplexController as Controller
+    from alicization.core.harness_hooks import STOPPED_KIND
+    from alicization.core.session import HistoryItem
+
+    cut = HistoryItem("assistant", "这五张地图我这就", "t3", status="interrupted")
+    note = HistoryItem("notification", "", "t4", data={"envelope": '{"kind": "%s"}' % STOPPED_KIND})
+    other = HistoryItem("notification", "", "t4", data={"envelope": '{"kind": "task_result"}'})
+    me = HistoryItem("user", "算了算了，取消吧。", "t4", status="done")
+    c = NS(session=NS(history=[cut, me, note]))
+    assert Controller._cut_switch_pending(c, "t4") == ""          # (only this turn's words follow the cut reply)
+    c = NS(session=NS(history=[cut, me, other]))
+    assert Controller._cut_switch_pending(c, "t4") is None        # any other note: as before
 
 
 @pytest.mark.parametrize("text", ["别说了，停止任务", "stop talking, stop the search", "别说了，停止搜索"])
