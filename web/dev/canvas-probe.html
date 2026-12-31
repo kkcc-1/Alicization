@@ -379,6 +379,22 @@ async function runSelftest() {
     info.cueAfterReturn = [pointed, frame().report && frame().report.cue];
     R.cuesOfACanvasThatLeftAreForgotten = pointed && !(frame().report && frame().report.cue);
 
+    // the page is pointed at another user while a session is on: that is for the next session. What is shown is
+    // this session's and stays (its end clears it); with no session on, it goes at once
+    const shown = () => JSON.stringify([panel.snapshot().current, panel.snapshot().page, panel.snapshot().frames]);
+    const shownAs = shown();
+    panel.userChanged(true);
+    const kept = !root.hidden && shown() === shownAs;
+    const s9 = states().length;
+    panel.onEvent('view', { canvas_id: CID, page: 1, reason: 'tool', seq: 10 });
+    const told = await until(() => states().slice(s9).find((m) => m.view === 10), 3000).then((m) => m, () => null);
+    const stillFollows = panel.snapshot().page === 1 && !!told;
+    panel.userChanged(false);
+    info.userChanged = [kept, stillFollows, root.hidden, panel.snapshot().frames];
+    R.anotherUserIsForTheNextSession = kept && stillFollows && root.hidden && panel.snapshot().current === null
+      && panel.snapshot().frames === 0;
+    panel.onEvent('boards', boards(45, [2, 1]));
+
     panel.reset();
     R.resetClears = root.hidden && panel.snapshot().frames === 0 && getComputedStyle($('.cv-caption')).display === 'none'
       && $('.cv-caption').textContent === '';

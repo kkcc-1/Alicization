@@ -909,3 +909,32 @@ def test_a_change_that_goes_in_with_an_instruction_says_what_the_user_was_lookin
         await host.shutdown()
 
     asyncio.run(run())
+
+
+def test_a_stop_by_the_users_words_stops_what_it_picked_and_not_what_took_its_place(tmp_path):
+    async def run():
+        rt, host, hub, be, _ = canvas_stack(tmp_path, backend=QueueingBackend(), harness={
+            "stale_results": {"stop_phrases": True, "stop_agent": "previous_turn"}})
+        cid = await make_canvas(rt, host, be, TITLES, ready=1, origin_turn="t1")
+        sid = be.prompts[0]["session"]
+        task = lambda tid: host.get_task(rt.user_id, tid)                           # noqa: E731
+        # "stop, make it red instead": the reply to that turn has replaced the work with the new wish before the
+        # words of the turn are there (a reply that is ahead of its transcript)
+        red = host.submit_handoff(rt.user_id, "改成红色的", task_id=cid, replace=True, origin_turn="t2",
+                                  origin_session=rt.session_id)["task_id"]
+        await until(lambda: task(red).meta.get("job_ref"))
+        assert task(cid).meta["stop_requested"] == "replace" and not task(cid).done
+        r = rt.on_user_stop(turn_id="t2", text="停，改成红色的", prev_turn="t1")
+        await asyncio.sleep(0.1)
+        # the stop picked the task the turn before started, which is on its way out already. What this very turn
+        # asked for is none of the stop's
+        assert [x["task_id"] for x in r["tasks"]] == [cid]
+        assert not task(red).meta.get("stop_requested") and not task(red).done
+        be.ended(sid)                                                               # the first turn has gone
+        await until(lambda: task(cid).done and task(red).status == "running")
+        # the model's own task_stop names the canvas by the only id it has: that one means what writes it now
+        r = await rt.stop_task(cid, source="voice")
+        assert r["task_id"] == red and r["canvas_id"] == cid and task(red).meta["stop_requested"] == "voice"
+        await host.shutdown()
+
+    asyncio.run(run())

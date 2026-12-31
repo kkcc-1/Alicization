@@ -41,14 +41,16 @@ def store_clear_of(store: str, root: str) -> bool:
     """May the snapshots of finished pages be kept in ``store`` when the canvases' directories are under ``root``
     (``<root>/<owner>/<canvas_id>``)? Not in the root itself nor in a directory above it: the snapshots would lie
     among the directories the agents write in, and no directory would be known as a canvas's any more
-    (``owns_directory`` leaves out all that is under the store). Under the root only as a directory of its own
-    right below it, which is in no canvas's directory."""
+    (``owns_directory`` leaves out all that is under the store). Under the root only as a directory right below
+    it whose name begins with a dot: right below the root are the owners' directories, and none of those begins
+    with one (``CanvasHub.directory``), so it is in no owner's directory and in no canvas's."""
     s, r = os.path.realpath(os.path.abspath(store)), os.path.realpath(os.path.abspath(root))
     try:
         if os.path.commonpath([s, r]) == s:
             return False
         if os.path.commonpath([s, r]) == r:
-            return os.sep not in os.path.relpath(s, r)
+            rel = os.path.relpath(s, r)
+            return os.sep not in rel and rel.startswith(".")
     except ValueError:                               # (nothing in common, e.g. another drive)
         pass
     return True
@@ -62,7 +64,8 @@ class CanvasHub:
         if not store_clear_of(store_dir, self.root):
             raise ValueError(
                 f"controller.harness.canvas.store {store_dir!r} cannot be where the canvases are: not canvas.root "
-                f"({self.root!r}) itself, not a directory above it, and not a place inside a canvas's directory")
+                f"({self.root!r}) itself, not a directory above it, and under it only a directory right below it "
+                f"whose name begins with a dot (such as .store)")
         self.store = CanvasStore(store_dir)
         self.clock = clock
         self._boards: dict[tuple[str, str], Board] = {}
@@ -123,7 +126,10 @@ class CanvasHub:
         return sorted((b for (o, _), b in self._boards.items() if o == owner), key=lambda b: -b.updated_at)
 
     def directory(self, owner: str, canvas_id: str) -> str:
-        return os.path.join(self.root, path_part(owner), path_part(canvas_id))
+        """``<root>/<owner>/<canvas_id>``. An owner's directory never begins with a dot: those names, right under
+        the root, are for what is no owner's (the snapshots, ``store_clear_of``)."""
+        mine = path_part(owner)
+        return os.path.join(self.root, "_" + mine[1:] if mine.startswith(".") else mine, path_part(canvas_id))
 
     def create(self, owner: str, canvas_id: str, title: str) -> tuple[Board, str]:
         """A new canvas and its (empty) working directory."""

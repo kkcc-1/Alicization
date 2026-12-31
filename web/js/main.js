@@ -64,7 +64,7 @@ function setUserId(id) {
   if (!memId.adopt(id)) return false;
   userId = memId.userId;
   renderMemoryChip();
-  canvasPanel?.reset();          // another user's canvases are not this one's
+  canvasPanel?.userChanged(started);   // another user's canvases are not this one's (from the next session on)
   return true;
 }
 function renderMemoryChip() {

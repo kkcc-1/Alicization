@@ -586,6 +586,10 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
       return null;
     },
     relabel() { applyLayout(); render(); },
+    /** The page was pointed at another user (the memory dialog). That holds from the next session on, and the
+     *  server of a session that is on has heard nothing of it: what is shown is that session's and stays, with all
+     *  that is known of what its server was told. The session's end clears it (``reset``); with none on, now. */
+    userChanged(sessionOpen) { if (!sessionOpen) this.reset(); },
     /** The socket went away or the user changed: nothing shown belongs to the next session. */
     reset() {
       for (const k of [...S.frames.keys()]) dropFrame(k);

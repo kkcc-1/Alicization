@@ -769,3 +769,37 @@ def test_the_snapshots_are_never_kept_where_the_canvases_are(tmp_path):
             build_agent_host(cfg(tmp_path / "said", store=str(tmp_path / "said" / "canvas")))
 
     asyncio.run(run())
+
+
+def test_no_users_directory_is_where_the_snapshots_are_kept(tmp_path):
+    from alicization.harness.runtime import build_agent_host
+
+    root = str(tmp_path / "ws" / "canvas")
+    # right under the root is where the users' directories are: a place of that kind is not the snapshots'
+    for name in ("default", "u1", "canvas", "store"):
+        with pytest.raises(ValueError, match="canvas.store"):
+            CanvasHub({"enabled": True}, root=root, store_dir=os.path.join(root, name))
+    # ... except under a name no user's directory has: one that begins with a dot
+    hub = CanvasHub({"enabled": True}, root=root, store_dir=os.path.join(root, ".store"))
+    for owner in (".store", ".", "..", ".hidden", "u1"):
+        _b, d = hub.create(owner, "c1", "Deck")
+        hub.store.put(owner, "c1", "d" * 64, b"<html></html>")
+        part = os.path.relpath(d, hub.root).split(os.sep)[0]
+        assert not part.startswith(".") and hub.owns_directory(d) and os.listdir(d) == [], owner
+    hub.close()
+
+    async def run():
+        # the state file lies in the canvases' root: "next to it" would be the directory of a user called "canvas"
+        ws = tmp_path / "deploy"
+        host, shutdown = build_agent_host({
+            "enabled": True, "canvas": {"enabled": True, "root": str(ws / "canvas")},
+            "background_agents": {"enabled": True, "default_cwd": str(ws), "allowed_cwd_roots": [str(ws)],
+                                  "state_path": str(ws / "canvas" / "agent_sessions.sqlite3"),
+                                  "config": {"log_dir": str(tmp_path / "logs"),
+                                             "backends": [{"name": "claude", "argv": ["/bin/false"]}]}}})
+        assert host.canvas.store.root == os.path.realpath(ws / "canvas" / ".store")
+        _b, d = host.canvas.create("canvas", "atask-1-aa", "Deck")
+        assert host.canvas.owns_directory(d)
+        await shutdown()
+
+    asyncio.run(run())

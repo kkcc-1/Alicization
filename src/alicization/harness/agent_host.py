@@ -1359,12 +1359,15 @@ class AgentTaskHost:
         way out (finished, stopped, or replaced by the turn that carries out a change and not yet reported as
         ended) while another task is at work on that canvas. "Stop it" is said of the canvas: the reply model and
         the user know it by the id of its first task, or by the id a change was accepted under, and the task that
-        writes it now is one whose id they were never shown. (The panel names tasks one by one: there a row is a
-        row.) With nothing writing the canvas any more it is the task its board is with, the last one it was
-        given to, once that has ended: what it was about to say is all a stop can still take back. (A turn on its
-        way out, as ``t`` may be then, has been told to stop already.)"""
+        writes it now is one whose id they were never shown. That is the reply model's ``task_stop`` (``voice``)
+        and nothing else: the panel names tasks one by one (there a row is a row), and a stop the user's words
+        set off has picked its tasks itself, by the turn that started each (``HarnessRuntime.on_user_stop``;
+        the task that took the place of one it picked may be the very turn's that says stop). With nothing
+        writing the canvas any more it is the task its board is with, the last one it was given to, once that
+        has ended: what it was about to say is all a stop can still take back. (A turn on its way out, as ``t``
+        may be then, has been told to stop already.)"""
         cid = t.meta.get("canvas_id")
-        if self.canvas is None or source == "panel" or not cid or not (t.done or t.meta.get("stop_requested")):
+        if self.canvas is None or source != "voice" or not cid or not (t.done or t.meta.get("stop_requested")):
             return None
         now = self._canvas_live(owner_id, cid)
         if now is None:
