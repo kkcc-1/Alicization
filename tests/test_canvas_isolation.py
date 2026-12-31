@@ -126,6 +126,35 @@ def test_the_canvas_package_reaches_neither_the_reply_model_nor_the_controller()
     assert "alicization.harness.llm" in _imports(probe) and "alicization.harness.canvas.artifacts" in _imports(probe)
 
 
+def test_the_tws_overlay_adds_the_thinking_workers_and_leaves_the_canvas_alone(monkeypatch):
+    for name in ("DEPLOY_DEFAULT_BRAIN", "ALICIZATION_CANVAS_THEME_CSS", "ALICIZATION_CANVAS_THEME_GUIDE",
+                 "ALICIZATION_CANVAS_THEME_PALETTE"):
+        monkeypatch.delenv(name, raising=False)
+    pipeline = OVERLAY.parent
+    both = load_pipeline_config(str(pipeline / "deploy_v28_proactive_companion_canvas_tws.yaml"))
+    canvas, tws = load_pipeline_config(str(OVERLAY)), load_pipeline_config(str(pipeline / "deploy_v28_tws.yaml"))
+    # the canvas, and everything else of the harness, is the canvas config's
+    assert both["controller"]["harness"] == canvas["controller"]["harness"]
+    # the workers are the TWS config's three of the local model (same sockets, same settings) and the parent's rest
+    mine = {b["id"]: b for b in both["brains"]["items"]}
+    theirs = {b["id"]: b for b in tws["brains"]["items"]}
+    assert list(mine) == ["qwen38", "qwen38_tws", "qwen38_tws_spkfirst", "flash"]
+    for bid in ("qwen38", "qwen38_tws", "qwen38_tws_spkfirst"):
+        assert mine[bid] == theirs[bid], bid
+    assert mine["flash"] == {b["id"]: b for b in canvas["brains"]["items"]}["flash"]
+    assert both["brains"]["default"] == tws["brains"]["default"] == "qwen38_tws_spkfirst"
+    assert both["controller"]["history_interrupted_suffix"] == tws["controller"]["history_interrupted_suffix"]
+    # nothing else differs from the canvas config
+    rest = lambda c: {k: v for k, v in c.items() if k not in ("brains", "name", "controller")}       # noqa: E731
+    ctl = lambda c: {k: v for k, v in c["controller"].items() if k != "history_interrupted_suffix"}  # noqa: E731
+    assert rest(both) == rest(canvas) and ctl(both) == ctl(canvas)
+    # the plain worker stays one setting away, and the canvas config itself still starts with it
+    monkeypatch.setenv("DEPLOY_DEFAULT_BRAIN", "qwen38")
+    assert load_pipeline_config(str(pipeline / "deploy_v28_proactive_companion_canvas_tws.yaml"))["brains"]["default"] == "qwen38"
+    monkeypatch.delenv("DEPLOY_DEFAULT_BRAIN")
+    assert canvas["brains"]["default"] == "qwen38" and [b["id"] for b in canvas["brains"]["items"]] == ["qwen38", "flash"]
+
+
 def test_the_overlay_adds_the_canvas_block_to_its_parent_and_nothing_else(monkeypatch):
     monkeypatch.delenv("DEPLOY_DEFAULT_BRAIN", raising=False)
     for name in ("ALICIZATION_CANVAS_THEME_CSS", "ALICIZATION_CANVAS_THEME_GUIDE", "ALICIZATION_CANVAS_THEME_PALETTE"):

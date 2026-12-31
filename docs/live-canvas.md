@@ -215,16 +215,34 @@ Pages are written by a model, so the browser treats them as untrusted.
 
 ## Think-while-speaking
 
-The canvas was built and tested with the reply workers that do not think while they speak (`qwen38`). Nothing
-in `harness/canvas/` imports the reply model's code or the controller, and the canvas reaches the model only
-through tool schemas, tool results, notification envelopes and the per-turn reminder, so no change is expected
-for the think-while-speaking workers of `deploy_v28_tws.yaml`. That pairing has not been tested yet.
+`configs/pipeline/deploy_v28_proactive_companion_canvas_tws.yaml` pairs the canvas with the think-while-speaking
+(TWS) reply workers of `deploy_v28_tws.yaml`. It extends the canvas config, adds the two TWS tiers of the local
+Qwen3.8-27B next to the plain worker, and makes the Speak-First tier the default. The canvas block is unchanged.
+Start it with the switch that launches the TWS workers:
+
+```bash
+START_TWS=1 bash scripts/deploy_rtx5090.sh start --config configs/pipeline/deploy_v28_proactive_companion_canvas_tws.yaml
+```
+
+The workers run on the local vLLM server that `qwen38` already uses, so no second model is loaded. The Parallel
+Mind switch at the top of the web page changes between the plain worker and the two tiers during a session.
+Without `START_TWS=1`, use `deploy_v28_proactive_companion_canvas.yaml`, which is as before: `qwen38` only.
+
+Nothing in `harness/canvas/` imports the reply model's code or the controller. The canvas reaches the model
+only through tool schemas, tool results, notification envelopes and the per-turn reminder, so the TWS workers
+needed no canvas change.
+
+The pairing has had one smoke run on a live stack (2026-12-31, Speak-First tier, real voice): a spoken request
+made one `handoff` call and a page, "put the canvas away" and "bring it back" each made one `canvas_control`
+call, and no thinking or tool markup reached the spoken reply. The Think-First tier and the plain worker each
+answered one turn after a change at the switch. Walkthroughs, steering and page commands have not been run
+under TWS yet.
 
 ## Known limits
 
-- It has not been run end to end. The tests use scripted agents, a scripted model endpoint and a scripted floor. No
-  run with live voice, a real agent and a real reply model has been made, so wording, timing and tool choice
-  by `qwen38` are unmeasured.
+- The tests use scripted agents, a scripted model endpoint and a scripted floor. Live runs so far are short
+  sessions with one synthetic voice on one deployment, so wording, timing and tool choice by the reply model
+  have been seen to work but are not measured.
 - Spoken commands were written from examples, not calibrated on real ASR output. Misheard commands fall
   through to the reply model, which can still call `canvas_control`.
 - The built-in page builder's prompts have only met a scripted endpoint. Page quality and first-page time

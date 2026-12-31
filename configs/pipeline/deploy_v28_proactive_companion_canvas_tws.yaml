@@ -1,0 +1,59 @@
+# Portable Standalone Deployment: the live canvas with the think-while-speaking (TWS) reply workers.
+#
+# Extends deploy_v28_proactive_companion_canvas.yaml with what deploy_v28_tws.yaml adds to the companion profile:
+# the two TWS tiers of the local Qwen3.8-27B next to the plain worker, and the interruption tag in the history.
+# The canvas block is the parent's, unchanged. Nothing here applies unless this file is picked, and the parent
+# config behaves as before (qwen38 by default, no TWS).
+#
+# The TWS workers are started by START_TWS=1; an explicit --config wins over that switch's own default config, so
+# name this file with it:
+#
+#   START_TWS=1 bash scripts/deploy_rtx5090.sh start --config configs/pipeline/deploy_v28_proactive_companion_canvas_tws.yaml
+#
+# They run on the local vLLM server that qwen38 uses (no second model is loaded). The default worker is the
+# Speak-First tier; the Parallel Mind switch of the web page changes between the three, and DEPLOY_DEFAULT_BRAIN
+# names another default (qwen38 / qwen38_tws). Without START_TWS=1 the two TWS workers are not running: use the
+# parent config then.
+#
+# Benchmark isolation: NEVER reference this file in benchmark runs. ALICIZATION_BENCH=1 refuses this config at startup.
+extends: deploy_v28_proactive_companion_canvas.yaml
+name: deploy_v28_proactive_companion_canvas_tws
+
+controller:
+  # as in deploy_v28_tws.yaml: what a reply the user cut off ends with in the history the model reads
+  history_interrupted_suffix: " [interrupted by user]"
+
+brains:
+  default: ${DEPLOY_DEFAULT_BRAIN:-qwen38_tws_spkfirst}
+  ping_ttl_s: 3
+  items:
+    - id: qwen38
+      arch: cascade
+      label: Qwen3.8-27B
+      note: 本地快答 · 不开 TWS
+      socket: ${DESK_DEPLOY:-./deploy}/s/brains/qwen38/brain.sock
+      brain_transcribes: true
+      spoken_time: true
+    - id: qwen38_tws
+      arch: cascade
+      label: Qwen3.8-27B · TWS Think-First 240
+      note: 本地 vLLM · 先想 240 token 再开口
+      socket: ${DESK_DEPLOY:-./deploy}/s/brains/b2_local_qwen38_tws/brain.sock
+      brain_transcribes: true
+      spoken_time: true
+      reason_tool: false        # native <think> replaces external reason.triage / think tool
+    - id: qwen38_tws_spkfirst
+      arch: cascade
+      label: Qwen3.8-27B · TWS Speak-First 120
+      note: 本地 vLLM · 先开口 · 默认 TWS 档位
+      socket: ${DESK_DEPLOY:-./deploy}/s/brains/b2_local_qwen38_tws_spkfirst/brain.sock
+      brain_transcribes: true
+      spoken_time: true
+      reason_tool: false
+    - id: flash
+      arch: cascade
+      label: DeepSeek Flash
+      note: API · 可选
+      socket: ${DESK_DEPLOY:-./deploy}/s/brains/flash/brain.sock
+      brain_transcribes: true
+      gate_host: api.deepseek.com
