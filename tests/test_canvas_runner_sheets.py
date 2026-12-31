@@ -108,7 +108,7 @@ def test_a_sheet_about_html_is_still_a_sheet_and_a_remark_alone_is_no_draft(tmp_
         assert be._is_sheet("title: 网页的结构\n[overview]\n<html> | 根元素\n<!doctype html> 是声明\n")
         assert be._is_sheet("[text]\n一个最小的网页：\n<!doctype html>\n<html><body></body></html>\n")     # a sample it shows
         assert not be._is_sheet("title: 剖面\n<!doctype html>\n<html lang=\"zh\">\n<head>")
-        assert not be._is_sheet("好的：\n  <html>\n<head></head>")
+        assert not be._is_sheet("好的：\n  <html>\n<head></head>") and not be._is_sheet("好的：\r\n<!doctype html>\r\n<html>")
         await be.close()
     asyncio.run(run())
 
@@ -119,9 +119,12 @@ def test_a_sheet_about_html_is_still_a_sheet_and_a_remark_alone_is_no_draft(tmp_
     # one line of a sheet says nothing yet; a label in front of a drawing is not a sheet
     assert not blocks.begins("title: T") and not blocks.begins("[HTML]\n<!doctype html>")
     assert not blocks.begins("[Diagram] 剖面\n<!doctype html>") and not blocks.begins("Title: Cross-section\n```html\n<!doctype html>")
-    # what has come so far starts like a sheet (a draft may be made of it): one heading line, a block, a list line
-    assert blocks.opens("title: T") and blocks.opens("```\n[anything]\n") and blocks.opens("- 一 | 二\n") and blocks.opens("1. 一")
-    assert not blocks.opens("好的，这是示意图：\n") and not blocks.opens("") and not blocks.opens("<!doctype html>")
+    # what has come so far reads as a sheet line by line (a draft may be made of it): one heading line is enough
+    assert blocks.opens("title: T\n") and blocks.opens("title: T\n- 一 | 二\n三 | 四\n好的，这") and blocks.opens("```\n1. 一\n")
+    assert not blocks.opens("title: T") and not blocks.opens("") and not blocks.opens("好的，这是示意图：\n")
+    # ... and a label in front of a drawing does not: a fence, a block name of the model's own, a remark
+    assert not blocks.opens("Title: 剖面\n```html\n<!doc") and not blocks.opens("[HTML]\n```html\n")
+    assert not blocks.opens("[Diagram] 剖面\n这是地球剖面图：\n<!doc") and not blocks.opens("title: 剖面\n这是地球剖面图：\n")
 
 
 def test_a_failed_turn_is_said_in_the_users_language_whatever_was_put_around_the_request(tmp_path):

@@ -145,6 +145,12 @@ def is_sheet(text: str) -> bool:
     return bool(t) and not t.startswith("<")
 
 
+def _known(line: str) -> bool:
+    """A ``[block]`` line that names a block there is."""
+    m = _BLOCK.match(line)
+    return bool(m) and _ALIASES.get(m.group(1).lower(), m.group(1).lower()) in KINDS
+
+
 def begins(text: str) -> bool:
     """Whether an answer begins the way a sheet does: its first line (after a code fence's, if any) names a block
     there is (``[bullets]``), or it and the line after it are both a field or such a block (``title: …`` and
@@ -154,27 +160,24 @@ def begins(text: str) -> bool:
         return False
     t = _FENCE.sub("", text, count=1) if text.lstrip().startswith("```") else text
     lines = [ln.strip() for ln in t.split("\n") if ln.strip()][:2]
-
-    def block(ln: str) -> bool:
-        m = _BLOCK.match(ln)
-        return bool(m) and _ALIASES.get(m.group(1).lower(), m.group(1).lower()) in KINDS
-
     if not lines:
         return False
-    if block(lines[0]):
+    if _known(lines[0]):
         return True
-    return bool(_FIELD.match(lines[0])) and len(lines) > 1 and bool(_FIELD.match(lines[1]) or block(lines[1]))
+    return bool(_FIELD.match(lines[0])) and len(lines) > 1 and bool(_FIELD.match(lines[1]) or _known(lines[1]))
 
 
 def opens(text: str) -> bool:
-    """Whether what has come of an answer so far starts like a sheet: its first line (after a code fence's, if
-    any) is a field, a ``[block]`` or a list line. A remark in front of something else is none of these; one
-    heading line is enough here (``begins`` asks for more, to tell a sheet from a label)."""
+    """Whether what has come of an answer so far reads as a sheet line by line: every finished line (after a
+    code fence's first, if any) is a field, a block there is, a list line or an item with its fields split by
+    ``|``. One heading line is enough here, where ``begins`` asks for two; a remark, a fence or a block name of
+    the model's own among the lines is not a sheet yet (what follows may be a drawing)."""
     if not isinstance(text, str):
         return False
     t = _FENCE.sub("", text, count=1) if text.lstrip().startswith("```") else text
-    first = next((ln.strip() for ln in t.split("\n") if ln.strip()), "")
-    return bool(_FIELD.match(first) or _BLOCK.match(first) or _BULLET.match(first))
+    lines = [ln.strip() for ln in t[:t.rfind("\n") + 1].split("\n") if ln.strip()]
+    return bool(lines) and all(_FIELD.match(ln) or _known(ln) or _BULLET.match(ln) or _SPLIT.search(ln)
+                               for ln in lines)
 
 
 def _clean(text: str, partial: bool) -> str:

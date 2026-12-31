@@ -71,7 +71,7 @@ _PAGE_NO = re.compile(r"^page-(\d+)\.html$")
 _OPEN = re.compile(r"<!doctype\s+html|<html[\s>]", re.I)
 # the line an HTML document opens with: the tag at the start of the line and nothing but markup after it. A line
 # of a sheet that names the tag goes on in words ("<html> | the root element")
-_DOC_LINE = re.compile(r"^[ \t]*(?:<!doctype\s+html[^>\n]*>|<html(?:\s[^>\n]*)?>)[ \t]*(?:<|$)", re.I | re.M)
+_DOC_LINE = re.compile(r"^[ \t]*(?:<!doctype\s+html[^>\n]*>|<html(?:\s[^>\n]*)?>)[ \t]*(?:<|\r?$)", re.I | re.M)
 _CLOSE = re.compile(r"</html\s*>", re.I)
 _KANA = re.compile(r"[\u3041-\u3096\u30a1-\u30fa]")   # kana letters; not the middle dot, which Chinese titles use too
 _HAN = re.compile(r"[\u4e00-\u9fff]")
@@ -718,8 +718,8 @@ class CanvasRunnerBackend:
             text = "".join(parts)
             try:
                 if deck is not None and self._is_sheet(text):
-                    if not blocks.opens(text):
-                        return                       # (a remark so far: what follows it may be a drawing)
+                    if not (blocks.begins(text) or blocks.opens(text)):
+                        return                       # (a remark or a label so far: what follows may be a drawing)
                     sheet = blocks.parse(text, partial=True)
                     if not (sheet.title or any(b.items for b in sheet.blocks)):
                         return                       # nothing to show yet (an empty sheet would be an empty page)

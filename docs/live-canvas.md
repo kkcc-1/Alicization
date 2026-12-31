@@ -173,7 +173,8 @@ pages.
 
 The sheet is kept in the page (`<meta name="alice-sheet">`). When you ask for a change, the model is shown
 that sheet and not the markup, which keeps the request short. While a page is being written, drafts are laid
-out from the lines that have arrived. A request for a picture (a diagram, a map, a cross-section) is still
+out from the lines that have arrived, once those lines read as a sheet (a remark or a label in front of a
+drawing gives no draft). A request for a picture (a diagram, a map, a cross-section) is still
 answered with a whole HTML page, under the rules of the stylesheet's guide. An answer in which no line opens an
 HTML document (`<!doctype html>` or `<html>` at the start of a line, with only markup after it) is read as a
 sheet, whatever its lines mention. One in which a line does is that document, also with a remark or a label in
@@ -188,16 +189,19 @@ bridge, to 0.7 at most.
 
 The reply model sometimes says "I'll make that page" and makes no `handoff` call, above all in the
 think-while-speaking tiers, where it speaks before it thinks. You would hear that work has begun and wait for
-nothing. When the first round of a reply to your turn commits to page work in words alone, the controller
-makes the call itself with your own words as the instruction: to the canvas on the screen if there is one,
-else as a new canvas. The session log gets `harness.promised_call`. The reply is read clause by clause
-(`harness/canvas/promise.py`): one clause has to say that she is doing it now and name a making verb, with
-nothing before the verb that takes it back, offers it or puts it in the past ("我先不改了", "无法帮你生成",
-"我可以帮你加一页", "已经给你做好了"); a page word has to be in the reply or in what you said; and a reply that
-asks you something is not a commitment. No call is made in a turn in which a spoken page command acted
-("删掉这一页" took the page out already; her "好的，这就删掉" confirms that), nor in a turn whose words only took
-something back ("取消吧"). Where the pattern cannot tell, it lets the reply pass: a missed commitment leaves you
-where you were without the check, a false one would start work you did not ask for. A tool call that was cut off at the
+nothing. When you asked for page work, the first round of her reply says in words that she is doing it, and
+no call was made, the controller makes the call itself with your own words as the instruction: to the canvas on
+the screen if there is one, else as a new canvas. The session log gets `harness.promised_call`. Both sides are
+read clause by clause (`harness/canvas/promise.py`). Your words have to name a making verb ("做", "加", "改",
+"作って", "add") in a clause that does not take it back or ask whether it is done ("别改了", "取消第二页的生成",
+"做好了吗"). One clause of her reply has to say that she is doing it now with a making verb, and nothing in
+that clause may take it back, offer it or put it in the past ("我先不改了", "无法帮你生成", "我可以帮你加一页",
+"已经给你做好了"). A page word has to be in the reply or in what you said, and a reply that asks you something is
+not a commitment. So a reply that only sounds like one starts nothing: "我来给你做个总结" to "帮我总结一下这几页"
+makes no page. No call is made in a turn in which a spoken page command acted ("删掉这一页" took the page out
+already; her "好的，这就删掉" confirms that), nor in a turn that was a stop and nothing else. Where the pattern
+cannot tell, it lets the reply pass: a missed commitment leaves you where you were without the check, a false
+one would start work you did not ask for. A tool call that was cut off at the
 reply model's token limit is not run either; the log gets `harness.tool_call_cut` and the history a note that
 nothing was started, unless the call was then made in her place.
 
@@ -394,8 +398,8 @@ under TWS yet.
   are reckoned from character counts, so another font can be off by some percent; the page bridge's scaling
   catches what does not fit.
 - The check for a reply that promises page work and calls nothing is a word pattern for Chinese, Japanese and
-  English, and a word pattern misses phrasings: a commitment in words it does not know gets no call. It is
-  unit-tested and has fired in one live session.
+  English, and a word pattern misses phrasings: a request or a commitment in words it does not know gets no
+  call ("再来一页" names no making verb). It is unit-tested and has fired in one live session.
 - Desktop-hosted agents (Electron client) cannot make a canvas: their files are on your computer, where
   the server cannot watch them. A canvas goes to an agent on the server instead.
 - The panel was tested in current Chrome only.
