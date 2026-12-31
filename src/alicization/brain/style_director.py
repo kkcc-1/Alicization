@@ -64,9 +64,10 @@ class StyleDirector:
 
 
 class RuleStyleDirector(StyleDirector):
-    def __init__(self, default_emotion: str | None = None, sticky: bool = True):
+    def __init__(self, default_emotion: str | None = None, sticky: bool = True, events: object = None):
         self.default = default_emotion
         self.sticky = sticky
+        self.events = event_names(events)          # the vocal events it may place (None = all it knows)
 
     @staticmethod
     def strip_tags(text: str) -> str:
@@ -107,8 +108,9 @@ class RuleStyleDirector(StyleDirector):
         def add_laugh(m: re.Match[str]) -> str:
             events.append("laugh")
             return "[laugh]" + m.group(0)
-        text = LAUGH_RE.sub(add_laugh, text, count=1)
-        if not events:
+        if "laugh" in self.events:
+            text = LAUGH_RE.sub(add_laugh, text, count=1)
+        if not events and "sigh" in self.events:
             m = SIGH_RE.search(text)
             if m and emotion in (None, "sadness"):
                 events.append("sigh")
@@ -128,6 +130,20 @@ def alice_emotion_name(e: str | None) -> str | None:
 # ---------------------------------------------------------------------------------------------------
 
 INTENSITY_PRESET = {"low": "weak", "medium": None, "high": "strong"}   # Alice-TTS intensity presets
+EVENTS = ("laugh", "sigh", "cry")                                      # the vocal events the tagger can call for
+
+
+def event_names(value: object) -> tuple[str, ...]:
+    """``style_director.events``: the vocal events a clause may carry. Not given: all of them. A list names the
+    ones kept (``[]`` keeps none); anything else, or a name the tagger does not have, is a configuration error."""
+    if value is None:
+        return EVENTS
+    if not isinstance(value, (list, tuple)) or any(not isinstance(x, str) for x in value):
+        raise ValueError(f"style_director.events must be a list of event names {list(EVENTS)}, got {value!r}")
+    unknown = sorted(set(value) - set(EVENTS))
+    if unknown:
+        raise ValueError(f"style_director.events: unknown event name(s) {unknown}; known: {list(EVENTS)}")
+    return tuple(e for e in EVENTS if e in value)
 
 
 class ModelStyleDirector(StyleDirector):
@@ -141,11 +157,14 @@ class ModelStyleDirector(StyleDirector):
         event tag or no emotion (both unsupported by Alice-TTS V1). Off by default: with the CUDA-graph compiled
         TTS worker a nonzero steering alpha triggers a ~45 s recompile per (emotion, preset) on first use;
       * events: [laugh] goes before laughter onomatopoeia when present, else at the clause start; [sigh]/[cry]
-        at the clause start.
+        at the clause start. ``events`` names the ones that are kept (all by default): one left out is never
+        put into the text, so the clause is spoken as plain words.
     """
 
     def __init__(self, run_dir: str | None = None, device: str = "cpu", threads: int = 4, min_prob: float = 0.45,
-                 event_threshold: float = 0.5, use_intensity: bool = False, predictor=None):
+                 event_threshold: float = 0.5, use_intensity: bool = False, predictor=None,
+                 events: list[str] | tuple[str, ...] | None = None):
+        self.events = event_names(events)    # (first: a wrong list is reported before the tagger is loaded)
         self.min_prob = min_prob
         self.event_threshold = event_threshold
         self.use_intensity = use_intensity
@@ -179,6 +198,8 @@ class ModelStyleDirector(StyleDirector):
             emotion, reason = ctx.prev_emotion, reason + ":sticky"
         events: list[str] = []
         for ev in p.get("events", []):
+            if ev not in self.events:
+                continue
             if ev == "laugh":
                 m = LAUGH_RE.search(text)
                 text = (text[: m.start()] + "[laugh]" + text[m.start():]) if m else "[laugh]" + text
@@ -201,14 +222,16 @@ class ModelStyleDirector(StyleDirector):
 
 def build_director(spec: dict | None, default_emotion: str | None = None) -> StyleDirector:
     """``style_director`` config section -> director. ``{type: rules}`` or
-    ``{type: model, run_dir: 'kkcc-x/Alice-Live:style-tagger', device: cpu, threads: 4, min_prob: 0.45, use_intensity: false}``."""
+    ``{type: model, run_dir: 'kkcc-x/Alice-Live:style-tagger', device: cpu, threads: 4, min_prob: 0.45, use_intensity: false}``.
+    ``events: [sigh, cry]`` keeps only those vocal events (see ``event_names``), with either type: a deployment
+    that does not want laughter leaves ``laugh`` out."""
     spec = spec or {}
     kind = (spec.get("type") or "rules").strip().lower()
     if kind == "rules":
-        return RuleStyleDirector(default_emotion, sticky=bool(spec.get("sticky", True)))
+        return RuleStyleDirector(default_emotion, sticky=bool(spec.get("sticky", True)), events=spec.get("events"))
     if kind == "model":
         run_dir = (spec.get("run_dir") or "").strip() or "kkcc-x/Alice-Live:style-tagger"
         return ModelStyleDirector(run_dir=run_dir, device=spec.get("device", "cpu"), threads=int(spec.get("threads", 4)),
                                   min_prob=float(spec.get("min_prob", 0.45)), event_threshold=float(spec.get("event_threshold", 0.5)),
-                                  use_intensity=bool(spec.get("use_intensity", False)))
+                                  use_intensity=bool(spec.get("use_intensity", False)), events=spec.get("events"))
     raise ValueError(f"unknown style_director.type {kind!r}")
