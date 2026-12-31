@@ -673,3 +673,27 @@ def test_a_model_that_says_how_its_thinking_is_switched_off_is_sent_that_and_not
     assert c["runner"]["extra_body"] is None
     pre = CanvasRunnerBackend({**c["runner"], "llm": "deepseek-flash"}, transport=httpx.MockTransport(lambda r: None))
     assert pre.client.cfg.extra_body == {"thinking": {"type": "disabled"}}
+
+
+def test_a_change_taken_back_before_it_was_read_is_never_looked_at(tmp_path):
+    async def run():
+        ep = Endpoint()
+        ep.hold = {1}
+        be = _runner(ep, concurrency=1)
+        sess = await be.create_session(str(tmp_path))
+        await _turn(be, sess, "讲讲光合作用", wait=False)
+        await until(lambda: ep.kinds() == ["plan", "page-1"])
+        # while page 1 is being written: two wishes, and the first is taken back at once
+        be.enqueue_steer(sess.id, "全部改成红色", seq=1)
+        be.enqueue_steer(sess.id, "标题用蓝色", seq=2)
+        assert be.withdraw_steer(sess.id, 1) is True and be.withdraw_steer(sess.id, 1) is False
+        assert be.withdraw_steer("nobody", 2) is False
+        ep.go.set()
+        evs = await _events(be, sess)
+        assert evs[-1].type == "turn_complete"
+        said = ep.asked("replan")
+        assert "标题用蓝色" in said and "全部改成红色" not in said
+        assert be.withdraw_steer(sess.id, 2) is False              # read: it is part of what was written
+        await be.close()
+
+    asyncio.run(run())

@@ -142,6 +142,7 @@ class CanvasSession:
             # they turned the page themselves (a click on a page, or a page the panel opened at, is no turn)
             if self.lecture.jump(self._board(s["canvas_id"]), s["page"]):
                 self._drop_beat(detach=True)
+                self._wanted()
         return True
 
     def on_action(self, raw: Any) -> dict[str, Any]:
@@ -199,6 +200,7 @@ class CanvasSession:
             cur = self.lecture.cur
             if cur is not None and cur.asking:
                 self._drop_beat(detach=True)         # "shall I go on?" is out and has its answer: it counts no more
+            self._wanted()
             return self.lecture.resume()
         if action == "pause":
             r = self.lecture.pause()
@@ -237,11 +239,13 @@ class CanvasSession:
             if r["status"] != "ok":                  # a page that is not finished is not told (nor turned to for it)
                 return {**out, **r}
             self._drop_beat(detach=True)
+            self._wanted()
             out["lecture"] = r["lecture"]
             out["note"] = ("the walkthrough has started: the system brings its points one at a time, do not tell "
                            "the pages yourself in this reply")
         elif b.canvas_id == self.lecture.canvas_id and self.lecture.jump(b, want):
             self._drop_beat(detach=True)             # the walkthrough goes where the user turned to
+            self._wanted()
         self._view(b, page=want, reason=reason, visible=True)
         return out
 
@@ -364,6 +368,23 @@ class CanvasSession:
         if self.floor is not None:
             self._settled(heard, faulty)
             self.announcer.on_settled(n, heard=heard, now=self.floor.now())
+
+    def _wanted(self) -> None:
+        """The walkthrough was asked for just now (started, told to go on, turned to a page): a fault of an
+        announcement before it is not waited out any longer. Should the fault still be there, the wait begins
+        anew with the next one that is lost."""
+        self._faults, self._retry_at = 0, 0.0
+
+    def stop_said(self, prev_turn: str | None) -> list[dict[str, Any]]:
+        """The user said stop and it is about the work (``HarnessRuntime.on_user_stop``). Where a stop reaches
+        what the turn before started (``stop_agent: previous_turn``), it also takes back a change of a canvas
+        that turn asked for and that still waits to be carried out: no task stands for it yet. (``all`` stops the
+        canvas's task and what waits on it with it; ``never`` leaves background work alone.) Returns what was
+        taken back, as entries of the stop's task list."""
+        if not prev_turn or self.rt.stale_cfg["stop_agent"] != "previous_turn":
+            return []
+        got = self._host.canvas_unask(self.rt.user_id, prev_turn, self.rt.session_id)
+        return [{"task_id": cid, "kind": "canvas_change", "result": "dropped"} for cid in got]
 
     def _settled(self, heard: bool, faulty: bool) -> None:
         """What became of an announcement of the canvas's own. ``faulty``: nobody heard it, and not because the

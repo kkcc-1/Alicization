@@ -2188,6 +2188,8 @@ class HarnessRuntime:
                 elif -1 < turn_ordinal(ht.meta.get("origin_turn")) < here:
                     cands.append(ht)
         tasks, kept = self._apply_stop(rec, cands)
+        if self.canvas_session is not None:          # harness/canvas: a change that turn asked for and that waits
+            tasks += self.canvas_session.stop_said(rec["prev_turn"])
         if not (new or tasks or kept):
             return None
         return {"turn_id": turn_id, "phrase": rec["phrase"], "kind": rec["kind"], "rest": rec["rest"],

@@ -83,6 +83,11 @@ whatever the request is not about. Several requests made in the meantime go into
 `steer.mode: now` replaces the turn at once. A request made before the agent has even started goes in with its
 first instruction. After the work has ended, a change is one more turn in the same agent session.
 
+A change can be taken back as long as nothing has come of it. With `stale_results.stop_agent: previous_turn`,
+saying "stop" in the turn right after the request drops it if it is still waiting for its page, or if the
+built-in page builder has not read it yet. The pages being made go on. A request that has already replaced the
+running turn is a task of that turn, and the stop stops that task. One the page builder has read stays.
+
 Whether a page really changed is not taken on the agent's word. A new revision is published only for a file
 whose bytes differ.
 

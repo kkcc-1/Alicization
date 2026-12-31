@@ -1359,15 +1359,17 @@ class AgentTaskHost:
         ended) while another task is at work on that canvas. "Stop it" is said of the canvas: the reply model and
         the user know it by the id of its first task, or by the id a change was accepted under, and the task that
         writes it now is one whose id they were never shown. (The panel names tasks one by one: there a row is a
-        row.) With nothing at work on the canvas any more it is the newest of its tasks: what that one was about
-        to say is all a stop can still take back."""
+        row.) With nothing writing the canvas any more it is the task its board is with, the last one it was
+        given to, once that has ended: what it was about to say is all a stop can still take back. (A turn on its
+        way out, as ``t`` may be then, has been told to stop already.)"""
         cid = t.meta.get("canvas_id")
         if self.canvas is None or source == "panel" or not cid or not (t.done or t.meta.get("stop_requested")):
             return None
-        st = self._owners.get(owner_id)
         now = self._canvas_live(owner_id, cid)
-        if now is None and t.done and st is not None and not self._canvas_running(owner_id, cid):
-            now = [x for x in st.ledger.tasks() if x.meta.get("canvas_id") == cid][-1]
+        if now is None:
+            b, st = self.canvas.get(owner_id, cid), self._owners.get(owner_id)
+            last = st.ledger.get(b.active_task) if (b is not None and st is not None and b.active_task) else None
+            now = last if last is not None and last.done else None
         return now if now is not None and now.task_id != t.task_id else None
 
     def _canvas_replaced_jobs(self, owner_id: str, t: Task, queued_only: bool) -> list[Task]:
@@ -1427,7 +1429,7 @@ class AgentTaskHost:
         if b is None:
             return {"status": "not_found", "error": f"unknown canvas {cid!r}"}
         key = (owner_id, cid)
-        s = b.add_steer(text, self.clock(), asked=asked)
+        s = b.add_steer(text, self.clock(), asked=asked, turn=origin_turn, session=origin_session)
         w = self._canvas_steers.note(key, anchor=existing.task_id, screen=screen, title=title, origin_turn=origin_turn,
                                      origin_session=origin_session, batch_id=batch_id)
         cur = self._canvas_live(owner_id, cid)
@@ -1449,6 +1451,50 @@ class AgentTaskHost:
         self.canvas.save(b)
         self._notify_canvas(owner_id, cid)
         return {**out, "note": note}
+
+    def canvas_unask(self, owner_id: str, origin_turn: str | None, origin_session: str | None = None) -> list[str]:
+        """The user took back what the turn ``origin_turn`` asked for (a "stop" said right after it). A change
+        request of that turn that nothing has come of yet is no task, so a stop of tasks does not reach it: it is
+        dropped here and never carried out. That is one that waits for its moment, and one handed to an agent that
+        reads them between its steps and has not read it. What other turns asked for stays, and so does the work
+        itself. Returns the canvases a request was dropped from."""
+        out: list[str] = []
+        if self.canvas is None or not origin_turn:
+            return out
+        owner_id = self._owner(owner_id).owner_id
+        for b in self.canvas.boards(owner_id):
+            mine = [s for s in b.steers if s.turn == origin_turn
+                    and (not s.session or not origin_session or s.session == origin_session)]
+            back = [s.seq for s in mine
+                    if s.state == "pending" or (s.state == "applied" and self._canvas_unhand(owner_id, s))]
+            if not b.take_back_steers(back, self.clock()):
+                continue
+            key, rest = (owner_id, b.canvas_id), b.pending_steers()
+            if not rest:
+                self._canvas_steers.take(key)                # (and no timer is left to carry out nothing)
+            else:
+                w = self._canvas_steers.note(key)            # (the turn to come is that of the requests still there)
+                w.origin_turn, w.origin_session = rest[-1].turn, rest[-1].session
+            self.canvas.save(b)
+            self._notify_canvas(owner_id, b.canvas_id)
+            out.append(b.canvas_id)
+        return out
+
+    def _canvas_unhand(self, owner_id: str, steer: Any) -> bool:
+        """Take a change request back from the agent it was handed to (``_canvas_hand_steers``). False: its task
+        is over, its backend cannot give requests back, or the agent has read it: it is part of the work now."""
+        st = self._owners.get(owner_id)
+        t = st.ledger.get(steer.task_id) if (st is not None and steer.task_id) else None
+        if t is None or t.done:
+            return False
+        try:
+            backend, _ = self._resolve_backend_by_key(owner_id, t.meta.get("backend_key"), t.meta.get("backend"),
+                                                      allow_offline_remote=True)
+            back = getattr(backend, "withdraw_steer", None)
+            return bool(back is not None and back(t.meta.get("session_id"), steer.seq))
+        except Exception:  # noqa: BLE001 - then it stays where it is
+            log.exception("could not take change %s back from task %s", steer.seq, t.task_id)
+            return False
 
     def _canvas_hand_steers(self, owner_id: str, canvas_id: str, task: Task, backend: Any) -> bool:
         """A backend that reads change requests between its own steps is handed the pending ones: nothing is

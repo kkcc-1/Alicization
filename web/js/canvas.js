@@ -469,6 +469,7 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
       if (ids.includes(cid)) continue;
       S.boards.delete(cid);
       for (const k of [...S.frames.keys()]) if (k.startsWith(`${cid}:`)) dropFrame(k);
+      for (const k of [...S.cues.keys()]) if (k.startsWith(`${cid}:`)) S.cues.delete(k);   // (what was pointed at)
       // (a fetch of it that is on its way counts no more: should the canvas come back, its pages are asked for anew)
       for (const pk of [...S.pending]) if (pk.startsWith(`${cid}:`)) S.pending.delete(pk);
       // (... and it comes back as a canvas that arrives: shown by itself, unless the user had put it away)

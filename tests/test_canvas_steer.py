@@ -654,3 +654,132 @@ def test_stopping_a_canvas_whose_last_turn_has_just_ended_takes_back_what_it_was
         await host.shutdown()
 
     asyncio.run(run())
+
+
+def test_stopping_a_canvas_takes_back_what_its_newest_turn_has_to_say_while_an_older_one_is_on_its_way_out(tmp_path):
+    async def run():
+        rt, host, hub, be, _ = canvas_stack(tmp_path, backend=QueueingBackend(),
+                                            harness={"stale_results": {"explicit_cancel": True}})
+        cid = await make_canvas(rt, host, be, TITLES, ready=1)
+        sid, prompt = be.prompts[0]["session"], be.prompt
+
+        async def refuse(session, text, *, replace=False):                         # the agent takes no new work
+            if replace:
+                raise RuntimeError("agent went away")
+            return await prompt(session, text, replace=replace)
+
+        be.prompt = refuse
+        follow = host.submit_handoff(rt.user_id, "全部重做", task_id=cid, replace=True)["task_id"]
+        await until(lambda: host.get_task(rt.user_id, follow).status == "failed" and be.cancels)
+        # the change failed, which waits to be said; the turn it was to replace has been told to stop and is not gone
+        assert _results(rt) == [("failed", follow)] and not host.get_task(rt.user_id, cid).done
+        r = await rt.stop_task(cid, source="voice")
+        assert r["status"] == "dismissed" and r["task_id"] == follow and r["canvas_id"] == cid
+        assert _results(rt) == []
+        be.ended(sid)
+        await until(lambda: host.get_task(rt.user_id, cid).done)
+        assert _results(rt) == []
+        await host.shutdown()
+
+    asyncio.run(run())
+
+
+def test_the_newest_turn_of_a_canvas_is_the_one_its_board_is_with_in_whatever_order_the_tasks_are_kept(tmp_path):
+    async def run():
+        rt, host, hub, be, _ = canvas_stack(tmp_path, harness={"stale_results": {"explicit_cancel": True}})
+        cid = await make_canvas(rt, host, be, TITLES)
+        sid = be.prompts[0]["session"]
+        be.finish(sid, "done")
+        await until(lambda: host.get_task(rt.user_id, cid).status == "completed")
+        for n in list(rt.notifications.pending()):
+            rt.notifications.mark_speaking(n.notification_id, "r1")
+            rt.notifications.mark_delivered(n.notification_id)
+        follow = host.submit_handoff(rt.user_id, "第二页加一张图", task_id=cid)["task_id"]
+        await until(lambda: len(be.prompts) == 2)
+        be.finish(sid, "改好了")
+        await until(lambda: host.get_task(rt.user_id, follow).status == "completed")
+        # the tasks as a restart may hand them back: not in the order they were made
+        kept = host._owner(rt.user_id).ledger._tasks
+        kept[cid] = kept.pop(cid)
+        assert list(kept)[-1] == cid and host.canvas_board(rt.user_id, cid).active_task == follow
+        r = await rt.stop_task(cid, source="voice")
+        assert r["status"] == "dismissed" and r["task_id"] == follow and _results(rt) == []
+        await host.shutdown()
+
+    asyncio.run(run())
+
+
+def test_stop_said_right_after_a_change_was_asked_for_takes_that_change_back(tmp_path):
+    only_the_turn_before = {"stale_results": {"stop_phrases": True, "stop_agent": "previous_turn"}}
+
+    async def run():
+        rt, host, hub, be, _ = canvas_stack(tmp_path, canvas={"steer": {"boundary_wait_s": 0.3}},
+                                            harness=only_the_turn_before)
+        cid = await make_canvas(rt, host, be, TITLES, ready=0, origin_turn="t1")
+        b = host.canvas_board(rt.user_id, cid)
+        asked = lambda text, turn: host.submit_handoff(rt.user_id, text, task_id=cid, origin_turn=turn,      # noqa: E731
+                                                       origin_session=rt.session_id)
+        asked("加一页总结", "t3")                      # waits for the page that is being written
+        asked("换成深色背景", "t5")                    # ... and so does this one
+        assert [s.state for s in b.steers] == ["pending", "pending"]
+        r = rt.on_user_stop(turn_id="t6", text="停", prev_turn="t5")
+        # what the turn before asked for is taken back; what was asked earlier, and the work itself, are not
+        assert [s.state for s in b.steers] == ["pending", "dropped"]
+        assert {"task_id": cid, "kind": "canvas_change", "result": "dropped"} in r["tasks"]
+        assert host.get_task(rt.user_id, cid).status == "running"
+        assert rt.on_user_stop(turn_id="t6", text="停", prev_turn="t5") is None       # said once, done once
+        await until(lambda: len(be.prompts) == 2)     # the wait for a page boundary is over: one turn, the older wish
+        assert "加一页总结" in be.prompts[1]["text"] and "换成深色背景" not in be.prompts[1]["text"]
+        assert [s.state for s in b.steers] == ["applied", "dropped"]
+        follow = b.active_task                         # ... which is the older turn's, and no more this stop's
+        assert follow != cid and host.get_task(rt.user_id, follow).meta["origin_turn"] == "t3"
+        await host.shutdown()
+
+        # nothing else is asked for on that canvas: no timer is left to carry out nothing
+        rt, host, hub, be, _ = canvas_stack(tmp_path / "one", canvas={"steer": {"boundary_wait_s": 0.2}},
+                                            harness=only_the_turn_before)
+        cid = await make_canvas(rt, host, be, TITLES, ready=0, origin_turn="t1")
+        host.submit_handoff(rt.user_id, "换成深色背景", task_id=cid, origin_turn="t5", origin_session=rt.session_id)
+        rt.on_user_stop(turn_id="t6", text="停", prev_turn="t5")
+        await asyncio.sleep(0.4)
+        assert len(be.prompts) == 1 and host.get_task(rt.user_id, cid).status == "running"
+        assert [s.state for s in host.canvas_board(rt.user_id, cid).steers] == ["dropped"]
+        await host.shutdown()
+
+    asyncio.run(run())
+
+
+def test_stop_said_right_after_a_change_takes_it_back_from_an_agent_that_has_not_read_it(tmp_path):
+    class _Inbox(_NativeBackend):
+        """... and gives one back as long as it has not read it."""
+        read: set[int] = set()
+
+        def withdraw_steer(self, session_id: str, seq: int) -> bool:
+            mine = [x for x in self.steered if x[0] == session_id and x[2] == seq and seq not in self.read]
+            self.steered = [x for x in self.steered if x not in mine]
+            return bool(mine)
+
+    async def run():
+        rt, host, hub, be, _ = canvas_stack(tmp_path, backend=_Inbox(), harness={
+            "stale_results": {"stop_phrases": True, "stop_agent": "previous_turn"}})
+        cid = await make_canvas(rt, host, be, TITLES, ready=1, origin_turn="t1")
+        b = host.canvas_board(rt.user_id, cid)
+        asked = lambda text, turn: host.submit_handoff(rt.user_id, text, task_id=cid, origin_turn=turn,      # noqa: E731
+                                                       origin_session=rt.session_id)
+        asked("加一页总结", "t3")
+        asked("标题改成蓝色", "t5")
+        assert [s.state for s in b.steers] == ["applied", "applied"] and [x[2] for x in be.steered] == [1, 2]
+        r = rt.on_user_stop(turn_id="t6", text="停", prev_turn="t5")
+        # the agent had not got to it: it never does. The request of the earlier turn is still its to read
+        assert [s.state for s in b.steers] == ["applied", "dropped"] and [x[2] for x in be.steered] == [1]
+        assert r["tasks"] == [{"task_id": cid, "kind": "canvas_change", "result": "dropped"}]
+        assert [m.mid for m in b.milestones if m.kind == "steer_applied"] == ["steer:1"]
+        assert host.get_task(rt.user_id, cid).status == "running" and not be.cancels
+        # one the agent has read is part of the work: a stop that only reaches the turn before leaves the work alone
+        asked("换成深色背景", "t7")
+        be.read.add(3)
+        rt.on_user_stop(turn_id="t8", text="停", prev_turn="t7")
+        assert b.steers[2].state == "applied" and [x[2] for x in be.steered] == [1, 3]
+        await host.shutdown()
+
+    asyncio.run(run())

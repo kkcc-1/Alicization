@@ -367,6 +367,18 @@ async function runSelftest() {
     panel.onEvent('boards', boards(43, [2, 1]));
     R.canvasThatComesBackIsShownAgain = wentAway && !root.hidden && panel.snapshot().current === CID;
 
+    // ... and what was pointed at on a page of it before it went is pointed at no more when it is back
+    await until(() => frame() && frame().ready, 3000);
+    panel.onEvent('view', { canvas_id: CID, page: panel.snapshot().page, step: 2, reason: 'lecture', seq: 9 });
+    const pointed = await until(() => frame() && frame().report && frame().report.cue === 2, 3000)
+      .then(() => true, () => false);
+    panel.onEvent('boards', { boards: [] });
+    panel.onEvent('boards', boards(44, [2, 1]));
+    await until(() => frame() && frame().ready, 3000);
+    await sleep(250);
+    info.cueAfterReturn = [pointed, frame().report && frame().report.cue];
+    R.cuesOfACanvasThatLeftAreForgotten = pointed && !(frame().report && frame().report.cue);
+
     panel.reset();
     R.resetClears = root.hidden && panel.snapshot().frames === 0 && getComputedStyle($('.cv-caption')).display === 'none'
       && $('.cv-caption').textContent === '';

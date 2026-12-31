@@ -1085,3 +1085,33 @@ def test_a_progress_line_that_still_waits_does_not_stand_before_the_walkthrough(
         await host.shutdown()
 
     asyncio.run(run())
+
+
+def test_a_walkthrough_asked_for_does_not_wait_out_a_fault_from_before(tmp_path):
+    async def run():
+        rt, host, hub, be, floor, cid = await _deck(tmp_path)
+        cs, q = rt.canvas_session, rt.notifications
+
+        def lost(n):
+            q.mark_speaking(n.notification_id, "r1")
+            q.mark_undelivered(n.notification_id, "cancelled_before_audio")
+            cs.lecture_settled(n, completed=False, heard=False, spoken="", faulty=True)
+
+        cs.control("present", 1)
+        lost(cs.lecture_tick())
+        floor.t += 0.5
+        assert cs.lecture_tick() is None                     # the fault is waited out ...
+        # ... until she is asked to tell the pages: that is the user asking, and nothing to wait for
+        assert cs.control("present", 1)["status"] == "ok"
+        floor.t += 0.5
+        n = cs.lecture_tick()
+        assert n is not None and _at(n) == (1, 1)
+        lost(n)
+        cs.control("pause")
+        assert cs.control("resume")["status"] == "ok"       # "go on" is the user asking as well
+        floor.t += 0.5
+        n = cs.lecture_tick()
+        assert n is not None and _at(n) == (1, 1)
+        await host.shutdown()
+
+    asyncio.run(run())

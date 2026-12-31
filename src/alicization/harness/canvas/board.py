@@ -79,6 +79,8 @@ class Steer:
     state: str = "pending"
     task_id: str | None = None      # the revision turn that carried it, once applied
     instruction: str = ""           # the whole request as the agent gets it ("" on an older board: ``text`` is it)
+    turn: str | None = None         # the user turn that asked for it and that turn's session, when known: a stop
+    session: str | None = None      # said right after the turn takes back what the turn asked for
 
 
 @dataclass
@@ -221,12 +223,14 @@ class Board:
         self._bump(at)
         return p
 
-    def add_steer(self, text: str, at: float, asked: str | None = None) -> Steer:
+    def add_steer(self, text: str, at: float, asked: str | None = None, turn: str | None = None,
+                  session: str | None = None) -> Steer:
         """``text``: the request as the agent is to get it, kept whole (the caller may have put earlier turns in
         front of it and the user's own words behind it). ``asked``: what was asked alone, when the caller has
         it; the short form is made of that, else of the beginning of ``text``."""
         seq = (self.steers[-1].seq + 1) if self.steers else 1
-        s = Steer(seq, _short(asked or text, 400), at, instruction=str(text or "").strip()[:STEER_CHARS])
+        s = Steer(seq, _short(asked or text, 400), at, instruction=str(text or "").strip()[:STEER_CHARS],
+                  turn=turn, session=session)
         self.steers.append(s)
         del self.steers[:-MAX_STEERS]
         self._bump(at)
@@ -241,6 +245,18 @@ class Board:
             s.state, s.task_id = state, task_id
             if state == "applied":
                 self._mile(f"steer:{s.seq}", "steer_applied", s.text, at)
+        if out:
+            self._bump(at)
+        return out
+
+    def take_back_steers(self, seqs: list[int], at: float) -> list[Steer]:
+        """Requests the user took back before anything came of them: ones that still wait, and ones handed to an
+        agent that had not read them (the caller knows which). They are no news either."""
+        out = [s for s in self.steers if s.seq in seqs and s.state in ("pending", "applied")]
+        for s in out:
+            s.state = "dropped"
+        gone = {f"steer:{s.seq}" for s in out}
+        self.milestones = [m for m in self.milestones if m.mid not in gone]
         if out:
             self._bump(at)
         return out
