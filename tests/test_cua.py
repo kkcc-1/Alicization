@@ -902,6 +902,23 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
             job_task.cancel()
             await asyncio.wait({job_task}, timeout=3)
 
+    async def test_a_turn_cancelled_by_something_else_says_what_was_under_way(self):
+        class Slow(ReplayComputer):
+            async def act(self, actions: Any, frame_id: str) -> Any:
+                await asyncio.sleep(30)
+
+        backend, machine = make(Script([OPEN]), Slow(scenario()))
+        session = await backend.create_session()
+        await backend.prompt(session, "Send hello.")
+        await asyncio.sleep(0.05)
+        backend._job.task.cancel()                                      # not through ``cancel``: the loop going down
+        events = await following(backend.events(session), ended)
+        self.assertEqual((types(events), events[-1].error, events[-1].detail),
+                         (["turn_started", "turn_error"], "cancelled",
+                          "stopped while an action was being carried out: open the form"))
+        self.assertEqual((backend._job, backend._sessions[session.id].history[-1].startswith("(the task ended")),
+                         (None, True))
+
     async def test_a_turn_stopped_before_its_first_step(self):
         script = Script([OPEN])
         backend, machine = make(script)
