@@ -7,7 +7,8 @@
 The trace says what happened step by step (kind, target, note, risk class, result, model latency and token usage)
 and gives two verdicts that must not be mixed up: ``verified`` is what the model and its own check concluded,
 ``goal_reached`` is whether the scenario's goal state was really reached. The exit code follows the second: 0 when
-the goal was reached, 1 when it was not, 2 when the run could not start.
+the goal was reached, 1 when it was not, 2 when the run could not start or its trace could not be written to
+``--out``.
 
 What the trace never holds: screenshots, the task text, and anything that was typed (only its length).
 

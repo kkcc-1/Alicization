@@ -142,13 +142,13 @@ async def turn(backend: CuaRunnerBackend, session: Any = None, text: str = "Send
     async def collect() -> None:
         async for ev in stream:
             events.append(ev)
-            if ev.type == "permission_request" and answer is not None:
+            if asks(ev) and answer is not None:
                 word = answer(ev) if callable(answer) else answer
                 if asyncio.iscoroutine(word):
                     word = await word
                 if isinstance(word, str):
                     await backend.respond_permission(ev.request_id, word)
-            if ev.type in ("turn_complete", "turn_error"):
+            if ended(ev):
                 return
 
     await asyncio.wait_for(collect(), 10)
@@ -802,7 +802,7 @@ class ConfirmationTests(unittest.IsolatedAsyncioTestCase):
         script = Script([OPEN, call("type_text", element="e1", text="hello world", submit=True, note="write")])
         backend, machine = make(script)
         _, events = await turn(backend, answer="deny")
-        req = next(e for e in events if e.type == "permission_request")
+        req = next(e for e in events if asks(e))
         self.assertEqual(req.title, 'Type 11 characters into "Message" and press Enter')
         self.assertEqual([(o.option_id, o.kind) for o in req.options],
                          [("allow_once", "allow_once"), ("reject_once", "reject_once")])
@@ -1152,7 +1152,7 @@ class ConfirmationTests(unittest.IsolatedAsyncioTestCase):
         delete = call("click", element="e1", note="delete a draft")
         backend, machine = make(Script([delete, delete, DONE], [YES]), ReplayComputer(data))
         _, events = await turn(backend, answer="allow")
-        titles = [e.title for e in events if e.type == "permission_request"]
+        titles = [e.title for e in events if asks(e)]
         self.assertEqual(titles[0], 'Click "Delete draft"')
         self.assertIn("again", titles[1])
         self.assertEqual((len(titles), len(machine.executed), machine.goal_reached), (2, 2, True))
@@ -1425,7 +1425,7 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("time budget exhausted", events[-1].error)
         self.assertIn("may or may not have happened: send it", events[-1].detail)
         _, events = await turn(backend, session, "Try once more.", answer="allow")
-        titles = [e.title for e in events if e.type == "permission_request"]
+        titles = [e.title for e in events if asks(e)]
         self.assertEqual((len(titles), "again" in titles[0], events[-1].type), (1, True, "turn_complete"))
 
     async def test_a_failure_of_the_machine_is_not_taken_for_the_deadline(self):

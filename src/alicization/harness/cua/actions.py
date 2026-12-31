@@ -4,8 +4,8 @@ The model is given five functions: ``click``, ``type_text`` and ``wait`` act on 
 end the turn. One model step yields exactly one decision: the first tool call. Further calls in the same answer are
 dropped (and counted, so the loop can say so). An answer that cannot be carried out as it stands (no call, an
 unknown function, arguments that are not an object, no target or two targets, an element that is not on the list,
-a point outside the screenshot, a wait or click count out of range) is an *invalid* decision: it is never executed
-and never repaired by guessing.
+a point outside the screenshot, a wait or click count out of range, a text that is empty, too long or holds control
+characters other than line breaks) is an *invalid* decision: it is never executed and never repaired by guessing.
 
 A target is either ``element``, a short index (``e1``, ``e2``, ...) into the list of controls shown with the
 screenshot, or ``x``/``y``. Two coordinate conventions exist because models differ in which one they are good at:
@@ -51,6 +51,11 @@ def elements_at(point: tuple[float, float] | None, elements: tuple[Element, ...]
         return []
     hit = [e for e in elements if (e.enabled or not usable_only) and e.rect is not None and e.rect.contains(*point)]
     return sorted(hit, key=lambda e: e.rect.area)
+
+
+def led_by(named: Element | None, under: list[Element]) -> list[Element]:
+    """``under`` with the element an action names in front, listed once."""
+    return ([named] if named is not None else []) + [e for e in under if e is not named]
 
 
 # ------------------------------------------------------------------ the element list shown to the model
@@ -167,10 +172,10 @@ def number(value: Any) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     try:
-        number = float(value)
+        result = float(value)
     except OverflowError:
         return None
-    return number if math.isfinite(number) else None
+    return result if math.isfinite(result) else None
 
 
 def _target(args: dict[str, Any], obs: Observation, index: dict[str, Element],
@@ -283,5 +288,5 @@ def parse_decision(tool_calls: list[Any], obs: Observation, index: dict[str, Ele
 
 
 __all__ = ["COORDS", "Decision", "MAX_WAIT_S", "action_point", "describe_elements", "element_label", "elements_at",
-           "find_element", "index_elements", "number", "one_line", "parse_decision", "sendable",
+           "find_element", "index_elements", "led_by", "number", "one_line", "parse_decision", "sendable",
            "target_label", "to_model_coords", "tool_specs"]

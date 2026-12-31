@@ -14,12 +14,13 @@ One step of a turn:
    end the turn.
 3. *Gate.* ``risk.py`` says whether the action may go ahead, needs the user's yes, or is never done.
 4. *Ask* (commit actions only). A request is parked with the permission broker and announced as a
-   ``permission_request`` event. Only a one-time approval lets the action through, and only if the screen still
-   shows the same target when the answer arrives: the machine is looked at again, and when the target is gone or
-   has changed the approval is dropped and the model decides afresh. A denial ends the turn. No answer in time
-   ends it as failed. An action that needed a yes needs a new one every time; a repeat says so in its title.
+   ``permission_request`` event. Only a one-time approval lets the action through, and only if the screen is still
+   the one that was asked about when the answer arrives: the machine is looked at again, and when the window or any
+   element has changed (for a bare point: anything in the picture) the approval is dropped and the model decides
+   afresh. A denial ends the turn. No answer in time ends it as failed. An action that needed a yes needs a new one
+   every time; a repeat says so in its title.
 5. *Act*, on the frame the decision (or the approval) was checked against. ``stale_frame`` is answered by looking
-   again and trying once more if the target is still there.
+   again and trying once more if the target is still there (after an approval: under the same condition as in 4).
 6. *Settle*, then start over.
 
 When the model says the task is finished, the screen is looked at once more and a second model call checks the
@@ -37,16 +38,19 @@ turn is over when its task has let go of the machine, not when the stop was aske
 busy and takes no other prompt, so two turns never have the machine at once. A machine that does not give up an
 action when asked keeps the backend busy for as long, but the turn does nothing more once the action returns: it
 is checked before every wait and before every request. ``close`` waits ``close_wait_s`` for such a machine, then
-ends the turn's events anyway. Budgets: model decisions (``max_steps``), one deadline
-for everything a turn waits for (``max_seconds``), failed actions in a row, and the same action on a screen that
-does not change.
+ends the turn's events anyway.
+
+Budgets: model decisions (``max_steps``), one deadline for everything a turn waits for (``max_seconds``), failed
+actions in a row, and the same action on a screen that does not change.
 
 What is kept out of events and of the session history: screenshots, the text that was typed, and whatever a model
 provider sent back with an error. The model's own words (notes, progress, summaries, reasons) may repeat what was
 typed, so any run of ``SCRUB_RUN`` characters they share with it is cut out, as is the whole of a shorter text.
 That is a filter, not a guarantee: a paraphrase gets through, and so does a typed text of fewer than
 ``SCRUB_SHORTEST`` characters, which cannot be told from ordinary words. A session remembers the last
-``TYPED_KEPT`` typed texts for this; older ones are no longer looked for.
+``TYPED_KEPT`` typed texts for this; older ones are no longer looked for. Names of elements are not scrubbed
+either: when the screen itself shows what was typed as the name of something (a message that was sent), a
+confirmation or a step about that element names it as the screen does.
 
 An action the machine had in hand when the turn ended (stopped, out of time, or the machine failed) may or may not
 have happened. The terminal event says so, the session history keeps a line about it, and when it needed a yes a
@@ -77,7 +81,7 @@ from alicization.harness.backends.types import (BackendCapabilities, BackendEven
                                                  PermissionOption, PreflightReport, Receipt)
 from alicization.harness.cua import NAME, RunnerSettings
 from alicization.harness.cua.actions import (action_point, element_label, elements_at, find_element, index_elements,
-                                             sendable, target_label)
+                                             led_by, sendable, target_label)
 from alicization.harness.cua.model import CallInfo, CuaModel, ModelError, Profile
 from alicization.harness.cua.risk import COMMIT, REFUSED, REJECTED, Verdict, classify
 from alicization.harness.cua.types import (STALE_FRAME, UNSUPPORTED, USER_BUSY, Action, ActionResult, Computer,
@@ -215,8 +219,7 @@ def _names(action: Action, obs: Observation) -> list[tuple[str, str, bool, bool]
     disabled ones too (the gate looks at those as well)."""
     under = elements_at(action_point(action, obs.elements), obs.elements, usable_only=False)
     named = find_element(obs.elements, action.element)
-    touched = ([named] if named is not None else []) + [e for e in under if e is not named]
-    return sorted((e.role, e.name, e.secure, e.enabled) for e in touched)
+    return sorted((e.role, e.name, e.secure, e.enabled) for e in led_by(named, under))
 
 
 def _twin(was: Element, old: Observation, new: Observation) -> Element | None:
@@ -248,10 +251,10 @@ def _twin(was: Element, old: Observation, new: Observation) -> Element | None:
 def _same_target(action: Action, old: Observation, new: Observation) -> Action | None:
     """The action re-aimed at ``new`` when that frame still shows what it was aimed at in ``old``, else None.
     An element is the same when role, name and being a password field are, it can still be used, and the boxes
-    overlap (``_twin`` picks among look-alikes); a point is the same when the elements under it are, usable or
-    not, and, where none is known, when the screenshot is unchanged. Nothing is the same in another window: the
-    application and the window title must be the ones it was aimed in. That is everything the gate looks at;
-    ``_reaim`` asks the gate again all the same."""
+    overlap (``_twin`` picks among look-alikes), and the elements under its centre are the same too. A point is the
+    same when the elements under it are, usable or not, and, where none is known, when the screenshot is unchanged.
+    Nothing is the same in another window: the application and the window title must be the ones it was aimed in.
+    That is everything the gate looks at; ``_reaim`` asks the gate again all the same."""
     if action.kind == "wait":
         return action
     if (old.app, old.title) != (new.app, new.title):

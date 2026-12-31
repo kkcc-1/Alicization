@@ -12,9 +12,9 @@ not. So typing is refused when any of them is marked as a password field or asks
 the side of refusing, a window titled "Change password" around a field for the user name. What lets the gate
 not ask has to be proved by the innermost element alone (see the search field below).
 
-What an action touches is its *target set*: every enabled element whose box contains the point the action lands on,
-plus the element it names. A harmless child (an icon, a label) inside a button that sends something is therefore
-judged like the button. An action is ``commit`` when
+The *target set* is narrower: every enabled element whose box contains the point the action lands on, plus the
+element it names. A harmless child (an icon, a label) inside a button that sends something is judged like the
+button, because the action touches both. An action is ``commit`` when
 
 * an element it touches (of the target set, or a disabled one under its point) matches the commit words by name
   or role (send, pay, delete, install, submit, publish, sign out, format, allow, confirm, transfer and their
@@ -39,10 +39,11 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from alicization.harness.cua.actions import action_point, elements_at, find_element
+from alicization.harness.cua.actions import action_point, elements_at, find_element, led_by
 from alicization.harness.cua.types import ACTION_KINDS, Action, Element
 
 OBSERVE, NAVIGATE, COMMIT, REFUSED, REJECTED = "observe", "navigate", "commit", "refused", "rejected"
+
 
 def _listed(words: str) -> re.Pattern[str]:
     """One of the words, standing alone among letters: "Send2", "Delete文件" and "btn_send" hold "send" or
@@ -80,7 +81,8 @@ class Verdict:
     """``cls`` is one of the five answers above. ``target`` is the element the action is named after, for the
     user and for telling a repeat: the element the action names, else the smallest one under its point; when
     that one has no name of its own (an icon), the control around it whose name or role matched a commit word.
-    A refused action is named after the password field. ``targets`` is the whole target set."""
+    A refused action is named after the password field, one aimed at a disabled control after that control.
+    ``targets`` is the whole target set."""
 
     cls: str
     reason: str = ""
@@ -92,7 +94,7 @@ def target_set(action: Action, elements: tuple[Element, ...]) -> list[Element]:
     """Every enabled element under the action's point, smallest first, led by the element the action names."""
     named = find_element(elements, action.element)
     under = elements_at(action_point(action, elements), elements)
-    return ([named] if named is not None else []) + [e for e in under if e is not named]
+    return led_by(named, under)
 
 
 def _spelled(text: str) -> str:
@@ -134,7 +136,7 @@ def classify(action: Action, elements: tuple[Element, ...], declared: str = "nor
     target = targets[0] if targets else None
     named = find_element(elements, action.element)
     spot = elements_at(action_point(action, elements), elements, usable_only=False)
-    touched = ([named] if named is not None else []) + [e for e in spot if e is not named]   # usable or not
+    touched = led_by(named, spot)                    # usable or not
     field = spot[0] if spot else target              # where keys land: the innermost thing there
     if action.kind == "type":
         secret = (next((e for e in touched if e.secure), None)               # (named after the field that is one)
