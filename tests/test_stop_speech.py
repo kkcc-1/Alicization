@@ -65,7 +65,7 @@ def test_a_stop_said_to_the_voice_leaves_the_pages_being_made_alone(tmp_path):
     asyncio.run(run())
 
 
-def test_a_stop_that_ended_work_is_told_with_the_next_reply_whichever_turn_found_it():
+def test_what_a_stop_ended_is_written_after_the_reply_to_it_or_at_once_when_that_reply_is_over():
     from types import SimpleNamespace as NS
 
     from alicization.core.harness_hooks import STOPPED_NOTE, HarnessHooks
@@ -73,13 +73,40 @@ def test_a_stop_that_ended_work_is_told_with_the_next_reply_whichever_turn_found
     class C(HarnessHooks):
         def __init__(self):
             self.harness = NS(ledger=NS(get=lambda tid: NS(title=f"task {tid}")), agent_host=None, user_id="u")
+            self.session = NS(history=[], history_revision=7)
+            self.session._append = self.session.history.append
 
+    def told(c):
+        return [(it.turn_id, it.role, it.revision, it.data["envelope"]) for it in c.session.history]
+
+    # the stop was recognised before its reply: nothing is written until that reply is in the history
     c = C()
-    c._harness_stop_notes = {"t4": ["a1"], "t6": ["a2", "a1"]}     # (t4's stop was found after its reply was over)
-    r = NS(turn_id="t6", clauses=["x", "y"], extra_items=[])
-    c._harness_note_stopped(r)
-    (at, item), = r.extra_items
-    assert at == 2 and item.role == "notification" and STOPPED_NOTE in item.data["envelope"]
-    assert "a1" in item.data["envelope"] and "a2" in item.data["envelope"] and c._harness_stop_notes == {}
-    c._harness_note_stopped(r)                                     # told once
-    assert len(r.extra_items) == 1
+    c._harness_stop_notes = {"t4": ["a1"]}
+    c._harness_tell_stopped()
+    assert told(c) == [] and c._harness_stop_notes == {"t4": ["a1"]}
+    c._harness_settled_turns = ["t4"]                      # (the reply to t4 settled)
+    c._harness_tell_stopped()
+    (turn, role, rev, env), = told(c)
+    assert (turn, role, rev) == ("t4", "notification", 7) and STOPPED_NOTE in env and "a1" in env
+    assert c._harness_stop_notes == {}
+    c._harness_tell_stopped()                              # told once
+    assert len(told(c)) == 1
+
+    # the next reply is about to be written and an older stop was never told: it is, before that reply reads the
+    # history. The stop of the very turn being answered waits for its own reply
+    c = C()
+    c._harness_stop_notes = {"t4": ["a1"], "t6": ["a2"]}
+    c._harness_tell_stopped(before="t6")
+    assert [x[0] for x in told(c)] == ["t4"] and c._harness_stop_notes == {"t6": ["a2"]}
+
+
+@pytest.mark.parametrize("text", ["别说了，停止任务", "stop talking, stop the search", "别说了，停止搜索"])
+def test_a_stopping_whose_object_is_the_work_is_not_for_the_voice_alone(text):
+    it = detect_stop(text)
+    assert it is not None and it.kind == "bare" and not it.speech
+
+
+@pytest.mark.parametrize("text", ["别说了，停", "停停停，别说了", "别说话了", "stop talking, stop it", "闭嘴吧"])
+def test_a_stop_that_names_only_the_talking_stays_one_for_the_voice(text):
+    it = detect_stop(text)
+    assert it is not None and it.speech

@@ -13,6 +13,12 @@ from alicization.harness.canvas.promise import promised
     ("はい、表紙を作りますね。", "まず表紙を作って。"),
     ("わかりました、すぐに追加します。", "三ページ目を足して。"),
     ("Sure, I'll add that slide now.", "add a slide about the moons"),
+    ("没问题，我这就帮你做封面！", "做个封面。"),                                   # a "no" that is not about the making
+    ("不好意思，我马上改第二页。", "第二页改一下。"),
+    ("好的，我这就做一页未来科技的封面。", "做一页未来科技的封面。"),
+    ("No problem, I'll make that slide right away.", "make a slide about the moons"),
+    ("Don't worry, I'll fix the cover.", "the cover looks off"),
+    ("すみません、すぐに表紙を直しますね。", "表紙を直して。"),
 ])
 def test_a_commitment_to_page_work(reply, user):
     assert promised(reply, user)
@@ -25,7 +31,10 @@ def test_a_commitment_to_page_work(reply, user):
     ("好呀，我来帮你查一下明天的天气。", "明天天气怎么样？"),                      # work, but not on the canvas
     ("哈哈，谢谢夸奖！", "这页做得真好。"),
     ("", "做第三页。"), ("好，我来做。", ""),
-    ("好的，我先不改封面了。", "别改封面了。"),                                     # says no
+    ("好的，我先不改封面了。", "别改封面了。"),                                     # says it will not
+    ("那这页就不用再加内容了。", "这页不用加了。"),
+    ("OK, I won't change the cover.", "leave the cover"),
+    ("わかりました、このページは作らないでおきます。", "このページは作らなくていい"),
     ("好的，这就帮你换到下一页。", "下一页。"),                                     # turning a page is not making one
     ("Sure, I'll put the slide away.", "hide the slide"),
     ("わかりました、表紙は変えません。", "表紙はそのままで。"),
@@ -85,12 +94,14 @@ def test_the_users_words_are_handed_over_when_the_reply_only_said_so():
 
     # a spoken page command has acted on these words: her "I'll take it out" confirms that, and is no call
     c = _Controller("删掉这一页。", board=NS(task_ids=["task-1"]))
-    assert c._canvas_promised_call(_resp("好的，我这就帮你删掉这一页。"), none) is None      # (the words are a command)
-    c = _Controller("把刚才那页的标题改一下。", board=NS(task_ids=["task-1"]))
-    c.commands["t3"] = {"action": "page", "note": "turned"}
-    assert c._canvas_promised_call(_resp("好的，我这就改标题那一页。"), none) is None        # (a command acted this turn)
-    c = _Controller("把刚才那页的标题改一下。", board=NS(task_ids=["task-1"]))
-    assert c._canvas_promised_call(_resp("好的，我这就改标题那一页。"), none) is not None
+    c.commands["t3"] = {"action": "delete_pending"}
+    assert c._canvas_promised_call(_resp("好的，我这就帮你删掉这一页。"), none) is None
+    # ... and with no command having acted (spoken commands off; 「继续」 with no walkthrough to go on with), the
+    # words are a request like any other
+    c = _Controller("删掉这一页。", board=NS(task_ids=["task-1"]))
+    assert c._canvas_promised_call(_resp("好的，我这就帮你删掉这一页。"), none) is not None
+    c = _Controller("继续。", board=NS(task_ids=["task-1"]))
+    assert c._canvas_promised_call(_resp("好的，我这就继续做下一页。"), none) is not None
     # a response that has no harness state is left alone
     r = _resp("好呀，这就做第三页。")
     r.harness = None

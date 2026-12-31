@@ -97,9 +97,11 @@ told to pass that on as it is and ask what you see.
 A stop that names the talking ("别说了", "闭嘴", "黙って", "stop talking", "be quiet") stops her voice and
 withdraws a search whose result would only be read out. Background work goes on: the pages being made are
 finished, and the session log's `harness.stop` carries `speech_only: true` with the tasks it kept. A stop that
-names no talking ("停", "算了", "stop", "别查了") keeps its old scope. When a stop does end background work, the
-history the reply model reads gets a `stopped_by_user` note listing those tasks, so that a later answer does not
-say they are still running.
+names no talking ("停", "算了", "stop", "别查了") keeps its old scope, and so does one that names both ("别说了，
+取消吧", "别说了，停止任务"). When a stop does end background work, the history the reply model reads gets a
+`stopped_by_user` note listing those tasks, so that a later answer does not say they are still running. The
+note is written after the reply to the stop and its tool calls, or at once when the stop was recognised only
+after that reply was over.
 
 ### The built-in page builder
 
@@ -170,8 +172,10 @@ pages.
 The sheet is kept in the page (`<meta name="alice-sheet">`). When you ask for a change, the model is shown
 that sheet and not the markup, which keeps the request short. While a page is being written, drafts are laid
 out from the lines that have arrived. A request for a picture (a diagram, a map, a cross-section) is still
-answered with a whole HTML page, under the rules of the stylesheet's guide. A stylesheet of your own has no
-such layouts, so with one every page stays HTML.
+answered with a whole HTML page, under the rules of the stylesheet's guide. An answer that begins as a sheet (a
+field or a block name on its first line) is read as a sheet whatever its lines mention; any other answer with
+an HTML document in it is that document, also with a remark in front. A stylesheet of your own has no such
+layouts, so with one every page stays HTML.
 
 Limits per page: 6 blocks; 9 cards, 8 bullets, 6 stats, 10 bars, 6 steps, 7 timeline points, 12 table rows,
 8 compare rows. What is over the limit is dropped. A page that still does not fit is scaled down by the page
@@ -183,10 +187,12 @@ The reply model sometimes says "I'll make that page" and makes no `handoff` call
 think-while-speaking tiers, where it speaks before it thinks. You would hear that work has begun and wait for
 nothing. When the first round of a reply to your turn commits to page work in words alone
 (`harness/canvas/promise.py`: a commitment and a making verb in the reply, and a page word in the reply or in
-what you said, and no question), the controller makes the call itself with your own words as the instruction:
-to the canvas on the screen if there is one, else as a new canvas. The session log gets
-`harness.promised_call`. A tool call that was cut off at the reply model's token limit is not run either; the
-log gets `harness.tool_call_cut` and the history a note that nothing was started.
+what you said, no question, and no "I won't" before the making verb), the controller makes the call itself with
+your own words as the instruction: to the canvas on the screen if there is one, else as a new canvas. The
+session log gets `harness.promised_call`. It makes no call in a turn in which a spoken page command acted
+("删掉这一页" took the page out already; her "好的，这就删掉" confirms that). A tool call that was cut off at the
+reply model's token limit is not run either; the log gets `harness.tool_call_cut` and the history a note that
+nothing was started, unless the call was then made in her place.
 
 `llm` is any OpenAI-compatible chat endpoint (the settings of `harness/llm.py`). Without `base_url` and `model`
 the builder is not offered. Where `background_agents.require_subscription` is on, an endpoint that needs an API

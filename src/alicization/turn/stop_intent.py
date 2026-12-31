@@ -118,6 +118,8 @@ def _strip_fillers(s: str) -> str:
 _SPEECH_NAMES = {"闭嘴", "黙って", "shut up"}
 _SPEECH_VERB = re.compile(r"说|說|讲|講|念|播|听|聽|言わなくて|話さなくて|talking")
 _WORK_VERB = re.compile(r"查|找|搜|調べ")
+# the object of a stopping that is the work (「停止任务」「stop the search」), among what ``_TAIL_BARE`` lets follow
+_TAIL_WORK = re.compile(r"the search|searching|搜索|查询|查找|任务|検索|調べもの|調べ物", re.I)
 # words that take a request back: with one of them in it, an utterance is not said to the voice alone
 _WORK_NAMES = {"不用查了", "不用了", "算了", "取消", "調べなくていい", "キャンセル", "いらない", "もういい",
                "never mind", "cancel", "forget it"}
@@ -165,6 +167,8 @@ def detect_stop(text: str) -> StopIntent | None:
             continue
         m = _TAIL_BARE.match(r) if r else None
         if m is not None:
+            if _TAIL_WORK.fullmatch(m.group(0)):
+                aims.add("work")                 # 「别说了，停止任务」: the stopping has an object, and it is the work
             rest = r[m.end():]
             continue
         rest = r

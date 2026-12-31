@@ -203,10 +203,9 @@ class CanvasHooks:
         state, heard = self._harness_user_transcript_state(resp.turn_id)
         if state != "done":
             return None
-        from alicization.harness.canvas.commands import parse_command
-        if cs.command_of(resp.turn_id) is not None or parse_command(heard) is not None:
-            # the words are a page command (a turn of the page, a page taken out and its short wait), which has
-            # acted or was not to act: "好的，这就删掉这一页" confirms that, and a call on top would do it twice
+        if cs.command_of(resp.turn_id) is not None:
+            # a spoken page command acted on these words (a turn of the page, a page taken out and its short
+            # wait): "好的，这就删掉这一页" confirms that, and a call on top would do it twice
             return None
         from alicization.harness.canvas.promise import promised
         said = "".join(c.text or "" for c in resp.clauses[st.get("mark", 0):])

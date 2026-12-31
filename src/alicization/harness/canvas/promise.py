@@ -6,10 +6,11 @@ above all when it speaks before it thinks: the user hears that the work has begu
 controller then hands the user's own words to the page builder itself (core/canvas_hooks.py), which is what the
 call would have carried anyway.
 
-Not a promise: a reply that asks something first, one that says no anywhere ("我先不改封面了": the guard is for
-a call that was plainly meant, so it lets a doubtful reply pass), one that only talks about a page ("这一页讲的
-是…"), and one that commits to something that is not page work (reading it out, turning to a page, putting the
-canvas away). Words a spoken page command has already acted on are not looked at at all (the caller checks).
+Not a promise: a reply that asks something first, one that says it will not ("我先不改封面了", "I won't change
+it"; "没问题，这就做" and "No problem, I'll make it" are promises all the same), one that only talks about a page
+("这一页讲的是…"), and one that commits to something that is not page work (reading it out, turning to a page,
+putting the canvas away). Words a spoken page command has already acted on are not looked at at all (the caller
+checks).
 """
 
 from __future__ import annotations
@@ -20,7 +21,12 @@ import unicodedata
 _NOUN = (r"(?:页|頁|封面|幻灯|ppt|画布|畫布|图表|圖表|示意图|示意圖|地图|地圖|表格|目录|目錄"
          r"|ページ|スライド|表紙|図|キャンバス|\bpages?\b|\bslides?\b|\bcover\b|\bdeck\b|\bdiagram\b|\bchart\b|\bcanvas\b)")
 _ASK = re.compile(r"[?？]|(?:吗|嗎|呢|ですか|ますか|でしょうか)[。.!！~～]*$")
-_NOT = re.compile(r"不|别|別|没|沒|未|甭|ない|ません|なく|ずに|\bnot\b|n't|\bnever\b|\bwithout\b|\bno\b")
+# a "no" that stands before the verb of making, in the same clause
+_NOT = re.compile(
+    r"(?:不|别|別|没|沒|甭)[^，。、,.!！?？\s]{0,3}?(?:做|加|补|補|改|画|畫|写|寫|生成|删|刪|添|调整|調整|更新)"
+    r"|(?:作|足|直|描|書|変|消|追加)[^、。\s]{0,3}?(?:ません|ない|ずに)"
+    r"|(?:n't|\bnot|\bnever)\s+(?:\w+\s+){0,2}(?:make|add|draw|write|fix|change|update|create|build|redo|remove)\b",
+    re.I)
 _WILL = {
     "zh": re.compile(r"我来|我來|这就|這就|马上|馬上|我先|帮你|幫你|给你|給你|立刻|稍等|我去|等我"),
     "ja": re.compile(r"(?:ます|ますね|ますよ|ましょう|ておきます|ていきます|すぐに|今から|お待ち)"),

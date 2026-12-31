@@ -145,6 +145,16 @@ def is_sheet(text: str) -> bool:
     return bool(t) and not t.startswith("<")
 
 
+def begins(text: str) -> bool:
+    """Whether an answer begins the way a sheet does: its first line (after a code fence's, if any) is a field
+    (``title: …``) or the name of a block (``[bullets]``). A remark in front of something else does not."""
+    if not isinstance(text, str):
+        return False
+    t = _FENCE.sub("", text, count=1) if text.lstrip().startswith("```") else text
+    first = next((ln.strip() for ln in t.split("\n") if ln.strip()), "")
+    return bool(_FIELD.match(first) or _BLOCK.match(first))
+
+
 def _clean(text: str, partial: bool) -> str:
     if not isinstance(text, str):
         return ""

@@ -89,6 +89,27 @@ def test_a_drawing_with_a_remark_in_front_is_still_the_drawing(tmp_path):
     asyncio.run(run())
 
 
+def test_a_sheet_about_html_is_still_a_sheet_and_a_remark_alone_is_no_draft(tmp_path):
+    sheet = "page: content\ntitle: HTML 文档结构\n[bullets]\n<!doctype html> | 声明 HTML5\n<html> | 根元素\n</html> | 结束\n"
+
+    async def run():
+        ep = SheetEndpoint(titles=["HTML 文档结构"])
+        ep.answer = lambda n, title: sheet
+        be = _themed(ep)
+        sess = await be.create_session(str(tmp_path))
+        _, evs = await _turn(be, sess, "讲讲 HTML 的结构")
+        page = _read(tmp_path, "page-1.html")
+        assert evs[-1].type == "turn_complete" and "bk-page" in page and "&lt;!doctype html&gt;" in page
+        assert be._is_sheet(sheet) and be._is_sheet("title: T\n") and be._is_sheet("随便几行字\n- 一\n")
+        assert not be._is_sheet("好的，这是示意图：\n```html\n<!doctype html><html>") and not be._is_sheet("<!doctype html>")
+        await be.close()
+    asyncio.run(run())
+
+    from alicization.harness.canvas import blocks
+    assert blocks.begins("title: T") and blocks.begins("```\n[bullets]\n- a") and blocks.begins("\n\npage: cover\n")
+    assert not blocks.begins("好的，这是示意图：\n") and not blocks.begins("") and not blocks.begins("<!doctype html>")
+
+
 def test_a_failed_turn_is_said_in_the_users_language_whatever_was_put_around_the_request(tmp_path):
     from alicization.harness.canvas.runner import text_lang
     wrapped = "做一个封面\n\n（ユーザーの発話そのまま・音声認識なので表記ゆれあり：我想做几页PPT，先做封面）"

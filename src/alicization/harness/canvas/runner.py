@@ -675,10 +675,17 @@ class CanvasRunnerBackend:
         return {"lang": SHEET_LANG[deck_lang(deck)],
                 "motif": blocks.MOTIFS[zlib.crc32((deck.get("brief") or deck["title"]).encode("utf-8")) % len(blocks.MOTIFS)]}
 
+    def _is_sheet(self, text: str) -> bool:
+        """A content sheet, and not an HTML page? One that begins as a sheet is a sheet whatever it mentions (a
+        page about HTML has ``<html>`` in its lines); anything else with an HTML document in it is that document
+        (a model may put a remark or a fence in front of a drawing)."""
+        if not self.sheets or not blocks.is_sheet(text):
+            return False
+        return blocks.begins(text) or not _OPEN.search(text)
+
     def _document(self, text: str, finish_reason: str | None, deck: dict[str, Any]) -> str:
         """The page in a model's answer: a content sheet laid out by the canvas, or the HTML document it wrote."""
-        # (an HTML document is one wherever it stands in the answer: a model may put a remark or a fence before it)
-        if self.sheets and not _OPEN.search(text or "") and blocks.is_sheet(text or ""):
+        if self._is_sheet(text or ""):
             sheet = blocks.parse(text, partial=finish_reason == "length")   # (cut off: without its unfinished line)
             if not (sheet.title or any(b.items for b in sheet.blocks)):
                 raise ValueError("the page came back empty")
@@ -706,7 +713,9 @@ class CanvasRunnerBackend:
                 return
             text = "".join(parts)
             try:
-                if self.sheets and deck is not None and not _OPEN.search(text) and blocks.is_sheet(text):
+                if deck is not None and self._is_sheet(text):
+                    if not blocks.begins(text):
+                        return                       # (a remark so far: what follows it may be a drawing)
                     sheet = blocks.parse(text, partial=True)
                     if not (sheet.title or any(b.items for b in sheet.blocks)):
                         return                       # nothing to show yet (an empty sheet would be an empty page)
