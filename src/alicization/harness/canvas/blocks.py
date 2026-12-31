@@ -36,7 +36,7 @@ import html
 import math
 import re
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 CSS_FILE = "blocks.css"                  # (under themes/): the stylesheet a rendered sheet needs
 MOTIFS = ("waves", "peaks", "stars", "rings", "dots")
@@ -296,7 +296,7 @@ def _card_cols(n: int, half: bool) -> int:
 def _stat_cols(n: int, half: bool) -> int:
     if half:
         return min(n, 2) or 1
-    return n if n <= 4 else math.ceil(n / 2)
+    return max(1, n if n <= 4 else math.ceil(n / 2))
 
 
 def _upright(b: Block, half: bool) -> bool:
@@ -852,6 +852,8 @@ def render(sheet: Sheet, *, lang: str = "zh-CN", motif: str | None = None) -> st
     """The page of ``sheet``: a whole HTML document with no style and no script of its own. ``motif``: the
     decoration to draw (one of ``MOTIFS``); None draws the one the sheet names, or none."""
     motif = motif if motif in MOTIFS else (sheet.motif if sheet.motif in MOTIFS else None)
+    # a block with nothing in it (its name has come, its lines have not; or the model left it empty) takes no room
+    sheet = replace(sheet, blocks=[b for b in sheet.blocks if b.items])
     if sheet.page == "cover":
         body = _cover(sheet, motif)
     elif sheet.page == "closing":

@@ -48,4 +48,6 @@ def frame_cap(text: str, limit: int | None = None) -> int:
 
 
 def is_short(text: str) -> bool:
-    return spoken_units(text) < SHORT_UNITS
+    """Whether a clause has too few words to carry an emotion safely. Its tags do not make it longer: 「[sigh]嗯，」
+    is as short as 「嗯，」 (a tag takes time to sound, which ``frame_cap`` counts, but gives the model no words)."""
+    return spoken_units(_TAG_RE.sub("", text)) < SHORT_UNITS

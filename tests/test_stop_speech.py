@@ -19,6 +19,13 @@ def test_a_stop_said_to_the_work(text):
     assert it is not None and it.kind == "bare" and not it.speech and "speech" not in it.to_dict()
 
 
+@pytest.mark.parametrize("text", ["别说了，取消任务", "别说了，别查了", "闭嘴，算了", "stop talking, cancel it",
+                                  "黙って、もういい", "别讲了，不用了"])
+def test_a_stop_said_to_the_voice_and_to_the_work_is_not_for_the_voice_alone(text):
+    it = detect_stop(text)
+    assert it is not None and not it.speech
+
+
 def test_a_redirect_keeps_what_follows():
     it = detect_stop("别说了，给我讲讲黄仁勋")
     assert (it.kind, it.rest, it.speech) == ("redirect", "给我讲讲黄仁勋", True)
@@ -56,3 +63,23 @@ def test_a_stop_said_to_the_voice_leaves_the_pages_being_made_alone(tmp_path):
         assert "speech_only" not in r and [t["task_id"] for t in r["tasks"]] == [cid]
         await host.shutdown()
     asyncio.run(run())
+
+
+def test_a_stop_that_ended_work_is_told_with_the_next_reply_whichever_turn_found_it():
+    from types import SimpleNamespace as NS
+
+    from alicization.core.harness_hooks import STOPPED_NOTE, HarnessHooks
+
+    class C(HarnessHooks):
+        def __init__(self):
+            self.harness = NS(ledger=NS(get=lambda tid: NS(title=f"task {tid}")), agent_host=None, user_id="u")
+
+    c = C()
+    c._harness_stop_notes = {"t4": ["a1"], "t6": ["a2", "a1"]}     # (t4's stop was found after its reply was over)
+    r = NS(turn_id="t6", clauses=["x", "y"], extra_items=[])
+    c._harness_note_stopped(r)
+    (at, item), = r.extra_items
+    assert at == 2 and item.role == "notification" and STOPPED_NOTE in item.data["envelope"]
+    assert "a1" in item.data["envelope"] and "a2" in item.data["envelope"] and c._harness_stop_notes == {}
+    c._harness_note_stopped(r)                                     # told once
+    assert len(r.extra_items) == 1

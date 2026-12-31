@@ -93,8 +93,9 @@ class StopIntent:
     kind: str          # bare | redirect
     phrase: str        # the stop word as it was matched (normalised text, e.g. 「停停停」「止めてください」)
     rest: str = ""     # what follows the stop (redirect), normalised text
-    # one of the stop words names the talking (「别说了」「闭嘴」「黙って」「stop talking」): what is to stop is the voice.
-    # 「停停停，别说了」 is said to a voice that will not end, not to the page being made in the background.
+    # one of the stop words names the talking (「别说了」「闭嘴」「黙って」「stop talking」) and none takes a request
+    # back: what is to stop is the voice. 「停停停，别说了」 is said to a voice that will not end, not to the page
+    # being made in the background; 「别说了，取消吧」 is said to both.
     speech: bool = False
 
     def to_dict(self) -> dict[str, Any]:
@@ -117,11 +118,19 @@ def _strip_fillers(s: str) -> str:
 _SPEECH_NAMES = {"闭嘴", "黙って", "shut up"}
 _SPEECH_VERB = re.compile(r"说|說|讲|講|念|播|听|聽|言わなくて|話さなくて|talking")
 _WORK_VERB = re.compile(r"查|找|搜|調べ")
+# words that take a request back: with one of them in it, an utterance is not said to the voice alone
+_WORK_NAMES = {"不用查了", "不用了", "算了", "取消", "調べなくていい", "キャンセル", "いらない", "もういい",
+               "never mind", "cancel", "forget it"}
 
 
-def _names_speech(name: str, matched: str) -> bool:
-    """A stop word that is about the talking: 「别说了」「不想听了」 are, 「别查了」「停」「算了」 are not."""
-    return name in _SPEECH_NAMES or bool(_SPEECH_VERB.search(matched) and not _WORK_VERB.search(matched))
+def _aim(name: str, matched: str) -> str:
+    """What a stop word is said to: "speech" (「别说了」「不想听了」「闭嘴」), "work" (「别查了」「算了」「取消」) or
+    "" for one that names neither (「停」「够了」「stop」)."""
+    if _WORK_VERB.search(matched):
+        return "work"
+    if name in _SPEECH_NAMES or _SPEECH_VERB.search(matched):
+        return "speech"
+    return "work" if name in _WORK_NAMES else ""
 
 
 def _match_stop(s: str) -> tuple[str, int] | None:
@@ -144,14 +153,14 @@ def detect_stop(text: str) -> StopIntent | None:
     if hit is None:
         return None
     name, end = hit
-    speech = _names_speech(name, s[:end])
+    aims = {_aim(name, s[:end])}
     rest = s[end:]
     # more stop words, fillers and bare tails after the first one (「停停，别说了」「ストップ、止めて」「止めてください」)
     while True:
         r = _strip_fillers(rest)
         again = _match_stop(r) if r else None
         if again is not None:
-            speech = speech or _names_speech(again[0], r[: again[1]])
+            aims.add(_aim(again[0], r[: again[1]]))
             rest = r[again[1]:]
             continue
         m = _TAIL_BARE.match(r) if r else None
@@ -161,6 +170,7 @@ def detect_stop(text: str) -> StopIntent | None:
         rest = r
         break
     rest = rest.strip()
+    speech = "speech" in aims and "work" not in aims      # 「停停停，别说了」 is; 「别说了，别查了」「闭嘴，算了」 are not
     phrase = _SEP_RE.sub("", s[: len(s) - len(rest)]) if rest else _SEP_RE.sub("", s)
     if not _SEP_RE.sub("", rest):
         return StopIntent("bare", phrase, speech=speech)

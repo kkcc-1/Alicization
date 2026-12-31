@@ -6,8 +6,10 @@ above all when it speaks before it thinks: the user hears that the work has begu
 controller then hands the user's own words to the page builder itself (core/canvas_hooks.py), which is what the
 call would have carried anyway.
 
-Not a promise: a reply that asks something first, one that only talks about a page ("这一页讲的是…"), and one
-that commits to something the canvas does not do (reading it out, turning a page).
+Not a promise: a reply that asks something first, one that says no anywhere ("我先不改封面了": the guard is for
+a call that was plainly meant, so it lets a doubtful reply pass), one that only talks about a page ("这一页讲的
+是…"), and one that commits to something that is not page work (reading it out, turning to a page, putting the
+canvas away). Words a spoken page command has already acted on are not looked at at all (the caller checks).
 """
 
 from __future__ import annotations
@@ -18,15 +20,16 @@ import unicodedata
 _NOUN = (r"(?:页|頁|封面|幻灯|ppt|画布|畫布|图表|圖表|示意图|示意圖|地图|地圖|表格|目录|目錄"
          r"|ページ|スライド|表紙|図|キャンバス|\bpages?\b|\bslides?\b|\bcover\b|\bdeck\b|\bdiagram\b|\bchart\b|\bcanvas\b)")
 _ASK = re.compile(r"[?？]|(?:吗|嗎|呢|ですか|ますか|でしょうか)[。.!！~～]*$")
+_NOT = re.compile(r"不|别|別|没|沒|未|甭|ない|ません|なく|ずに|\bnot\b|n't|\bnever\b|\bwithout\b|\bno\b")
 _WILL = {
     "zh": re.compile(r"我来|我來|这就|這就|马上|馬上|我先|帮你|幫你|给你|給你|立刻|稍等|我去|等我"),
     "ja": re.compile(r"(?:ます|ますね|ますよ|ましょう|ておきます|ていきます|すぐに|今から|お待ち)"),
     "en": re.compile(r"\b(?:i'll|i will|let me|i'm going to|i am going to|on it|right away|coming up)\b"),
 }
 _MAKE = {
-    "zh": re.compile(r"做|加|补|補|改|画|畫|写|寫|生成|删|刪|换|換|添|调整|調整|更新"),
-    "ja": re.compile(r"作り|作って|作成|追加|足し|直し|描き|書き|変え|消し|入れ"),
-    "en": re.compile(r"\b(?:make|add|draw|write|fix|change|update|create|build|redo|remove|put)\b"),
+    "zh": re.compile(r"做|加|补|補|改|画|畫|写|寫|生成|删|刪|添|调整|調整|更新"),
+    "ja": re.compile(r"作り|作って|作成|追加|足し|直し|描き|書き|変え|消し"),
+    "en": re.compile(r"\b(?:make|add|draw|write|fix|change|update|create|build|redo|remove)\b"),
 }
 _NOUN_RE = re.compile(_NOUN, re.IGNORECASE)
 
@@ -41,7 +44,7 @@ def promised(reply: str, user: str) -> bool:
     """See the module docstring. ``reply``: what was said in this round; ``user``: the words it answers."""
     said = unicodedata.normalize("NFKC", reply or "").strip().lower()
     heard = unicodedata.normalize("NFKC", user or "").strip().lower()
-    if not said or not heard or _ASK.search(said):
+    if not said or not heard or _ASK.search(said) or _NOT.search(said):
         return False
     lang = _lang(said)
     if not (_WILL[lang].search(said) and _MAKE[lang].search(said)):

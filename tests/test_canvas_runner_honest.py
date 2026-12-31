@@ -137,3 +137,26 @@ def test_a_deck_title_with_marks_of_its_own_is_not_marked_twice(tmp_path):
         assert read_manifest(str(tmp_path))["title"] == "《原神》故事"          # (the deck keeps its title)
         await be.close()
     asyncio.run(run())
+
+
+def test_a_change_to_a_page_that_is_not_written_yet_is_still_a_page_the_request_brings(tmp_path):
+    from canvas_fakes import until
+
+    async def run():
+        ep = Endpoint(titles=["一", "二", "三"])
+        ep.hold = {1}
+        be = _runner(ep, concurrency=1)
+        sess = await be.create_session(str(tmp_path))
+        await _turn(be, sess, "三页", wait=False)
+        await until(lambda: ep.kinds() == ["plan", "page-1"])
+        # while page 1 is written: a change to page 2, which is still to be written
+        ep.replan = lambda deck: {"change": [{"file": "page-2.html", "notes": ["新的"]}]}
+        be.enqueue_steer(sess.id, "第二页换个说法")
+        ep.go.set()
+        evs = await _events(be, sess)
+        writes = [e.extra["files"] for e in evs if e.type == "activity" and e.kind == "writes"]
+        assert writes == [["page-2.html"]]                       # (the panel turns to it when it is done)
+        assert ep.kinds() == ["plan", "page-1", "replan", "page-2", "page-3"]       # written once, as asked
+        assert read_manifest(str(tmp_path))["pages"][1]["notes"] == ["新的"]
+        await be.close()
+    asyncio.run(run())

@@ -722,7 +722,10 @@ class HarnessHooks:
         """This turn's stop ended background work (``_harness_check_stop``). The history the model reads says which,
         after the reply: without it a later reply has only the receipt of the task to go by, and has told the
         user that a page stopped seconds before was still being made."""
-        ids = (self.__dict__.get("_harness_stop_notes") or {}).pop(resp.turn_id, None)
+        notes = self.__dict__.get("_harness_stop_notes") or {}
+        # (every stop not told yet: one whose words came in after its own reply was over is told with this one)
+        ids = list(dict.fromkeys(tid for stopped in notes.values() for tid in stopped))
+        notes.clear()
         h = self.harness
         if not ids or h is None:
             return

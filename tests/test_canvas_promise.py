@@ -25,6 +25,10 @@ def test_a_commitment_to_page_work(reply, user):
     ("好呀，我来帮你查一下明天的天气。", "明天天气怎么样？"),                      # work, but not on the canvas
     ("哈哈，谢谢夸奖！", "这页做得真好。"),
     ("", "做第三页。"), ("好，我来做。", ""),
+    ("好的，我先不改封面了。", "别改封面了。"),                                     # says no
+    ("好的，这就帮你换到下一页。", "下一页。"),                                     # turning a page is not making one
+    ("Sure, I'll put the slide away.", "hide the slide"),
+    ("わかりました、表紙は変えません。", "表紙はそのままで。"),
     ("そのページは光合成の説明です。", "このページは何？"),
     ("That page is about the moons.", "what's on this page?"),
 ])
@@ -43,7 +47,9 @@ class _Controller(CanvasHooks):
     def __init__(self, heard, board=None, state="done"):
         self.logged = []
         self.session = NS(log=lambda kind, **kw: self.logged.append((kind, kw)))
-        self.harness = NS(canvas_on=True, canvas_session=NS(shown=lambda: board))
+        self.commands = {}                                           # turn id -> what a spoken command did
+        self.harness = NS(canvas_on=True, canvas_session=NS(
+            shown=lambda: board, command_of=self.commands.get))
         self._harness_user_transcript_state = lambda turn_id: (state, heard)
 
 
@@ -76,3 +82,16 @@ def test_the_users_words_are_handed_over_when_the_reply_only_said_so():
     assert _Controller("做第三页。", state="pending")._canvas_promised_call(_resp("好呀，这就做第三页。"), none) is None
     c.harness.canvas_on = False
     assert c._canvas_promised_call(_resp("好呀，这就做第三页。"), none) is None
+
+    # a spoken page command has acted on these words: her "I'll take it out" confirms that, and is no call
+    c = _Controller("删掉这一页。", board=NS(task_ids=["task-1"]))
+    assert c._canvas_promised_call(_resp("好的，我这就帮你删掉这一页。"), none) is None      # (the words are a command)
+    c = _Controller("把刚才那页的标题改一下。", board=NS(task_ids=["task-1"]))
+    c.commands["t3"] = {"action": "page", "note": "turned"}
+    assert c._canvas_promised_call(_resp("好的，我这就改标题那一页。"), none) is None        # (a command acted this turn)
+    c = _Controller("把刚才那页的标题改一下。", board=NS(task_ids=["task-1"]))
+    assert c._canvas_promised_call(_resp("好的，我这就改标题那一页。"), none) is not None
+    # a response that has no harness state is left alone
+    r = _resp("好呀，这就做第三页。")
+    r.harness = None
+    assert _Controller("做第三页。")._canvas_promised_call(r, none) is None

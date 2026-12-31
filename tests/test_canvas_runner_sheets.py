@@ -75,6 +75,37 @@ def test_a_drawing_is_still_a_whole_page_and_an_empty_sheet_is_no_page(tmp_path)
     asyncio.run(run())
 
 
+def test_a_drawing_with_a_remark_in_front_is_still_the_drawing(tmp_path):
+    async def run():
+        ep = SheetEndpoint(titles=["示意图"])
+        ep.answer = lambda n, title: "好的，这是示意图：\n```html\n" + HTML.format(t=title, mark="drawn") + "\n```"
+        be = _themed(ep)
+        sess = await be.create_session(str(tmp_path))
+        _, evs = await _turn(be, sess, "画一张")
+        page = _read(tmp_path, "page-1.html")
+        assert page.startswith("<!doctype html>") and "<h1 data-step='1'>示意图</h1>" in page
+        assert "bk-page" not in page and "好的" not in page and evs[-1].type == "turn_complete"
+        await be.close()
+    asyncio.run(run())
+
+
+def test_a_failed_turn_is_said_in_the_users_language_whatever_was_put_around_the_request(tmp_path):
+    from alicization.harness.canvas.runner import text_lang
+    wrapped = "做一个封面\n\n（ユーザーの発話そのまま・音声認識なので表記ゆれあり：我想做几页PPT，先做封面）"
+    assert text_lang(wrapped) == "zh" and text_lang("make a cover\n\n（ユーザーの発話そのまま・音声認識なので表記ゆれあり：a cover please）") == "en"
+    assert text_lang("表紙を作って") == "ja"
+
+    async def run():
+        ep = SheetEndpoint(titles=["封面"])
+        ep.fail = {1}
+        be = _themed(ep)
+        sess = await be.create_session(str(tmp_path))
+        _, evs = await _turn(be, sess, wrapped)
+        assert evs[-1].type == "turn_error" and evs[-1].error.startswith("这次没做成")
+        await be.close()
+    asyncio.run(run())
+
+
 def test_a_stylesheet_of_ones_own_has_no_layouts_so_pages_stay_html(tmp_path):
     async def run():
         css = tmp_path / "mine.css"

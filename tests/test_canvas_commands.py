@@ -554,16 +554,34 @@ def test_the_screen_turns_once_to_the_page_a_request_brings(tmp_path):
         cs.tick()
         assert views(cs) == []
 
-        # the page builder says which page a request writes again: the one they are on -> they see it change, no turn
+        # the page builder says which pages a request writes again. They are on one of them: they see it change
+        # where they are, and the panel stays
         look(2)
         cs.follow(cid)
-        cs.on_writes(cid, ["page-3.html"])
+        cs.on_writes(cid, ["page-1.html", "page-3.html"])
+        write(os.path.join(d, "page-1.html"), PAGE.format(title="一", body="<p>改过</p>"))
         write(os.path.join(d, "page-3.html"), PAGE.format(title="三", body="<p>改过</p>"))
-        await until(lambda: b.pages[2].rev > 1)
+        await until(lambda: b.pages[0].rev > 1 and b.pages[2].rev > 1)
         cs.tick()
         assert views(cs) == []
+        # they are on another page: the panel turns to the written page the request changes, not to a new one
+        look(0)
+        views(cs)
+        cs.follow(cid)
+        cs.on_writes(cid, ["page-2.html"])
+        cs.tick()
+        assert views(cs) == []                                   # not written again yet
+        write(os.path.join(d, "page-2.html"), PAGE.format(title="二", body="<p>改过</p>"))
+        await until(lambda: b.pages[1].rev > 1)
+        cs.tick()
+        assert views(cs) == [{"canvas_id": cid, "reason": "follow", "page": 1, "visible": True}]
+        # a request that brings nothing turns nothing
+        cs.follow(cid)
+        cs.on_writes(cid, [])
+        cs.tick()
+        assert views(cs) == [] and cs._follow is None
 
-        # a walkthrough of the canvas, or a wait that outlasts the request, turns nothing
+        # a wait that outlasts the request turns nothing
         cs.follow(cid)
         rt.clock = lambda t=rt.clock(): t + 10_000.0
         add(4, "四")

@@ -220,7 +220,13 @@ def _dicts(v: Any) -> list[dict[str, Any]]:
     return [x for x in v if isinstance(x, dict)] if isinstance(v, list) else []
 
 
+# what the host puts around a request for the agent (harness/builtin/agents.py), in Japanese whatever the user speaks
+_WRAPPED = re.compile(r"（直近のユーザー発話の文脈：|（ユーザーの発話そのまま・音声認識なので表記ゆれあり：")
+
+
 def text_lang(text: str) -> str:
+    """The language of a request, by the user's own words in it (not by what was put around them)."""
+    text = _WRAPPED.sub("", text or "")
     return "ja" if _KANA.search(text) else "zh" if _HAN.search(text) else "en"
 
 
@@ -315,6 +321,7 @@ class CanvasRunnerBackend:
         self.theme_vars: str | None = (getattr(theme, "vars_css", "") or None) if self.theme_css else None
         self.theme_guide: str = (getattr(theme, "guide", "") or "") if self.theme_css else ""
         self.sheets: bool = bool(self.theme_css) and bool(getattr(theme, "sheets", False))
+        self._touched: set[Any] = set()     # pages still to be written that the request just read asks to change
         self._drafts = itertools.count(1)            # drafts are numbered across pages and turns: a later one is newer
         given = raw if isinstance(raw, dict) else {}
         self._page_kw: dict[str, Any] = {} if "max_tokens" in given else {"max_tokens": PAGE_TOKENS}
@@ -447,9 +454,11 @@ class CanvasRunnerBackend:
                     job.rewrite |= rewrite
                     self._put(job, d, MANIFEST, _manifest_json(deck))
                     listed = [p["file"] for p in deck["pages"]]
+                    brings = [f for f in listed if f in again or f in self._touched]
                     todo = [f for f in listed if f in todo or f in again]
-                    # the pages this request brings (new ones, written ones it changes), in the deck's order
-                    self._emit(s, "activity", job, kind="writes", extra={"files": [f for f in listed if f in again]})
+                    # the pages this request brings (new ones, ones it changes, written or still to be), in the
+                    # deck's order
+                    self._emit(s, "activity", job, kind="writes", extra={"files": brings})
                 if not todo:
                     if s.inbox:
                         continue                     # (it came while the model was asked about the one before)
@@ -487,7 +496,9 @@ class CanvasRunnerBackend:
                 s.job = None
                 s.inbox.clear()
                 # what the user reads is a plain sentence in their language; the error itself is the detail
-                self._emit(s, "turn_error", job, error=SUMMARY[text_lang(text)]["failed"],
+                known = read_manifest(d)             # (a deck that exists says what language its user reads)
+                lang = deck_lang(known) if known and known.get("pages") else text_lang(text)
+                self._emit(s, "turn_error", job, error=SUMMARY[lang]["failed"],
                            detail=f"{type(exc).__name__}: {exc}"[:300])
 
     async def _ask_json(self, msgs: list[dict[str, Any]]) -> Any:
@@ -531,7 +542,9 @@ class CanvasRunnerBackend:
                f"The request:\n{_numbered(requests)}")
         d = await self._ask_json([{"role": "system", "content": REPLAN_SYSTEM.format(max_pages=self.max_pages)},
                                   {"role": "user", "content": ask}])
+        self._touched = set()
         if isinstance(d, dict) and "pages" not in d:
+            self._touched = {c.get("file") for c in _dicts(d.get("change")) if c.get("file") in todo}
             return self._changed(deck, d, fixed, todo, directory)
         # (the whole page list, as this question was first asked: still read)
         rows = _page_rows(d)
@@ -664,9 +677,10 @@ class CanvasRunnerBackend:
 
     def _document(self, text: str, finish_reason: str | None, deck: dict[str, Any]) -> str:
         """The page in a model's answer: a content sheet laid out by the canvas, or the HTML document it wrote."""
-        if self.sheets and blocks.is_sheet(text or ""):
+        # (an HTML document is one wherever it stands in the answer: a model may put a remark or a fence before it)
+        if self.sheets and not _OPEN.search(text or "") and blocks.is_sheet(text or ""):
             sheet = blocks.parse(text, partial=finish_reason == "length")   # (cut off: without its unfinished line)
-            if not (sheet.title or sheet.blocks):
+            if not (sheet.title or any(b.items for b in sheet.blocks)):
                 raise ValueError("the page came back empty")
             return blocks.render(sheet, **self._sheet_look(deck))
         return page_html(text, finish_reason)
@@ -691,12 +705,16 @@ class CanvasRunnerBackend:
             if now - sent["at"] < DRAFT_EVERY_S or job.cancelled:
                 return
             text = "".join(parts)
-            if self.sheets and deck is not None and blocks.is_sheet(text):
-                sheet = blocks.parse(text, partial=True)
-                if not (sheet.title or sheet.blocks):
-                    return                           # nothing to show yet (an empty sheet would be an empty page)
-                text = blocks.render(sheet, **self._sheet_look(deck))
-            doc = render_draft(text, theme=self.theme_css, palette=self.theme_vars)
+            try:
+                if self.sheets and deck is not None and not _OPEN.search(text) and blocks.is_sheet(text):
+                    sheet = blocks.parse(text, partial=True)
+                    if not (sheet.title or any(b.items for b in sheet.blocks)):
+                        return                       # nothing to show yet (an empty sheet would be an empty page)
+                    text = blocks.render(sheet, **self._sheet_look(deck))
+                doc = render_draft(text, theme=self.theme_css, palette=self.theme_vars)
+            except Exception:  # noqa: BLE001 - a draft is a courtesy: one that cannot be made never costs the page
+                log.exception("canvas runner: no draft of %s at %d characters", page["file"], len(text))
+                return
             if doc is None or doc == sent["doc"]:
                 return
             sent.update(at=now, doc=doc)

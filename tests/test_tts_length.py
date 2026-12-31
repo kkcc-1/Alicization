@@ -49,3 +49,9 @@ def test_the_first_fragment_is_never_a_bare_interjection():
 def test_the_first_fragment_is_still_cut_early_when_it_says_something():
     assert fragments([("没问题呀，我这就去做，", 8), ("稍等。", 2)])[0] == "没问题呀，"
     assert fragments([("好嘞好嘞，马上就来。", 8)]) == ["好嘞好嘞，", "马上就来。"]
+
+
+def test_a_tag_does_not_make_a_clause_long_enough_for_an_emotion():
+    from alicization.tts.length import frame_cap, is_short
+    assert is_short("[laugh]哈哈对，") and is_short("(sighing)嗯，") and not is_short("[laugh]这个主意真不错，")
+    assert frame_cap("[laugh]哈哈对，") > frame_cap("哈哈对，")                  # ... but it is given time to sound

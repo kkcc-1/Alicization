@@ -140,8 +140,9 @@ DECORATED = """<!doctype html><html lang="zh"><head><meta charset="utf-8"><title
 </main></body></html>"""
 
 
-@pytest.mark.parametrize("mark", ['aria-hidden="true"', ""])
-def test_a_decoration_that_falls_into_the_flow_does_not_push_the_words_off_the_sheet(site, tmp_path, mark):
+# (marked and without the bridge: the stylesheet alone has to keep it out, as it does in a draft, which has no script)
+@pytest.mark.parametrize("mark, bridge", [('aria-hidden="true"', False), ('aria-hidden="true"', True), ("", True)])
+def test_a_decoration_that_falls_into_the_flow_does_not_push_the_words_off_the_sheet(site, tmp_path, mark, bridge):
     """The page's own rule puts its second full-size drawing back into the flow (seen live: a page of background
     and nothing else). Marked as decoration, the stylesheet keeps it out; unmarked, the page bridge does."""
     import time
@@ -150,7 +151,7 @@ def test_a_decoration_that_falls_into_the_flow_does_not_push_the_words_off_the_s
     from alicization.harness.canvas.theme import load_theme
     from canvas_browser import Browser
     t = load_theme("default")
-    (tmp_path / "p.html").write_text(render_page(DECORATED % {"mark": mark}, theme=t.css, palette=t.vars_css, bridge=True),
+    (tmp_path / "p.html").write_text(render_page(DECORATED % {"mark": mark}, theme=t.css, palette=t.vars_css, bridge=bridge),
                                      encoding="utf-8")
     try:
         b = Browser(str(tmp_path / "profile"), width=1280, height=720)

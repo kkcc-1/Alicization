@@ -4210,11 +4210,13 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
                         return "tools"
                     if item.usage:
                         await self._emit("response.usage", response_id=resp.response_id, usage=item.usage)
-                    if self.harness is not None:
-                        self._harness_note_cut_call(resp, item)
-                        self._harness_note_stopped(resp)
                     if self.harness is not None and self._harness_take_calls(resp, cont, item):
                         return "tools"
+                    if self.harness is not None:
+                        # (after the round's calls, also one made in her place: a note never stands between a
+                        # reply and its call, and a cut call that was made after all is not said to be lost)
+                        self._harness_note_cut_call(resp, item)
+                        self._harness_note_stopped(resp)
                     has_user_input = (
                         cont is not None
                         or bool((item.transcript or "").strip())

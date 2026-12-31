@@ -303,3 +303,13 @@ def test_what_a_model_writes_on_the_line_of_a_block_name_or_after_a_heading_is_n
     # a caption stays a caption when the block has lines of its own
     t = blocks.parse("title: t\n[bars] 直径（千公里）\n木星 | 139.8\n")
     assert t.blocks[0].head == ["直径（千公里）"] and len(t.blocks[0].items) == 1
+
+
+def test_a_block_whose_lines_have_not_come_yet_takes_no_room_and_breaks_nothing():
+    for kind in blocks.KINDS:
+        for page in blocks.PAGES:
+            for partial in (True, False):
+                doc = blocks.render(blocks.parse(f"page: {page}\ntitle: T\n[{kind}]\n", partial=partial), motif="stars")
+                assert ">T</h1>" in doc and f"bk-is-{kind}" not in doc, (kind, page, partial)
+    # ... and the page is whole as soon as the first line of the block is
+    assert "bk-is-stats" in blocks.render(blocks.parse("title: T\n[stats]\n12,742 km | Earth\n", partial=True))

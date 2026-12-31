@@ -374,6 +374,10 @@ class CanvasSession:
             log.info("canvas command turn=%s %s", turn_id, out.get("note"))
         return out
 
+    def command_of(self, turn_id: str) -> dict[str, Any] | None:
+        """What a spoken command did in this turn (``on_command``'s answer for it), or None. Looks, does nothing."""
+        return self._turns.get(turn_id)
+
     def _run_command(self, turn_id: str, cmd: CanvasCommand | None) -> dict[str, Any] | None:
         if cmd is None:
             return None
