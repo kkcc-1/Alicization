@@ -19,8 +19,9 @@
 > Windows x64 安装包未签名，Live 需要 24 GB 级 NVIDIA 显卡和约 45 GB 可用空间。Mac 版适用于 Apple 芯片和 macOS 15 及以上，临时签名，未经 Apple 公证。两端使用不同的本机语音引擎。请自备 DeepSeek API 密钥，对话文字会发给 DeepSeek。电脑操作需另装并登录 Codex，授权后可能将屏幕内容发给模型。
 
 > **2026-12-17 · 最新特性 · 纯 Training-Free 边想边说（Think-While-Speaking）**
-> ALICE 现已在本地纯开源推理引擎上支持 **零训练、零额外显存的边想边说（TWS）**——单模型复用 KV Prefix Cache 实现思考流与说话流并行重叠，无需微调权重或定制引擎补丁。该能力同时覆盖两套本地架构：**原生 Audio LLM**（`fishaudio/realtime1-mini-thinker` · `vLLM-Omni`，并已补齐原生单流脑 `realtime1`）与 **ASR + 文本级联**（`Qwen3-ASR-1.7B` → `Qwen3.8-27B` · `vLLM`）；两套架构均在原生单流基线之外提供 **`Think-First`（先想一小段再边想边说）** 与 **`Speak-First`（动态先开口超低首音）** 两种实时可切换模式。
-> 👉 **[查看边想边说完整方案、对比可视化与 779 题正式评测结果 →](docs/THINK_WHILE_SPEAKING_ZH.md)**
+> ALICE 在本地纯开源推理引擎上支持 **零训练的边想边说（TWS）**：单模型复用 KV Prefix Cache，不占额外显存，不需要微调权重或定制引擎补丁。两套本地架构都支持：**原生 Audio LLM**（`fishaudio/realtime1-mini-thinker` · `vLLM-Omni`）与 **ASR + 文本级联**（`Qwen3-ASR-1.7B` → `Qwen3.8-27B` · `vLLM`）。TWS **默认关闭**，用 `START_TWS=1 bash scripts/deploy_rtx5090.sh start` 打开，共两档：**Speak-First 120**（默认 TWS 档）和 **Think-First 240**。
+> 受控评测覆盖 6,908 道离线音频题、1,225 段实时 Full-Duplex-Bench v1.0/v1.5 和 100 个 Full-Duplex-Bench v3.0 工具调用场景。Think-First 240 把离线 p90 首响压低 28–61%。在 Qwen3.8 级联上，实时打断判定响应从 67.5% 升到 87.0%（响应延迟 2.40 s → 0.86 s），附和后恢复率则有所下降。Speak-First 120 中位首响 0.364–0.380 s，代价是准确率和指令格式下降。工具调用上，Think-First 240 与 Serial-Think 持平，Speak-First 240 完成任务更慢。
+> 👉 **[查看边想边说方案设计、完整结果与取舍 →](docs/THINK_WHILE_SPEAKING_ZH.md)**
 
 ## <picture><img src="docs/assets/readme/navigation/section-voice.svg" width="36" align="top" alt=""></picture>全场景语音系统
 

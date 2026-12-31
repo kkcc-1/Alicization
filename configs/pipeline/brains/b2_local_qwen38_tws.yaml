@@ -1,6 +1,8 @@
 # B2-TWS: ASR text -> Qwen3.8-27B on local vLLM with Training-Free Think-While-Speaking.
 # Reuses the existing local vLLM server on :18882 (--enable-prefix-caching) with zero extra VRAM.
-# Uses /v1/completions with deterministic ChatML so F (<think>) and A forks share 95%+ KV prefix cache.
+# Uses /v1/completions with deterministic ChatML so F (<think>) and A forks share one KV prefix (vLLM APC).
+# The server-side hit rate depends on prompt length vs. the KV block size: cold-cache audits measured about
+# 14-17% on short ASR-text turns. Evaluated settings differ from this product default: see configs/eval/.
 name: b2_local_qwen38_tws
 mode: cascade
 server:
@@ -25,18 +27,19 @@ asr:
   socket: null                # W1a ASR worker (BRAIN_ASR_SOCKET); requests may carry user_text instead
 normalize: true
 max_concurrency: 8
+max_tokens_floor: 2048
 stop: ["\n\n\n"]
 warmup: false
 
 tws:
   enabled: true
   protocol: vllm_completions
-  mid_style: user_turn
+  mid_style: inline_think     # aligned with b5_realtime1_thinker_tws
   tool_format: qwen3_coder
   think_mode: auto            # skip <think> for short greetings; think-while-speaking on real queries
   first_segment: think_first
-  first_think_tokens: 120
-  think_first_tokens: 180
+  first_think_tokens: 240        # Think-First 240 tier: first_think_tokens 240 / think_first_tokens 320
+  think_first_tokens: 320
   pace_tokens: 64
   pace_max_tokens: 112
   max_think_tokens: 1536
@@ -47,7 +50,7 @@ tws:
   first_min_segment_tokens: 8
   min_segment_tokens: 16
   max_segment_tokens: 28
-  max_continuation_tokens: 256
+  max_continuation_tokens: 512
   emit_min_chars: 8
   comma_min_chars: 16
   spoken_v2: true
@@ -55,4 +58,3 @@ tws:
   f_temperature: 0.6
   a_temperature: 0.3
   content_gate: false         # opt-in mid-thought verification (adds 1-2 single-token probes)
-  correct_said: false         # opt-in post-think conflict check + 1-sentence correction

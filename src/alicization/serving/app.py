@@ -1033,7 +1033,8 @@ def create_app(config_path: str) -> FastAPI:
         danmaku_tokens_t = time.monotonic()
         # with a registry the reply worker comes from the session's brain pool (connected in the try block)
         und = UnderstandClient(socks["understand_main"]) if brains is None else None
-        ov, tts = UnderstandClient(socks["understand_overlap"]), TtsClient(socks["tts"])
+        ov = UnderstandClient(socks["understand_overlap"]) if socks.get("understand_overlap") else None
+        tts = TtsClient(socks["tts"])
         # optional second voice for Chinese / English replies (the Japanese voice cannot read them)
         tts_multi = TtsClient(socks["tts_multilingual"]) if socks.get("tts_multilingual") else None
         ctl: DuplexController | None = None
@@ -1042,7 +1043,9 @@ def create_app(config_path: str) -> FastAPI:
                 await und.connect()
             else:
                 und = await desk.connect_default()
-            await ov.connect(); await tts.connect()
+            if ov is not None:
+                await ov.connect()
+            await tts.connect()
             if tts_multi is not None:
                 try:
                     await tts_multi.connect(retries=3)

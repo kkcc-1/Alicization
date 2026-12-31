@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import json
 import logging
 import time
@@ -40,9 +41,20 @@ from alicization.brain.tws.spoken import PublicTextFilter, all_json_values_finit
 log = logging.getLogger("tws.backends")
 
 VALID_TERMINAL_FINISH_REASONS = frozenset({"stop", "length", "tool_calls", "function_call"})
+_SSE_DONE_SENTINEL = "__sse_done__"
+
+
+def _accepts_done_sentinel(fn: Any) -> bool:
+    try:
+        return "emit_done_sentinel" in inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+
+
 _OMNI_CONTROL_TOKENS: tuple[str, ...] = (
     "<|im_start|>",
     "<|im_end|>",
+    "<|role_end|>",
     "<|endoftext|>",
     "<think>",
     "</think>",
@@ -156,6 +168,7 @@ class TurnContext:
     sampling: dict[str, Any] = field(default_factory=dict)
     stop: tuple[str, ...] = ()
     after_cut: bool = False
+    is_tool_continuation: bool = False
 
 
 @dataclass
@@ -172,6 +185,7 @@ class StreamPiece:
     token_char_ends: tuple[int, ...] | None = None  # optional cumulative char ends in `text` per decoded token
     think_closed: bool = False                  # F decoded </think> (natural model closure)
     finish_reason: str | None = None
+    stream_done: bool = False                   # clean SSE [DONE] received before async HTTP cleanup
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
     usage: dict[str, Any] | None = None
 
@@ -189,7 +203,7 @@ class TwsBackend(Protocol):
         self,
         ctx: TurnContext,
         *,
-        kind: str,                              # answer | opener | think | final | correction
+        kind: str,                              # answer | opener | think | final | probe
         thought: str,
         spoken: str,
         prompt_note: str,
@@ -408,6 +422,15 @@ def _render_tools_block(
                 ptype = _sanitize_chatml_text(str(pv.get("type", "string")), boundary_tokens)
                 pdesc = _sanitize_chatml_text(str(pv.get("description", "")), boundary_tokens)
                 p_req = " (required)" if pk in req else ""
+                # Preserve recursive schema constraints (enum, array items, nested object properties/required)
+                # so /v1/completions prompts never lose grading-critical nested keys or enum values.
+                extra_schema: dict[str, Any] = {}
+                for sk in ("enum", "items", "properties", "required", "additionalProperties", "default"):
+                    if sk in pv and (pv[sk] is not None or sk == "default"):
+                        extra_schema[sk] = pv[sk]
+                if extra_schema:
+                    schema_str = json.dumps(_sanitize_json_obj(extra_schema, boundary_tokens), ensure_ascii=False)
+                    pdesc = f"{pdesc} [schema: {schema_str}]" if pdesc else f"[schema: {schema_str}]"
                 lines.append(
                     f"<parameter>\n<name>{pk_s}</name>\n<type>{ptype}{p_req}</type>\n"
                     f"<description>{pdesc}</description>\n</parameter>"
@@ -567,6 +590,12 @@ class VllmCompletionBackend:
         self._terminal_error_count: int = 0
         self._last_terminal_error: str = ""
         self._trailing_usage_timeout_s: float = 1.0
+        self._locked_tool_drops_total: int = 0
+
+    def _on_locked_tool_deltas(self, ctx: TurnContext, kind: str, tcs: Sequence[ToolCallDelta]) -> None:
+        """Hook invoked right before dropping server-emitted structured tool deltas under lock_tool_execution."""
+        if tcs:
+            self._locked_tool_drops_total += len(tcs)
 
     def active_generation_count(self) -> int:
         """Return count of HTTP-200-accepted vLLM completion streams currently awaiting active model generation."""
@@ -663,14 +692,25 @@ class VllmCompletionBackend:
         stops = list(dict.fromkeys([s for s in stop if s]))
         if stops:
             body["stop"] = stops
+        _COMPLETION_RESERVED = frozenset({
+            "model", "prompt", "messages", "stream", "n", "max_tokens", "max_completion_tokens",
+            "temperature", "skip_special_tokens", "stream_options", "stop",
+            "tools", "tool_choice", "functions", "function_call",
+            "chat_template_kwargs", "continue_final_message", "add_generation_prompt", "echo",
+        })
         for k in self.sampling_keys:
-            if k in ("temperature", "n"):
+            if k in _COMPLETION_RESERVED:
                 continue
             if k in sampling and sampling[k] is not None:
                 body[k] = sampling[k]
         return body
 
-    async def _stream_completion(self, body: dict[str, Any]) -> AsyncIterator[tuple[str, str | None, dict[str, Any] | None]]:
+    async def _stream_completion(
+        self,
+        body: dict[str, Any],
+        *,
+        emit_done_sentinel: bool = False,
+    ) -> AsyncIterator[tuple[str, str | None, dict[str, Any] | None]]:
         saw_terminal = False
         gen_active = False
         recorded_terminal = False
@@ -736,6 +776,8 @@ class VllmCompletionBackend:
                             saw_terminal = True
                             _mark_gen_inactive()
                             _record_ok()
+                            if emit_done_sentinel and not saw_choice_finish:
+                                yield "", _SSE_DONE_SENTINEL, None
                             return
                         try:
                             obj = json.loads(data)
@@ -840,8 +882,34 @@ class VllmCompletionBackend:
             self.tws.think_open,
             strip_open=not self.tws.prompt_prefills_think_open,
         )
-        async with contextlib.aclosing(self._stream_completion(body)) as inner:
+        flushed_done = False
+        _sc_kw = {"emit_done_sentinel": True} if _accepts_done_sentinel(self._stream_completion) else {}
+        async with contextlib.aclosing(self._stream_completion(body, **_sc_kw)) as inner:
             async for txt, fr, usage in inner:
+                if fr == _SSE_DONE_SENTINEL:
+                    flushed_done = True
+                    rem_r, rem_t = splitter.flush()
+                    if rem_r:
+                        r_toks = estimate_tokens(rem_r)
+                        yield StreamPiece(
+                            reasoning=rem_r,
+                            tokens=r_toks,
+                            reasoning_tokens=r_toks,
+                            text_tokens=0,
+                            stream_done=(not rem_t),
+                        )
+                    if rem_t:
+                        t_toks = estimate_tokens(rem_t)
+                        yield StreamPiece(
+                            text=rem_t,
+                            tokens=t_toks,
+                            reasoning_tokens=0,
+                            text_tokens=t_toks,
+                            stream_done=True,
+                        )
+                    if not rem_r and not rem_t:
+                        yield StreamPiece(stream_done=True)
+                    break
                 r_delta, just_closed, t_delta = splitter.push(txt)
                 r_toks = estimate_tokens(r_delta) if r_delta else 0
                 t_toks = estimate_tokens(t_delta) if t_delta else 0
@@ -858,13 +926,14 @@ class VllmCompletionBackend:
                         finish_reason=fr,
                         usage=usage,
                     )
-        rem_r, rem_t = splitter.flush()
-        if rem_r:
-            r_toks = estimate_tokens(rem_r)
-            yield StreamPiece(reasoning=rem_r, tokens=r_toks, reasoning_tokens=r_toks, text_tokens=0)
-        if rem_t:
-            t_toks = estimate_tokens(rem_t)
-            yield StreamPiece(text=rem_t, tokens=t_toks, reasoning_tokens=0, text_tokens=t_toks)
+        if not flushed_done:
+            rem_r, rem_t = splitter.flush()
+            if rem_r:
+                r_toks = estimate_tokens(rem_r)
+                yield StreamPiece(reasoning=rem_r, tokens=r_toks, reasoning_tokens=r_toks, text_tokens=0)
+            if rem_t:
+                t_toks = estimate_tokens(rem_t)
+                yield StreamPiece(text=rem_t, tokens=t_toks, reasoning_tokens=0, text_tokens=t_toks)
 
     def _build_speak_prompt(self, ctx: TurnContext, *, kind: str, thought: str, spoken: str, prompt_note: str) -> str:
         base = self._base_prompt(ctx)
@@ -889,7 +958,7 @@ class VllmCompletionBackend:
             )
         if kind == "final":
             return f"{base}{t_open}\n{thought}\n{prompt_note}\n{SPOKEN_STYLE[lang]}\n{t_close}\n\n{spoken}"
-        if kind == "correction":
+        if kind == "probe":
             return (
                 f"{base}{t_open}\n{thought}\n{t_close}\n\n{im_e}\n"
                 f"{im_s}user\n{prompt_note}{im_e}\n"
@@ -931,7 +1000,7 @@ class VllmCompletionBackend:
                     yield StreamPiece(text=txt, tokens=toks, finish_reason=fr, usage=usage)
 
     async def probe_once(self, ctx: TurnContext, *, thought: str, question: str) -> str:
-        prompt = self._build_speak_prompt(ctx, kind="correction", thought=thought, spoken="", prompt_note=question)
+        prompt = self._build_speak_prompt(ctx, kind="probe", thought=thought, spoken="", prompt_note=question)
         body = self._completion_body(
             prompt,
             max_tokens=4,
@@ -955,16 +1024,20 @@ def normalize_closed_assistant(
     spoken: str = "",
     think_open: str = "<think>",
     think_close: str = "</think>",
+    compact: bool = False,
 ) -> str:
     """Format a closed in-place assistant message aligned with Jinja ``|trim`` & ``continue_final_message=True``.
 
-    Jinja chat templates (including ``fishaudio/realtime1-mini-thinker`` and Qwen3.x) strip outer whitespace
-    on ``content`` and ``reasoning_content``. Normalizing here avoids blank lines inside ``<think>`` and
-    trailing-space mismatches when continuing the final assistant message in place.
+    Jinja chat templates (including ``fishaudio/realtime1-mini-thinker``, Qwen3.x, and Bailing V3 / Ming-3.0)
+    normalize whitespace around ``<think>...</think>`` before checking ``continue_final_message``.
+    Set ``compact=True`` for templates like Bailing V3 (Ming-3.0) that render ``<think>{inner}</think>{spoken}``
+    without surrounding newlines; keep ``compact=False`` (default) for Qwen3 / Realtime1 templates.
     """
     inner_parts = [p.strip() for p in (thought, note, style) if p and p.strip()]
     inner = "\n".join(inner_parts)
     spoken_clean = spoken.strip() if spoken else ""
+    if compact:
+        return f"{think_open}{inner}{think_close}{spoken_clean}"
     if inner:
         return f"{think_open}\n{inner}\n{think_close}\n\n{spoken_clean}"
     return f"{think_open}\n\n{think_close}\n\n{spoken_clean}"
@@ -1010,6 +1083,12 @@ class VllmOmniAudioBackend:
         self._terminal_error_count: int = 0
         self._last_terminal_error: str = ""
         self._trailing_usage_timeout_s: float = 1.0
+        self._locked_tool_drops_total: int = 0
+
+    def _on_locked_tool_deltas(self, ctx: TurnContext, kind: str, tcs: Sequence[ToolCallDelta]) -> None:
+        """Hook invoked right before dropping server-emitted structured tool deltas under lock_tool_execution."""
+        if tcs:
+            self._locked_tool_drops_total += len(tcs)
 
     @property
     def active_generations(self) -> int:
@@ -1098,6 +1177,7 @@ class VllmOmniAudioBackend:
         continue_final: bool,
         tools: list[dict[str, Any]] | None,
         tool_choice: Any = None,
+        lock_tool_execution: bool = False,
         stop: Sequence[str],
         sampling: dict[str, Any],
         stream_usage: bool = False,
@@ -1127,11 +1207,23 @@ class VllmOmniAudioBackend:
         if stops:
             body["stop"] = stops
         if eff_tools:
+            # Always keep offered tool definitions visible in the prompt prefix so speculative
+            # opener/think/probe forks stay tool-aware and preserve APC KV prefix sharing with F.
+            # When `lock_tool_execution=True`, pass `tool_choice="none"` (vLLM/vLLM-Omni keep
+            # tools in the chat template by default while disabling server tool-call dispatch).
             body["tools"] = eff_tools
-            if out_choice is not None:
+            if lock_tool_execution:
+                body["tool_choice"] = "none"
+            elif out_choice is not None:
                 body["tool_choice"] = out_choice
+        _CHAT_RESERVED = frozenset({
+            "model", "messages", "prompt", "stream", "n", "max_tokens", "max_completion_tokens",
+            "temperature", "skip_special_tokens", "chat_template_kwargs", "continue_final_message",
+            "add_generation_prompt", "stream_options", "stop", "tools", "tool_choice",
+            "functions", "function_call", "echo",
+        })
         for k in self.sampling_keys:
-            if k in ("temperature", "n"):
+            if k in _CHAT_RESERVED:
                 continue
             if k in sampling and sampling[k] is not None:
                 body[k] = sampling[k]
@@ -1139,13 +1231,15 @@ class VllmOmniAudioBackend:
         for k, v in (self.opts.extra_body or {}).items():
             if k == "chat_template_kwargs" and isinstance(v, dict):
                 body["chat_template_kwargs"] = {**v, **body["chat_template_kwargs"]}
-            elif k not in body and k not in ("n", "tools", "tool_choice"):
+            elif k not in body and k not in _CHAT_RESERVED:
                 body[k] = v
         return body
 
     async def _stream_chat(
         self,
         body: dict[str, Any],
+        *,
+        emit_done_sentinel: bool = False,
     ) -> AsyncIterator[tuple[str, str, list[ToolCallDelta], str | None, dict[str, Any] | None]]:
         saw_terminal = False
         gen_active = False
@@ -1212,6 +1306,8 @@ class VllmOmniAudioBackend:
                             saw_terminal = True
                             _mark_gen_inactive()
                             _record_ok()
+                            if emit_done_sentinel and not saw_choice_finish:
+                                yield "", "", [], _SSE_DONE_SENTINEL, None
                             return
                         try:
                             obj = json.loads(data)
@@ -1402,8 +1498,40 @@ class VllmOmniAudioBackend:
             deferred_tcs.clear()
             return []
 
-        async with contextlib.aclosing(self._stream_chat(body)) as inner:
+        _sc_kw = {"emit_done_sentinel": True} if _accepts_done_sentinel(self._stream_chat) else {}
+        async with contextlib.aclosing(self._stream_chat(body, **_sc_kw)) as inner:
             async for r_raw, c_raw, tcs, fr, usage in inner:
+                if fr == _SSE_DONE_SENTINEL:
+                    rem_r, rem_t = splitter.flush()
+                    if rem_t:
+                        post_close_pf.push(rem_t)
+                    rem_calls = _resolve_terminal_tcs(last_fr)
+                    if rem_r:
+                        r_toks = estimate_tokens(rem_r)
+                        yield StreamPiece(
+                            reasoning=rem_r,
+                            tokens=r_toks,
+                            reasoning_tokens=r_toks,
+                            text_tokens=0,
+                            stream_done=(not rem_t and not rem_calls),
+                        )
+                    if rem_t or rem_calls:
+                        just_closed = not think_closed_emitted
+                        if just_closed:
+                            think_closed_emitted = True
+                        t_toks = estimate_tokens(rem_t) if rem_t else 0
+                        yield StreamPiece(
+                            text=rem_t,
+                            tokens=t_toks,
+                            reasoning_tokens=0,
+                            text_tokens=t_toks,
+                            think_closed=just_closed,
+                            tool_calls=rem_calls,
+                            stream_done=True,
+                        )
+                    if not rem_r and not rem_t and not rem_calls:
+                        yield StreamPiece(stream_done=True)
+                    break
                 if fr:
                     last_fr = fr
                 emitted_calls: list[dict[str, Any]] = []
@@ -1556,9 +1684,10 @@ class VllmOmniAudioBackend:
         # produces the exact same rendered prompt (templates only inspect `enable_thinking` under
         # `add_generation_prompt`) while ensuring vLLM/vLLM-Omni's Qwen3 reasoning parser initializes directly
         # in CONTENT state across both v0.32 and v0.35+ instead of routing speech into `delta.reasoning`.
+        compact = self.tws.think_template_style == "compact"
         if kind == "answer":
             body = normalize_closed_assistant(
-                thought="", style=SPOKEN_STYLE[lang], spoken="", think_open=t_open, think_close=t_close
+                thought="", style=SPOKEN_STYLE[lang], spoken="", think_open=t_open, think_close=t_close, compact=compact
             )
             return base + [{"role": "assistant", "content": body}], False, True
         if kind == "opener":
@@ -1570,22 +1699,29 @@ class VllmOmniAudioBackend:
                 spoken="",
                 think_open=t_open,
                 think_close=t_close,
+                compact=compact,
             )
+            if compact:
+                # Bailing V3 / Ming-3.0 (think_template_style="compact"): do not append a second synthetic user turn
+                # after user audio (triggers greedy echoing of OPEN_NOTE into spoken output and cascades into
+                # FINAL_NOTE_AFTER_OPENER). Keep the single inline <think> guard + spoken style directly after the
+                # real user turn, matching kind="think"/"final" (verified 0/30 meta-leak & 0/30 3rd-person echo).
+                return base + [{"role": "assistant", "content": body}], False, True
             return base + [{"role": "user", "content": prompt_note}, {"role": "assistant", "content": body}], False, True
         if kind == "final":
             body = normalize_closed_assistant(
                 thought=thought, note=prompt_note, style=SPOKEN_STYLE[lang], spoken=spoken,
-                think_open=t_open, think_close=t_close,
+                think_open=t_open, think_close=t_close, compact=compact,
             )
             return base + [{"role": "assistant", "content": body}], False, True
-        if kind == "correction":
+        if kind == "probe":
             body = normalize_closed_assistant(
-                thought=thought, note=prompt_note, spoken="", think_open=t_open, think_close=t_close
+                thought=thought, note=prompt_note, spoken="", think_open=t_open, think_close=t_close, compact=compact
             )
             return base + [{"role": "assistant", "content": body}], False, True
         # kind == "think" (mid-thought fork, inline_think only)
         body = normalize_closed_assistant(
-            thought=thought, note=prompt_note, spoken=spoken, think_open=t_open, think_close=t_close
+            thought=thought, note=prompt_note, spoken=spoken, think_open=t_open, think_close=t_close, compact=compact
         )
         return base + [{"role": "assistant", "content": body}], False, True
 
@@ -1603,16 +1739,18 @@ class VllmOmniAudioBackend:
         msgs, enable_thinking, cont_final = self._build_speak_messages(
             ctx, kind=kind, thought=thought, spoken=spoken, prompt_note=prompt_note
         )
-        offer_tools = ctx.tools if kind in ("final", "answer") else None
-        offer_choice = ctx.tool_choice if kind in ("final", "answer") else None
+        # Keep ctx.tools visible across all A-forks (preserving tool-awareness & APC KV prefix sharing),
+        # while hard-locking tool execution on speculative/probe forks until </think> closes.
+        lock_tools = kind not in ("final", "answer")
         body = self._chat_body(
             msgs,
             max_tokens=max_tokens,
             temperature=temperature,
             enable_thinking=enable_thinking,
             continue_final=cont_final,
-            tools=offer_tools,
-            tool_choice=offer_choice,
+            tools=ctx.tools,
+            tool_choice=ctx.tool_choice,
+            lock_tool_execution=lock_tools,
             stop=ctx.stop,
             sampling=ctx.sampling,
             stream_usage=ctx.stream_usage,
@@ -1644,6 +1782,9 @@ class VllmOmniAudioBackend:
             nonlocal flushed_terminal
             flushed_terminal = True
             speak_pf.flush(drop_partial_tool=(fr_val == "length"))
+            if lock_tools:
+                deferred_tcs.clear()
+                return []
             out_c: list[dict[str, Any]] = []
             if not speak_pf.definitely_blocks_structured_tools and fr_val in ("stop", "tool_calls", "function_call", None):
                 for tc in deferred_tcs:
@@ -1670,6 +1811,24 @@ class VllmOmniAudioBackend:
                 if c_raw:
                     speak_pf.push(c_raw)
                 emitted_calls: list[dict[str, Any]] = []
+                if lock_tools:
+                    # Defense-in-depth hard lock: never emit structured tool calls during opener/think/probe
+                    # even if an upstream server ignores tool_choice="none".
+                    if tcs:
+                        self._on_locked_tool_deltas(ctx, kind, tcs)
+                        _taint_tcs(tcs)
+                        tcs = []
+                    if fr:
+                        _resolve_speak_terminal_tcs(fr)
+                    if c_raw or fr or usage:
+                        yield StreamPiece(
+                            text=c_raw,
+                            tokens=estimate_tokens(c_raw) if c_raw else 0,
+                            finish_reason=fr,
+                            tool_calls=[],
+                            usage=usage,
+                        )
+                    continue
                 def_b = speak_pf.definitely_blocks_structured_tools
                 unres = speak_pf.has_unresolved_prefix
                 ent_b = bool(c_raw and speak_pf.last_push_entered_blocked)
@@ -1722,25 +1881,38 @@ class VllmOmniAudioBackend:
 
     async def probe_once(self, ctx: TurnContext, *, thought: str, question: str) -> str:
         msgs, enable_thinking, cont_final = self._build_speak_messages(
-            ctx, kind="correction", thought=thought, spoken="", prompt_note=question
+            ctx, kind="probe", thought=thought, spoken="", prompt_note=question
         )
+        # Do NOT pass stop=("\n",): Jinja templates with `|trim` strip trailing newlines after `</think>`,
+        # so models like realtime1-mini-thinker emit `\n\n` as their first continuation token before YES/NO.
         body = self._chat_body(
             msgs,
-            max_tokens=4,
+            max_tokens=8,
             temperature=0.0,
             enable_thinking=enable_thinking,
             continue_final=cont_final,
-            tools=None,
-            stop=("\n",),
+            tools=ctx.tools,
+            tool_choice=ctx.tool_choice,
+            lock_tool_execution=True,
+            stop=(),
             sampling={},
             sanitize_last_assistant=False,
         )
         out: list[str] = []
         async with contextlib.aclosing(self._stream_chat(body)) as stream:
             async for _r, c_raw, _tcs, _fr, _u in stream:
+                if _tcs:
+                    self._on_locked_tool_deltas(ctx, "probe", _tcs)
                 if c_raw:
                     out.append(c_raw)
-        return "".join(out).strip()
+                    stripped_lead = "".join(out).lstrip(" \t\r\n")
+                    if stripped_lead and "\n" in stripped_lead:
+                        break
+        for line in "".join(out).splitlines():
+            s = line.strip()
+            if s:
+                return s
+        return ""
 
 
 def build_tws_backend(

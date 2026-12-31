@@ -27,6 +27,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import math
 import os
 import re
 import time
@@ -910,6 +911,35 @@ def _parse_chunk(obj: dict[str, Any]) -> Delta:
     return d
 
 
+def _has_lone_surrogate(obj: Any) -> bool:
+    if isinstance(obj, str):
+        return any(0xD800 <= ord(ch) <= 0xDFFF for ch in obj)
+    if isinstance(obj, dict):
+        return any(_has_lone_surrogate(k) or _has_lone_surrogate(v) for k, v in obj.items())
+    if isinstance(obj, (list, tuple)):
+        return any(_has_lone_surrogate(x) for x in obj)
+    return False
+
+
+def _all_finite_json(obj: Any) -> bool:
+    if isinstance(obj, float):
+        return math.isfinite(obj)
+    if isinstance(obj, dict):
+        return all(_all_finite_json(v) for v in obj.values())
+    if isinstance(obj, (list, tuple)):
+        return all(_all_finite_json(x) for x in obj)
+    return True
+
+
+def _no_dup_object_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate JSON object key: {k!r}")
+        out[k] = v
+    return out
+
+
 class ToolCallAccumulator:
     """Joins streamed tool-call fragments (by ``index``) into complete calls with parsed arguments."""
 
@@ -917,9 +947,41 @@ class ToolCallAccumulator:
         self._calls: dict[int, dict[str, Any]] = {}
         self._order: list[int] = []
         self._emitted: set[int] = set()
+        self._used_ids: set[str] = set()
+        self._synth_counter: int = 0
+
+    def _is_ready_object(self, i: int) -> bool:
+        c = self._calls.get(i)
+        if not c or not (c.get("name") or "").strip():
+            return False
+        raw = (c.get("arguments") or "").strip()
+        if not raw or not raw.startswith("{"):
+            return False
+        try:
+            args = json.loads(raw, object_pairs_hook=_no_dup_object_pairs)
+        except (json.JSONDecodeError, ValueError):
+            return False
+        return isinstance(args, dict) and _all_finite_json(args) and not _has_lone_surrogate(args)
+
+    def _alloc_id(self, explicit_id: str | None, index: int) -> str:
+        sid = (explicit_id or "").strip()
+        if sid:
+            self._used_ids.add(sid)
+            return sid
+        reserved = set(self._used_ids)
+        for other in self._calls.values():
+            oid = (other.get("id") or "").strip()
+            if oid:
+                reserved.add(oid)
+        while True:
+            cand = f"call_auto_{index}_{self._synth_counter}"
+            self._synth_counter += 1
+            if cand not in reserved:
+                self._used_ids.add(cand)
+                return cand
 
     def add(self, d: ToolCallDelta) -> list[dict[str, Any]]:
-        """Add one fragment; returns calls that are now complete (a later index started)."""
+        """Add one fragment; emits earlier indices only if already complete JSON objects (supports interleaved streaming)."""
         if d.index not in self._calls:
             self._calls[d.index] = {"id": None, "name": "", "arguments": ""}
             self._order.append(d.index)
@@ -929,7 +991,11 @@ class ToolCallAccumulator:
         if d.name and not c["name"]:   # the name comes whole in the first fragment (OpenAI, vLLM, DeepSeek, Ark)
             c["name"] = d.name
         c["arguments"] += d.arguments
-        return [self._finish(i) for i in self._order if i < d.index and i not in self._emitted]
+        return [
+            self._finish(i)
+            for i in self._order
+            if i < d.index and i not in self._emitted and self._is_ready_object(i)
+        ]
 
     def finish_all(self) -> list[dict[str, Any]]:
         return [self._finish(i) for i in self._order if i not in self._emitted]
@@ -942,11 +1008,30 @@ class ToolCallAccumulator:
         self._emitted.add(i)
         c = self._calls[i]
         raw = c["arguments"].strip()
-        out: dict[str, Any] = {"id": c["id"] or f"call_{i}", "name": c["name"]}
+        out: dict[str, Any] = {"id": self._alloc_id(c["id"], i), "name": c["name"]}
+        if not raw:
+            out["arguments"] = None
+            out["arguments_raw"] = raw
+            out["error"] = "arguments are empty"
+            return out
         try:
-            args = json.loads(raw) if raw else {}
-            out["arguments"] = args if isinstance(args, dict) else {"value": args}
-        except json.JSONDecodeError:
+            args = json.loads(raw, object_pairs_hook=_no_dup_object_pairs)
+            if not isinstance(args, dict):
+                out["arguments"] = None
+                out["arguments_raw"] = raw
+                out["error"] = "arguments must be a JSON object"
+            elif not _all_finite_json(args):
+                out["arguments"] = None
+                out["arguments_raw"] = raw
+                out["error"] = "arguments contain non-finite numbers"
+            elif _has_lone_surrogate(args):
+                out["arguments"] = None
+                out["arguments_raw"] = raw
+                out["error"] = "arguments contain invalid Unicode surrogates"
+            else:
+                out["arguments"] = args
+                out["arguments_raw"] = raw
+        except (json.JSONDecodeError, ValueError):
             out["arguments"] = None
             out["arguments_raw"] = raw
             out["error"] = "arguments are not valid JSON"

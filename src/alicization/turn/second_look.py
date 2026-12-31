@@ -253,7 +253,7 @@ _LATIN_ONLY = re.compile(r"^[A-Za-z' ]+$")
 
 # English closed class (used only with overlap_judge.latin_language: en): a transcript of at most four words, every one
 # of them a listening word, at least one of them a core backchannel word.
-EN_CORE = frozenset("uh huh uhhuh mm mhm mmhm mmm hmm hm yeah yes yep yup ya right okay ok sure cool wow oh ah aha really "
+EN_CORE = frozenset("uh huh uhhuh mm mhm mmhm mmhmm mhmm mmm hmm hm yeah yes yep yup ya right okay ok sure cool wow oh ah aha really "
                     "nice true exactly totally interesting gotcha absolutely definitely seriously neat alright awesome "
                     "great wild crazy indeed".split())
 EN_FILL = frozenset("i see got it no way that's thats so fair enough makes sense my gosh god good all go on and then "

@@ -3,7 +3,7 @@
 Covers Alicization's native open-source local backends (vLLM /v1/completions for Qwen3.8-27B and
 vLLM-Omni /v1/chat/completions for fishaudio/realtime1-mini-thinker), real UDS loopback with
 playback_state backpressure & barge-in cancellation, trilingual spoken-text invariance, tool
-calling, optional content_gate / correct_said guards, and premature-EOF / transport error handling.
+calling, optional content_gate guards, and premature-EOF / transport error handling.
 
 Run without GPU or external packages beyond Alicization's lightweight serving deps:
     PYTHONPATH=src python3 -m unittest discover -s tests -p 'test_tws.py' -v
@@ -467,8 +467,8 @@ class TestTwsDualStreamBackends(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(mid["text"].endswith("Starburst,"), f"Unexpected mid-word cut: {mid['text']!r}")
         self.assertNotIn("extra", mid["text"])
 
-    async def test_xml_tool_call_parsing_and_correct_said_and_premature_eof(self) -> None:
-        # 1) XML tool call + correct_said + content_gate
+    async def test_xml_tool_call_parsing_and_content_gate_and_premature_eof(self) -> None:
+        # 1) XML tool call + content_gate
         def handler(request: httpx.Request) -> httpx.Response:
             prompt = json.loads(request.content.decode("utf-8"))["prompt"]
             if "</think>" not in prompt:
@@ -481,10 +481,6 @@ class TestTwsDualStreamBackends(unittest.IsolatedAsyncioTestCase):
                 chunks = [(0.0, _sse_json({"choices": [{"text": "否", "finish_reason": "stop"}]}))]
             elif "忠实转述了上面思考" in prompt:
                 chunks = [(0.0, _sse_json({"choices": [{"text": "是", "finish_reason": "stop"}]}))]
-            elif "事实判断，和你思考里最终保留" in prompt:
-                chunks = [(0.0, _sse_json({"choices": [{"text": "是", "finish_reason": "stop"}]}))]
-            elif "用一句简短口语更正" in prompt:
-                chunks = [(0.0, _sse_json({"choices": [{"text": "更正一下，其实是要下雨的。", "finish_reason": "stop"}]}))]
             elif "你上面的思考还没有完成" in prompt:
                 chunks = [(0.0, _sse_json({"choices": [{"text": "初步看好像是晴天，", "finish_reason": "stop"}]}))]
             else:
@@ -501,7 +497,6 @@ class TestTwsDualStreamBackends(unittest.IsolatedAsyncioTestCase):
             pace_max_tokens=200,
             first_min_segment_tokens=2,
             content_gate=True,
-            correct_said=True,
             poll_interval_s=0.01,
         )
         opts = BackendOptions(base_url="http://mock-vllm/v1", model="qwen3.8-27b")
@@ -523,8 +518,7 @@ class TestTwsDualStreamBackends(unittest.IsolatedAsyncioTestCase):
                 on_tool_call=on_tool,
                 on_event=lambda *_a: asyncio.sleep(0),
             )
-        self.assertTrue(res.metrics["said_check"]["conflict"])
-        self.assertIn("更正一下，其实是要下雨的。", res.text)
+        self.assertNotIn("said_check", res.metrics)
         self.assertEqual(len(got_tools), 1)
         self.assertEqual(got_tools[0]["name"], "get_weather")
         self.assertEqual(got_tools[0]["arguments"], {"city": "Tokyo"})
@@ -688,6 +682,57 @@ class TestTwsUdsLoopbackBargeInAndWatermark(unittest.IsolatedAsyncioTestCase):
 
 class TestTwsSpeakFirst(unittest.IsolatedAsyncioTestCase):
     """Tests for MPS-style dynamic speak_first opener, fast-F race abort, final_rescue, and way-A after_cut."""
+
+    async def test_speak_first_opens_only_on_user_turn_across_three_tool_results(self) -> None:
+        from alicization.brain.chat_messages import build_messages
+        from alicization.brain.openai_worker import _is_tool_continuation
+        from alicization.brain.tws.backends import StreamPiece
+
+        class Backend:
+            async def stream_think(self, ctx, **kwargs):
+                await asyncio.sleep(0.02)
+                yield StreamPiece(reasoning="Checked.", tokens=2)
+                yield StreamPiece(text="Result confirmed.", think_closed=True, tokens=3, finish_reason="stop")
+
+            async def stream_speak(self, ctx, *, kind, **kwargs):
+                calls.append((ctx.messages[-1]["role"], kind))
+                text = "Let me check that." if kind == "opener" else "Result confirmed."
+                yield StreamPiece(text=text, tokens=4, finish_reason="stop")
+
+        for protocol in ("vllm_completions", "vllm_omni_chat"):
+            calls = []
+            cfg = TwsConfig(enabled=True, protocol=protocol, first_segment="speak_first",
+                            think_mode="always", first_think_tokens=240, think_first_tokens=240).validate()
+            engine = TwsTurnEngine(Backend(), cfg)
+            items = [{"type": "user", "text": "Check all three orders."}]
+            for i in range(5):
+                if i in (1, 2, 3):
+                    items.extend([{"type": "tool_call", "id": str(i), "name": "lookup", "arguments": {}},
+                                  {"type": "tool_result", "tool_call_id": str(i), "content": "ok"}])
+                elif i == 4:
+                    items.append({"type": "user", "text": "Now check another order."})
+                req = {"items": items, "reminder": "Answer in English" if i == 2 else ""}
+                messages = build_messages(req, user_text=None, audio16k=None, reminder_role="user")
+                is_user = i in (0, 4)
+                self.assertEqual(messages[-1]["role"], "user" if is_user or i == 2 else "tool")
+                self.assertEqual(_is_tool_continuation(req, None, None), not is_user)
+                self.assertFalse(_is_tool_continuation(req, "new question", None))
+                self.assertFalse(_is_tool_continuation(req, None, np.zeros(160)))
+                result = await engine.run(
+                    TurnContext(messages=messages, lang="en",
+                                is_tool_continuation=(i == 2 and _is_tool_continuation(req, None, None))),
+                    user_text="check" if is_user else "",
+                    monitor=PlaybackMonitor(), cancelled=asyncio.Event(),
+                    on_clause=lambda *_: asyncio.sleep(0), on_tool_call=lambda *_: asyncio.sleep(0),
+                    on_event=lambda *_: asyncio.sleep(0))
+                self.assertEqual(result.metrics["opener_attempted"], is_user)
+                if not is_user:
+                    self.assertFalse(result.metrics["opener_emitted"])
+                    self.assertEqual(result.metrics["opener_status"], "suppressed_tool_continuation")
+                    self.assertEqual(result.metrics["calls"][0]["reason"], "zero_rtt_passthrough")
+                    self.assertEqual(result.text, "Result confirmed.")
+            self.assertEqual(calls.count(("user", "opener")), 2)
+            self.assertFalse(any(role == "tool" for role, _ in calls))
 
     async def test_dynamic_opener_trims_batched_tail_joins_ascii_space_and_respects_after_cut(self) -> None:
         from alicization.brain.tws.pace import OPEN_NOTE
@@ -4346,53 +4391,41 @@ class TestTwsSpeakFirst(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(tcs_speak), 1)
             self.assertEqual(tcs_speak[0]["name"], "lookup")
 
-        # 5) R8-P2-05 (Gate C): Conflict correction after truncated mid-call discards unheard retained tail `"inter"`!
-        corr_f_release = asyncio.Event()
+        # 5) Verify R8-P1-06 f_token_char_map integrity produced by TwsTurnEngine
+        fmap_f_release = asyncio.Event()
 
-        class _CorrTailBackend:
+        class _FMapBackend:
             async def stream_think(self, ctx, *, max_tokens, temperature):
                 yield StreamPiece(reasoning="initial guess.", tokens=10)
-                await corr_f_release.wait()
+                await fmap_f_release.wait()
                 yield StreamPiece(reasoning=" actually local.", tokens=10, think_closed=True, finish_reason="stop")
 
             async def stream_speak(self, ctx, *, kind, thought, spoken, prompt_note, max_tokens, temperature):
                 if kind == "think":
                     yield StreamPiece(text="We found inter", tokens=64, finish_reason="length")
-                elif kind == "correction":
-                    yield StreamPiece(text="Actually it is local.", tokens=5, finish_reason="stop")
                 else:
-                    yield StreamPiece(text=" Confirmed.", tokens=2, finish_reason="stop")
+                    yield StreamPiece(text="nal results confirmed.", tokens=4, finish_reason="stop")
 
             async def probe_once(self, ctx, *, thought, question):
-                return "YES"
+                return "NO"
 
             async def aclose(self):
                 pass
 
-        corr_clauses: list[str] = []
-
-        async def _on_corr_clause(txt, *_a):
-            corr_clauses.append(txt)
-
-        async def _on_corr_ev(name, _d):
+        async def _on_fmap_ev(name, _d):
             if name == "tws_step":
-                corr_f_release.set()
+                fmap_f_release.set()
 
         cfg_ct = TwsConfig(
             enabled=True, protocol="vllm_omni_chat", think_mode="always",
             first_segment="think_first", first_think_tokens=5, think_first_tokens=10,
-            max_segment_tokens=64, correct_said=True, emit_min_chars=1, poll_interval_s=0.005,
+            max_segment_tokens=64, emit_min_chars=1, poll_interval_s=0.005,
         ).validate()
-        res_ct = await TwsTurnEngine(_CorrTailBackend(), cfg_ct).run(
+        res_ct = await TwsTurnEngine(_FMapBackend(), cfg_ct).run(
             TurnContext(messages=[{"role": "user", "content": "q"}], lang="en"),
             user_text="q", monitor=PlaybackMonitor(), cancelled=asyncio.Event(),
-            on_clause=_on_corr_clause, on_tool_call=lambda *_a: asyncio.sleep(0), on_event=_on_corr_ev,
+            on_clause=lambda *_a: asyncio.sleep(0), on_tool_call=lambda *_a: asyncio.sleep(0), on_event=_on_fmap_ev,
         )
-        self.assertNotIn("inter", corr_clauses)
-        self.assertNotIn("inter", res_ct.text)
-        self.assertEqual(corr_clauses[0], "We found")
-        self.assertIn("Actually it is local.", res_ct.text)
-        # Verify R8-P1-06 f_token_char_map integrity produced by TwsTurnEngine!
         f_map = res_ct.metrics.get("f_token_char_map") or []
         self.assertTrue(f_map and f_map[0] == [0, 0])
         self.assertEqual(f_map[-1], [res_ct.metrics["think_tokens"], len(res_ct.reasoning)])
@@ -5413,45 +5446,6 @@ class TestTwsSpeakFirst(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(res_p10.text, "Done.")
 
-        # RT-P1-11: Correction respects remaining max_output_tokens budget.
-        corr_called: list[int] = []
-
-        class _CorrBudgetBackend:
-            async def stream_think(self, ctx, *, max_tokens, temperature):
-                yield StreamPiece(reasoning="one", tokens=1)
-                await asyncio.sleep(0.05)
-                yield StreamPiece(reasoning="two", tokens=1, think_closed=True, finish_reason="stop")
-
-            async def stream_speak(self, ctx, *, kind, thought, spoken, prompt_note, max_tokens, temperature):
-                if kind == "correction":
-                    corr_called.append(max_tokens)
-                    yield StreamPiece(text="Actually no.", tokens=3, finish_reason="stop")
-                elif kind == "think":
-                    yield StreamPiece(text="Yes.", tokens=1, finish_reason="stop")
-                else:
-                    yield StreamPiece(text="", tokens=0, finish_reason="stop")
-
-            async def probe_once(self, ctx, *, thought, question):
-                return "YES"
-
-            async def aclose(self):
-                pass
-
-        await TwsTurnEngine(
-            _CorrBudgetBackend(),
-            TwsConfig(
-                enabled=True, protocol="vllm_completions", think_mode="always",
-                first_think_tokens=1, think_first_tokens=1, max_segment_tokens=4,
-                correct_said=True, poll_interval_s=0.005,
-            ).validate(),
-        ).run(
-            TurnContext(messages=[{"role": "user", "content": "q"}], lang="en", max_output_tokens=1),
-            user_text="q", monitor=PlaybackMonitor(), cancelled=asyncio.Event(),
-            on_clause=lambda *_a: asyncio.sleep(0), on_tool_call=lambda *_a: asyncio.sleep(0),
-            on_event=lambda *_a: asyncio.sleep(0),
-        )
-        self.assertEqual(corr_called, [])
-
         # RT-P1-12: Empty Path A resets finish_reason before falling through to Path B.
         class _EmptyPathABackend:
             async def stream_think(self, ctx, *, max_tokens, temperature):
@@ -6063,7 +6057,7 @@ class TestTwsSpeakFirst(unittest.IsolatedAsyncioTestCase):
             # enable_thinking=True routes tokens with no new </think> to delta.reasoning;
             # enable_thinking=False routes them to delta.content.
             delta_field = "reasoning" if et else "content"
-            token_text = "NO" if body.get("max_tokens") == 4 else "你好！"
+            token_text = "NO" if (body.get("max_tokens") or 0) <= 8 else "你好！"
             lines = [
                 _sse_json({"choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": None}]}),
                 _sse_json({"choices": [{"index": 0, "delta": {delta_field: token_text}, "finish_reason": None}]}),
@@ -6075,7 +6069,7 @@ class TestTwsSpeakFirst(unittest.IsolatedAsyncioTestCase):
         async with httpx.AsyncClient(base_url=opts.base_url, transport=httpx.MockTransport(_handler_qwen3_032_parser)) as cl:
             be_sp = VllmOmniAudioBackend(opts, cfg_srp, client=cl)
             ctx_sp = TurnContext(messages=[{"role": "user", "content": "你好"}], lang="zh")
-            for kind in ("answer", "opener", "think", "final", "correction"):
+            for kind in ("answer", "opener", "think", "final", "probe"):
                 got = "".join([
                     p.text
                     async for p in be_sp.stream_speak(
@@ -6100,6 +6094,1294 @@ class TestTwsSpeakFirst(unittest.IsolatedAsyncioTestCase):
             self.assertIn("</think>", req_body["messages"][-1]["content"])
         # Confirm stream_think itself still sends enable_thinking=True
         self.assertTrue(seen_bodies[0]["chat_template_kwargs"]["enable_thinking"])
+
+    def test_zero_train_switch_and_overlap_english_auto_mode(self) -> None:
+        from pathlib import Path
+
+        from alicization.config import apply_zero_train_overrides, controller_config_from, load_pipeline_config
+        from alicization.turn.overlap import OverlapJudge
+        from alicization.turn.pause_policy import PausePolicy
+
+        repo_root = Path(__file__).resolve().parents[1]
+        zt_cfg = load_pipeline_config(str(repo_root / "configs" / "pipeline" / "deploy_v28_tws_zero_train.yaml"))
+        self.assertTrue(zt_cfg["zero_train"])
+        self.assertEqual(zt_cfg["style_director"]["type"], "rules")
+        self.assertIsNone(zt_cfg["style_director"]["run_dir"])
+        self.assertTrue(zt_cfg["tts"]["base_only"])
+        ctrl_cfg = controller_config_from(zt_cfg)
+        self.assertTrue(ctrl_cfg.zero_train)
+        self.assertIsNone(ctrl_cfg.incomplete_model)
+        self.assertIsNone(ctrl_cfg.turn_vote)
+        self.assertFalse(ctrl_cfg.tts_emotion)
+        self.assertIsNone(ctrl_cfg.overlap_judge.get("model"))
+        self.assertTrue(ctrl_cfg.pause_policy.get("floor_without_model"))
+        self.assertEqual(zt_cfg["endpoint"]["max_incomplete_wait_ms"], 1000)
+
+        # apply_zero_train_overrides must also strip classifiers when enabled on an arbitrary config
+        raw = {
+            "zero_train": True,
+            "style_director": {"type": "model", "run_dir": "fake/tagger"},
+            "controller": {
+                "incomplete_model": "builtin:eou_textclf_v2en.json",
+                "turn_vote": {"langs": ["en"], "floor_ms": 640},
+                "tts_emotion": True,
+                "overlap_judge": {"model": "builtin:overlap_textclf_v3en.json", "latin_language": "en"},
+                "pause_policy": {"release_table_en": [[0.0, 800], [0.8963, 2500]], "acoustic": {"model": "x"}},
+            },
+        }
+        clean = apply_zero_train_overrides(raw)
+        self.assertIsNone(clean["controller"]["incomplete_model"])
+        self.assertIsNone(clean["controller"]["turn_vote"])
+        self.assertIsNone(clean["controller"]["overlap_judge"]["model"])
+        self.assertIsNone(clean["controller"]["pause_policy"]["acoustic"])
+        self.assertTrue(clean["controller"]["pause_policy"]["floor_without_model"])
+        self.assertFalse(clean["controller"]["tts_emotion"])
+        self.assertEqual(clean["style_director"]["type"], "rules")
+
+        # PausePolicy floor_without_model validation
+        pp = PausePolicy.from_config(clean["controller"]["pause_policy"])
+        self.assertIsNotNone(pp)
+        self.assertTrue(pp.floor_without_model)
+        self.assertEqual(pp.floor_ms("en"), 800.0)
+
+        # OverlapJudge without trained model must still recognize English backchannels vs interrupts in BOTH en & auto modes
+        oj = OverlapJudge({
+            "model": None,
+            "latin_language": "en",
+            "stop_interrupts": True,
+            "en_closed_backchannel_downgrade": True,
+        })
+        for inp_lang in ("en", "auto"):
+            dec_bc, info_bc = oj.decide("yeah, okay", asr_language="en", input_language=inp_lang, sustained=False, duration_s=0.4)
+            self.assertEqual(dec_bc, "backchannel", f"inp_lang={inp_lang} info={info_bc}")
+            self.assertEqual(info_bc["lang"], "en")
+            # Hyphenated English listening vocalizations ("mm-hmm", "mm-hmm yeah") must stay backchannels even when sustained
+            for bc_txt in ("mm-hmm", "mm-hmm yeah"):
+                dec_mh, info_mh = oj.decide(bc_txt, asr_language="en", input_language=inp_lang, sustained=True, duration_s=0.95)
+                self.assertEqual(dec_mh, "backchannel", f"text={bc_txt!r} inp_lang={inp_lang} info={info_mh}")
+            dec_int, info_int = oj.decide("Actually, can we change the topic?", asr_language="en", input_language=inp_lang, sustained=True, duration_s=1.2)
+            self.assertEqual(dec_int, "interrupt", f"inp_lang={inp_lang} info={info_int}")
+            dec_stop, _ = oj.decide("stop", asr_language="en", input_language=inp_lang, sustained=False, duration_s=0.3)
+            self.assertEqual(dec_stop, "interrupt")
+
+    def test_tws_system_hard_metrics_kv_usage_and_rebuffering(self) -> None:
+        from alicization.brain.tws.engine import PlaybackMonitor, _UsageAccumulator, extract_usage_tokens
+
+        # 1) Token & KV cache usage parsing + F/A accumulation
+        u_f = {"prompt_tokens": 500, "completion_tokens": 200, "prompt_tokens_details": {"cached_tokens": 0}}
+        u_a = {"prompt_tokens": 720, "completion_tokens": 40, "prompt_tokens_details": {"cached_tokens": 680}}
+        parsed = extract_usage_tokens(u_a)
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed["cached_tokens"], 680)
+        self.assertEqual(parsed["uncached_prefill_tokens"], 40)
+
+        acc = _UsageAccumulator()
+        acc.record("formulation", u_f)
+        acc.record("final", u_a)
+        # Duplicate reference must not double-count
+        acc.record("final", u_a)
+        sm = acc.summary(a_model_calls=2)
+        self.assertEqual(sm["f_usage_calls"], 1)
+        self.assertEqual(sm["a_usage_calls"], 1)
+        self.assertEqual(sm["a_calls_without_usage"], 1)
+        self.assertAlmostEqual(sm["a_kv_cache_hit_rate"], 680 / 720, places=4)
+        self.assertEqual(sm["extra_prefill_tokens"], 40)
+        self.assertAlmostEqual(sm["extra_prefill_ratio_vs_f"], 40 / 500, places=4)
+
+        # 2) PlaybackMonitor rebuffering metrics (seamless transition + 0.5s stall transition)
+        t_now = [0.0]
+        mon = PlaybackMonitor(seconds_per_char=0.1, clock=lambda: t_now[0])
+        mon.on_emit(0, "你好世界")          # est = 0.4s -> play_end = 0.4s
+        t_now[0] = 0.30
+        mon.on_emit(1, "继续说话")          # arrives before 0.4s -> gap = 0.0s, play_end = 0.8s
+        t_now[0] = 1.30
+        mon.on_emit(2, "最后一句")          # arrives at 1.3s > 0.8s -> gap = 0.5s
+        rm = mon.rebuffer_metrics()
+        self.assertEqual(rm["transitions"], 2)
+        self.assertEqual(rm["rebuffer_events"], 1)
+        self.assertEqual(rm["rebuffer_events_100ms"], 1)
+        self.assertAlmostEqual(rm["rebuffer_gap_max_s"], 0.5, places=3)
+        self.assertAlmostEqual(rm["rebuffer_gap_total_s"], 0.5, places=3)
+
+    async def test_fixed_stride_and_disable_watermark_are_decoupled_independent_switches(self) -> None:
+        from alicization.brain.tws.backends import StreamPiece
+        from alicization.brain.tws.pace import Pace
+
+        # 1) Uniform fixed_stride uses fixed_stride_tokens (defaulting to first_think_tokens) on EVERY segment
+        cfg_uniform = TwsConfig(
+            enabled=True,
+            protocol="vllm_completions",
+            think_mode="always",
+            pacing_mode="fixed_stride",
+            first_think_tokens=10,
+            think_first_tokens=100,
+            pace_tokens=4,
+            pace_max_tokens=100,
+            disable_watermark=False,
+            tau_seconds=0.1,
+            max_pending_segments=1,
+            poll_interval_s=0.005,
+        ).validate()
+        p = Pace(cfg_uniform)
+        p.observe("no punctuation at all here", 9)
+        self.assertIsNone(p.reason(9))
+        p.observe(" still none", 10)
+        self.assertEqual(p.reason(10), "fixed_stride")
+        p.consume(10)
+        # Must NOT shrink to pace_tokens=4; stays strictly uniform at stride=10 (so 19 is still None, 20 triggers)
+        p.observe("Period here.", 19)
+        self.assertIsNone(p.reason(19))
+        p.observe(" one more", 20)
+        self.assertEqual(p.reason(20), "fixed_stride")
+
+        # Explicit fixed_stride_tokens overrides first_think_tokens uniformly across all calls
+        cfg_explicit = TwsConfig(
+            enabled=True,
+            protocol="vllm_completions",
+            think_mode="always",
+            pacing_mode="fixed_stride",
+            fixed_stride_tokens=8,
+            first_think_tokens=20,
+            think_first_tokens=100,
+            pace_tokens=4,
+            pace_max_tokens=100,
+        ).validate()
+        p2 = Pace(cfg_explicit)
+        self.assertIsNone(p2.reason(7))
+        self.assertEqual(p2.reason(8), "fixed_stride")
+        p2.consume(8)
+        self.assertIsNone(p2.reason(15))
+        self.assertEqual(p2.reason(16), "fixed_stride")
+
+        # Invalid fixed_stride_tokens / disable_watermark rejected by validate()
+        with self.assertRaises(ValueError):
+            TwsConfig(enabled=True, fixed_stride_tokens=0).validate()
+        with self.assertRaises(ValueError):
+            TwsConfig(enabled=True, disable_watermark="yes").validate()  # type: ignore[arg-type]
+
+        # 2) Decoupled watermark test:
+        #    (a) fixed_stride + disable_watermark=False STILL honors playback watermark (does NOT fire mid calls when buffer=20s & pending=5)
+        #    (b) fixed_stride + disable_watermark=True bypasses playback watermark and fires both uniform-stride mid calls
+        #    (c) mind_paced + disable_watermark=True waits for thought sentence boundaries while bypassing playback watermark
+        def _make_backend(seg1_text: str, seg2_text: str):
+            call1_done = asyncio.Event()
+            call2_done = asyncio.Event()
+            think_calls = [0]
+
+            class _SchedBackend:
+                async def stream_think(self, ctx, *, max_tokens, temperature):
+                    yield StreamPiece(reasoning=seg1_text, tokens=10)
+                    await asyncio.sleep(0.03)
+                    if call1_done.is_set():
+                        yield StreamPiece(reasoning=seg2_text, tokens=10)
+                        await asyncio.wait_for(call2_done.wait(), timeout=2.0)
+                    else:
+                        yield StreamPiece(reasoning=seg2_text, tokens=10)
+                        await asyncio.sleep(0.03)
+                    yield StreamPiece(reasoning="done.", tokens=2, think_closed=True, finish_reason="stop")
+
+                async def stream_speak(self, ctx, *, kind, thought, spoken, prompt_note, max_tokens, temperature):
+                    if kind == "think":
+                        think_calls[0] += 1
+                        idx = think_calls[0]
+                        try:
+                            yield StreamPiece(text=f"Chunk {idx} here.", tokens=5, finish_reason="stop")
+                        finally:
+                            if idx == 1:
+                                call1_done.set()
+                            else:
+                                call2_done.set()
+                    else:
+                        yield StreamPiece(text="Final answer.", tokens=3, finish_reason="stop")
+
+                async def probe_once(self, ctx, *, thought, question):
+                    return "NO"
+
+                async def aclose(self):
+                    pass
+
+            return _SchedBackend()
+
+        # (a) fixed_stride + watermark ON -> blocked by pending_segs=5 >= max_pending_segments=1
+        mid_a: list[str] = []
+        mon_a = PlaybackMonitor()
+        mon_a.update_from_controller({"unplayed_s": 20.0, "pending_clauses": 5, "tts_lead_s": 0.1, "seen_clauses": 0})
+        res_a = await TwsTurnEngine(_make_backend("a " * 10, "b " * 10), cfg_uniform).run(
+            TurnContext(messages=[{"role": "user", "content": "q"}], lang="en"),
+            user_text="q",
+            monitor=mon_a,
+            cancelled=asyncio.Event(),
+            on_clause=lambda *_a: asyncio.sleep(0),
+            on_tool_call=lambda _c: asyncio.sleep(0),
+            on_event=lambda name, data: asyncio.sleep(
+                0, result=(mid_a.append(data["reason"]) if name == "tws_step" and data.get("kind") == "think" else None)
+            ),
+        )
+        self.assertEqual(mid_a, [])
+        self.assertIn("Final answer.", res_a.text)
+
+        # (b) fixed_stride + disable_watermark=True -> bypasses watermark and fires both uniform-stride mid calls
+        cfg_both_off = TwsConfig(
+            enabled=True,
+            protocol="vllm_completions",
+            think_mode="always",
+            pacing_mode="fixed_stride",
+            fixed_stride_tokens=10,
+            first_think_tokens=10,
+            think_first_tokens=100,
+            pace_tokens=4,
+            pace_max_tokens=100,
+            disable_watermark=True,
+            tau_seconds=0.1,
+            max_pending_segments=1,
+            poll_interval_s=0.005,
+        ).validate()
+        mid_b: list[str] = []
+        mon_b = PlaybackMonitor()
+        mon_b.update_from_controller({"unplayed_s": 20.0, "pending_clauses": 5, "tts_lead_s": 0.1, "seen_clauses": 0})
+        res_b = await TwsTurnEngine(_make_backend("a " * 10, "b " * 10), cfg_both_off).run(
+            TurnContext(messages=[{"role": "user", "content": "q"}], lang="en"),
+            user_text="q",
+            monitor=mon_b,
+            cancelled=asyncio.Event(),
+            on_clause=lambda *_a: asyncio.sleep(0),
+            on_tool_call=lambda _c: asyncio.sleep(0),
+            on_event=lambda name, data: asyncio.sleep(
+                0, result=(mid_b.append(data["reason"]) if name == "tws_step" and data.get("kind") == "think" else None)
+            ),
+        )
+        self.assertEqual(mid_b, ["fixed_stride", "fixed_stride"])
+        self.assertIn("Final answer.", res_b.text)
+
+        # (c) mind_paced + disable_watermark=True -> fires on thought boundary while ignoring huge buffer
+        cfg_nowm = TwsConfig(
+            enabled=True,
+            protocol="vllm_completions",
+            think_mode="always",
+            pacing_mode="mind_paced",
+            first_think_tokens=8,
+            think_first_tokens=100,
+            pace_tokens=8,
+            pace_max_tokens=100,
+            disable_watermark=True,
+            tau_seconds=0.1,
+            max_pending_segments=1,
+            poll_interval_s=0.005,
+        ).validate()
+        mid_c: list[str] = []
+        mon_c = PlaybackMonitor()
+        mon_c.update_from_controller({"unplayed_s": 20.0, "pending_clauses": 5, "tts_lead_s": 0.1, "seen_clauses": 0})
+        res_c = await TwsTurnEngine(_make_backend("First sentence done.", "Second sentence done."), cfg_nowm).run(
+            TurnContext(messages=[{"role": "user", "content": "q"}], lang="en"),
+            user_text="q",
+            monitor=mon_c,
+            cancelled=asyncio.Event(),
+            on_clause=lambda *_a: asyncio.sleep(0),
+            on_tool_call=lambda _c: asyncio.sleep(0),
+            on_event=lambda name, data: asyncio.sleep(
+                0, result=(mid_c.append(data["reason"]) if name == "tws_step" and data.get("kind") == "think" else None)
+            ),
+        )
+        self.assertEqual(mid_c, ["boundary", "boundary"])
+        self.assertIn("Final answer.", res_c.text)
+
+    def test_compact_think_template_style_for_bailing_ming(self) -> None:
+        from pathlib import Path
+        import jinja2
+        from alicization.brain.tws.backends import normalize_closed_assistant
+
+        self.assertEqual(
+            normalize_closed_assistant(thought="step 1\nstep 2", note="note", spoken="Hi.", compact=True),
+            "<think>step 1\nstep 2\nnote</think>Hi.",
+        )
+        self.assertEqual(
+            normalize_closed_assistant(thought="", spoken="", compact=True),
+            "<think></think>",
+        )
+        cfg = TwsConfig(
+            enabled=True,
+            protocol="vllm_omni_chat",
+            mid_style="inline_think",
+            think_template_style="compact",
+        ).validate()
+        backend = VllmOmniAudioBackend(
+            BackendOptions(base_url="http://127.0.0.1:1/v1", model="ming-3.0-audio-tiny", supports_audio=True),
+            cfg,
+        )
+        # Exact Bailing V3 / Ming-3.0-audio-tiny chat_template.jinja assistant rendering logic
+        ming_jinja = jinja2.Template(
+            "{%- for message in messages %}"
+            "{%- if message.role == 'system' %}<role>SYSTEM</role>{{ message.content }}<|role_end|>"
+            "{%- elif message.role == 'user' %}<role>HUMAN</role>{{ message.content }}<|role_end|>"
+            "{%- elif message.role == 'assistant' %}"
+            "{%- set content = message.content %}"
+            "{%- set reasoning_content = '' %}"
+            "{%- if '</think>' in content %}"
+            "{%- set reasoning_content = content.split('</think>')[0].rstrip('\\n').split('<think>')[-1].lstrip('\\n') %}"
+            "{%- set content = content.split('</think>')[-1].lstrip('\\n') %}"
+            "{%- endif %}"
+            "{%- if reasoning_content != '' %}"
+            "<role>ASSISTANT</role>\n<think>{{ reasoning_content.strip('\\n') }}</think>{{ content.lstrip('\\n') }}<|role_end|>"
+            "{%- else %}"
+            "<role>ASSISTANT</role>\n<think></think>{{ content }}<|role_end|>"
+            "{%- endif %}"
+            "{%- endif %}"
+            "{%- endfor %}"
+        )
+        for kind, thought, spoken, note in (
+            ("opener", "", "", "opening note"),
+            ("think", "step 1\nstep 2", "So far,", "pause note"),
+            ("final", "all done.", "", ""),
+        ):
+            msgs, en_think, cont = backend._build_speak_messages(
+                TurnContext(messages=[{"role": "system", "content": "detailed thinking on"}, {"role": "user", "content": "q"}], lang="en"),
+                kind=kind,
+                thought=thought,
+                spoken=spoken,
+                prompt_note=note,
+            )
+            self.assertFalse(en_think)
+            self.assertTrue(cont)
+            # Compact (Bailing V3 / Ming-3.0) opener must NOT append a second synthetic user turn
+            self.assertEqual(len(msgs), 3, f"kind={kind} should keep single user turn + 1 assistant turn")
+            self.assertEqual([m["role"] for m in msgs], ["system", "user", "assistant"])
+            self.assertEqual(msgs[-1]["role"], "assistant")
+            if kind == "opener":
+                # Keeps OPEN_THINK_GUARD + SPOKEN_STYLE inside <think> without duplicating prompt_note in a 2nd user turn
+                self.assertIn("Thinking has just started", msgs[-1]["content"])
+                self.assertNotIn("opening note", msgs[-1]["content"])
+            rendered = ming_jinja.render(messages=msgs)
+            # Replicate vLLM hf.py continue_final_message=True invariant: strip <|role_end|>, must end with final content
+            self.assertTrue(rendered.endswith("<|role_end|>"))
+            prefix_without_eos = rendered[: -len("<|role_end|>")]
+            self.assertTrue(
+                prefix_without_eos.endswith(msgs[-1]["content"]),
+                f"kind={kind} failed continue_final_message check: {prefix_without_eos!r} vs {msgs[-1]['content']!r}",
+            )
+
+        # Regression proof: Qwen style (compact=False) FAILS Bailing V3 continue_final_message check
+        qwen_asst = normalize_closed_assistant(thought="step 1", note="pause note", spoken="So far,", compact=False)
+        rendered_qwen = ming_jinja.render(messages=[{"role": "user", "content": "q"}, {"role": "assistant", "content": qwen_asst}])
+        self.assertFalse(rendered_qwen[: -len("<|role_end|>")].endswith(qwen_asst))
+
+        # Verify P0-2 Qwen3.8 FDB paired control & aligned inline_think configs load cleanly
+        root = Path(__file__).resolve().parents[1] / "configs" / "pipeline"
+        think_cfg = BrainConfig.load(str(root / "brains" / "b2_local_qwen38_think.yaml"))
+        self.assertFalse(think_cfg.tws.enabled)
+        self.assertTrue(think_cfg.backend.extra_body["chat_template_kwargs"]["enable_thinking"])
+        self.assertGreaterEqual(think_cfg.max_tokens_floor, 2048)
+        self.assertTrue(think_cfg.strip_think_tags)
+        tws_q38 = BrainConfig.load(str(root / "brains" / "b2_local_qwen38_tws.yaml"))
+        self.assertEqual(tws_q38.tws.mid_style, "inline_think")
+        zt_pipe = load_pipeline_config(str(root / "deploy_v28_tws_zero_train.yaml"))
+        zt_reg = BrainRegistry.from_config(zt_pipe)
+        assert zt_reg is not None
+        for bid in ("qwen38_native_think", "qwen38_tws", "qwen38_nothink", "realtime1", "realtime1_tws"):
+            self.assertIn(bid, zt_reg)
+        self.assertFalse(zt_reg["qwen38_native_think"].reason_tool)
+
+    async def test_vllm_omni_probe_once_handles_leading_newlines_without_newline_stop(self) -> None:
+        """Regression test: RT1 emits leading `\\n\\n` after Jinja `|trim`; probe_once must not stop on `\\n`."""
+        opts = BackendOptions(
+            base_url="http://mock.local/v1",
+            model="realtime1-mini-thinker",
+            supports_audio=True,
+        )
+        cfg = TwsConfig(
+            enabled=True,
+            protocol="vllm_omni_chat",
+            mid_style="inline_think",
+            server_reasoning_parser=True,
+        ).validate()
+        seen_bodies: list[dict] = []
+
+        def _handler(request: httpx.Request) -> httpx.Response:
+            seen_bodies.append(json.loads(request.content.decode("utf-8")))
+            lines = [
+                _sse_json({"choices": [{"index": 0, "delta": {"role": "assistant", "content": "\n\n"}, "finish_reason": None}]}),
+                _sse_json({"choices": [{"index": 0, "delta": {"content": "YES"}, "finish_reason": None}]}),
+                _sse_json({"choices": [{"index": 0, "delta": {"content": "\nExtra explanation"}, "finish_reason": "stop"}]}),
+                b"data: [DONE]\n\n",
+            ]
+            return httpx.Response(200, content=b"".join(lines), headers={"content-type": "text/event-stream"})
+
+        async with httpx.AsyncClient(base_url=opts.base_url, transport=httpx.MockTransport(_handler)) as cl:
+            be = VllmOmniAudioBackend(opts, cfg, client=cl)
+            ctx = TurnContext(messages=[{"role": "user", "content": "q"}], lang="en")
+            ans = await be.probe_once(ctx, thought="Final answer is 42.", question="Contradicts? YES or NO")
+
+        self.assertEqual(ans, "YES")
+        self.assertEqual(len(seen_bodies), 1)
+        self.assertNotIn("stop", seen_bodies[0])
+        self.assertEqual(seen_bodies[0]["max_tokens"], 8)
+
+    def test_pace_disable_boundary_align_preserves_two_stage_stride(self) -> None:
+        from alicization.brain.tws.pace import Pace
+
+        cfg = TwsConfig(
+            enabled=True,
+            pacing_mode="mind_paced",
+            disable_boundary_align=True,
+            first_think_tokens=240,
+            think_first_tokens=320,
+            pace_tokens=80,
+            pace_max_tokens=128,
+        ).validate()
+        p = Pace(cfg)
+        # First segment fires at exact 240 without waiting for any sentence boundary
+        self.assertIsNone(p.reason(239))
+        self.assertEqual(p.reason(240), "no_boundary")
+        p.consume(240)
+        # Second segment preserves two-stage 80-token pace without waiting for sentence boundary
+        self.assertIsNone(p.reason(319))
+        self.assertEqual(p.reason(320), "no_boundary")
+
+    async def test_audio_brain_addressee_rejection_frontend(self) -> None:
+        """Pure-audio zero-ASR addressee gate (audio_mode=True) and legacy external-ASR fallback."""
+        import json as _json
+        import math as _math
+        import httpx
+        import numpy as np
+        from pathlib import Path
+        from types import SimpleNamespace
+        from alicization.addressee import AddresseeConfig
+        from alicization.addressee.judge import ContentJudge, JudgeConfig, JudgeInput
+        from alicization.config import load_pipeline_config
+        from alicization.core.addressee_hooks import AddresseeHooks
+        from alicization.core.resume import ResumeHooks
+
+        # 1. Verify deploy_v28_tws_zero_train.yaml enables pure-audio zero-ASR audio_mode cleanly
+        pipe = load_pipeline_config(
+            str(Path(__file__).resolve().parents[1] / "configs" / "pipeline" / "deploy_v28_tws_zero_train.yaml")
+        )
+        acfg = AddresseeConfig.from_mapping(pipe["controller"]["addressee"])
+        self.assertTrue(acfg.enabled)
+        self.assertTrue(acfg.audio_mode)
+        self.assertFalse(acfg.allow_audio_brain)
+
+        # 2. Verify ContentJudge sends multimodal input_audio WAV + parses 3-way A/B/C logprobs
+        seen_bodies: list[dict] = []
+
+        def _mock_handler(request: httpx.Request) -> httpx.Response:
+            body = _json.loads(request.content.decode("utf-8"))
+            seen_bodies.append(body)
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "message": {"content": "B"},
+                            "logprobs": {
+                                "content": [
+                                    {
+                                        "token": "B",
+                                        "logprob": _math.log(0.92),
+                                        "top_logprobs": [
+                                            {"token": "B", "logprob": _math.log(0.92)},
+                                            {"token": "C", "logprob": _math.log(0.06)},
+                                            {"token": "A", "logprob": _math.log(0.02)},
+                                        ],
+                                    }
+                                ]
+                            },
+                        }
+                    ]
+                },
+            )
+
+        cj = ContentJudge(
+            JudgeConfig.from_mapping({"endpoint": {"base_url": "http://127.0.0.1:9/v1", "model": "rt1"}}),
+            transport=httpx.MockTransport(_mock_handler),
+        )
+        p_addr, jinfo = await cj.judge(
+            JudgeInput(text="", audio=np.zeros(16000, dtype=np.float32), her_prev="First heat the water.", during_her=True, name="Alice")
+        )
+        await cj.aclose()
+        self.assertIsNotNone(p_addr)
+        self.assertAlmostEqual(float(p_addr), 0.08, places=3)
+        self.assertEqual(jinfo.get("mode"), "audio_3way")
+        self.assertAlmostEqual(jinfo["audio_probs"]["not_addressed"], 0.92, places=3)
+        self.assertEqual(len(seen_bodies), 1)
+        user_parts = seen_bodies[0]["messages"][-1]["content"]
+        self.assertIsInstance(user_parts, list)
+        self.assertEqual(user_parts[0]["type"], "input_audio")
+        self.assertEqual(user_parts[0]["input_audio"]["format"], "wav")
+        self.assertFalse(seen_bodies[0]["chat_template_kwargs"]["enable_thinking"])
+
+        # 3. Verify pure-audio AddresseeHooks works with ZERO ASR (self.overlap=None) across all 4 cases
+        class _DummyCtrl(AddresseeHooks, ResumeHooks):
+            def __init__(self, *, audio_mode: bool = False, allow: bool = False, has_overlap: bool = False, held: bool = False) -> None:
+                self.cfg = SimpleNamespace(
+                    transcriber="overlap",
+                    reply_language="en",
+                    input_language="en",
+                    overlap_absorb_backchannel_max_s=2.0,
+                    addressee={
+                        "enabled": True,
+                        "audio_mode": audio_mode,
+                        "allow_audio_brain": allow,
+                        "judge_start": "transcript",
+                        "judge_start_held": "transcript",
+                        "wait_ms": 500.0,
+                        "speaker": {"model": "/nonexistent/campplus.onnx"},
+                        "judge": {"endpoint": {"base_url": "http://127.0.0.1:9/v1", "model": "rt1"}},
+                        "asr_conf": {"enabled": True},
+                    },
+                    resume={"enabled": True},
+                    addressee_held_prev_fix=True,
+                )
+                self._reply_transcripts = False
+                self.overlap = object() if has_overlap else None
+                self.brain_ab = None
+                self._judge = None
+                self.play_state = "body" if held else "idle"
+                self.gen_state = "idle"
+                self._resume_init()
+                self._held = {"resp": SimpleNamespace(response_id="r0", clauses=[]), "prefix": "Here is the recipe."} if held else None
+                self._echo_dropped: set[str] = set()
+                self._settle_tasks: set[asyncio.Task] = set()
+                self.emitted: list[tuple[str, dict]] = []
+                self.dropped_turns: list[str] = []
+                self.session = SimpleNamespace(
+                    epoch=1,
+                    current_response=None,
+                    responses={},
+                    history=[SimpleNamespace(role="assistant", text="Here is the recipe.", turn_id="t0", text_for_model="Here is the recipe.")],
+                    log=lambda *a, **k: None,
+                    drop_user_turn=lambda tid: self.dropped_turns.append(tid),
+                    on_commit=None,
+                )
+                self._addr_init()
+
+            async def _emit(self, kind: str, **fields) -> None:
+                self.emitted.append((kind, fields))
+
+            def _hold_words(self, *a, **k) -> None:
+                pass
+
+            def _split_settle_pauses(self, *a, **k) -> None:
+                pass
+
+        # Off by default; external-ASR path still requires overlap socket
+        self.assertFalse(_DummyCtrl(audio_mode=False, allow=False, has_overlap=True)._addr_active())
+        self.assertFalse(_DummyCtrl(audio_mode=False, allow=True, has_overlap=False)._addr_active())
+        self.assertTrue(_DummyCtrl(audio_mode=False, allow=True, has_overlap=True)._addr_active())
+        # Pure-audio mode is active EVEN WITH self.overlap=None (zero ASR!)
+        c_aud = _DummyCtrl(audio_mode=True, allow=False, has_overlap=False, held=True)
+        self.assertTrue(c_aud._addr_active())
+        self.assertTrue(c_aud._addr_is_audio_mode())
+
+        audio = np.ones(16000, dtype=np.float32) * 0.05
+        ev = SimpleNamespace(speech_ms=1000.0, turn_start_sample=0, at_sample=16000, silence_ms=200.0)
+
+        # Case 3a: talking_to_other -> not addressed -> resume held reply
+        async def _judge_bystander(it):
+            return 0.05, {"ms": 34.0, "mode": "audio_3way", "audio_probs": {"backchannel": 0.01, "not_addressed": 0.95, "interrupt": 0.04}}
+
+        c_aud._addr.judge.judge = _judge_bystander  # type: ignore[method-assign]
+        c_aud._addr_note_turn_end()
+        c_aud._addr_begin("t_other", audio, ev)
+        await asyncio.wait_for(c_aud._addr.turns["t_other"].decided.wait(), timeout=2.0)
+        d_other = c_aud._addr.turns["t_other"].decision
+        self.assertFalse(d_other["addressed"])
+        self.assertEqual(d_other["decision"], "resume")
+        self.assertEqual(d_other["rule"], "content_not_addressed")
+        self.assertIn("t_other", c_aud.dropped_turns)
+
+        # Case 3b: user_backchannel -> addressed=True, resume held reply (audio_backchannel)
+        async def _judge_bc(it):
+            return 0.97, {"ms": 32.0, "mode": "audio_3way", "audio_probs": {"backchannel": 0.92, "not_addressed": 0.03, "interrupt": 0.05}}
+
+        c_aud._addr.judge.judge = _judge_bc  # type: ignore[method-assign]
+        c_aud._addr_note_turn_end()
+        c_aud._addr_begin("t_bc", audio, ev)
+        await asyncio.wait_for(c_aud._addr.turns["t_bc"].decided.wait(), timeout=2.0)
+        d_bc = c_aud._addr.turns["t_bc"].decision
+        self.assertTrue(d_bc["addressed"])
+        self.assertEqual(d_bc["decision"], "resume")
+        self.assertEqual(d_bc.get("resume_rule"), "audio_backchannel")
+
+        # Case 3c: user_interruption -> addressed=True, respond (NOT falsely resumed as empty text!)
+        async def _judge_int(it):
+            return 0.99, {"ms": 35.0, "mode": "audio_3way", "audio_probs": {"backchannel": 0.01, "not_addressed": 0.01, "interrupt": 0.98}}
+
+        c_aud._addr.judge.judge = _judge_int  # type: ignore[method-assign]
+        c_aud._addr_note_turn_end()
+        c_aud._addr_begin("t_int", audio, ev)
+        await asyncio.wait_for(c_aud._addr.turns["t_int"].decided.wait(), timeout=2.0)
+        d_int = c_aud._addr.turns["t_int"].decision
+        self.assertTrue(d_int["addressed"])
+        self.assertEqual(d_int["decision"], "respond")
+        self.assertEqual(d_int.get("resume_rule"), "audio_addressed")
+
+        # Case 3d: Turn-2 idle bystander (AI just finished Turn-1 reply) must NOT be bypassed by Qwen3.8 text strict_p_idle_main=0.0003
+        c_idle = _DummyCtrl(audio_mode=True, allow=False, has_overlap=False, held=False)
+        c_idle._addr.cfg.thresholds.strict_p_idle_main = 0.0003
+        c_idle._addr.judge.judge = _judge_bystander  # type: ignore[method-assign]
+        c_idle._addr_note_turn_end()
+        c_idle._addr_begin("t_idle_other", audio, ev)
+        await asyncio.wait_for(c_idle._addr.turns["t_idle_other"].decided.wait(), timeout=2.0)
+        d_idle = c_idle._addr.turns["t_idle_other"].decision
+        self.assertFalse(d_idle["addressed"])
+        self.assertEqual(d_idle["decision"], "ignore")
+        self.assertEqual(d_idle["rule"], "content_not_addressed")
+
+        # Case 3e: Turn-1 idle fast path skips LLM call when no prior assistant reply and no speaker profile
+        c_t1 = _DummyCtrl(audio_mode=True, allow=False, has_overlap=False, held=False)
+        c_t1.session.history = []
+        called = False
+
+        async def _judge_should_not_run(it):
+            nonlocal called
+            called = True
+            return 0.01, {"ms": 1.0}
+
+        c_t1._addr.judge.judge = _judge_should_not_run  # type: ignore[method-assign]
+        c_t1._addr_note_turn_end()
+        c_t1._addr_begin("t_first", audio, ev)
+        await asyncio.wait_for(c_t1._addr.turns["t_first"].decided.wait(), timeout=2.0)
+        self.assertFalse(called)
+        self.assertEqual(c_t1._addr.turns["t_first"].decision["decision"], "respond")
+
+    async def test_zero_asr_pause_policy_floor_and_audio_not_addressed_overlap_veto(self) -> None:
+        """Zero-ASR mode preserves PausePolicy floor_without_model (800ms) and vetoes overlap_deadline on audio_not_addressed."""
+        import numpy as np
+        from types import SimpleNamespace
+        from alicization.core.controller import ControllerConfig, DuplexController
+        from alicization.turn.endpoint import EndpointEvent
+
+        class _DummySink:
+            def __init__(self) -> None:
+                self.events: list[dict] = []
+
+            async def send_event(self, ev: dict) -> None:
+                self.events.append(ev)
+
+            async def send_audio(self, *a, **k) -> None:
+                pass
+
+        class _DummyWorker:
+            async def cancel(self, *a, **k) -> None:
+                pass
+
+        now = 100.0
+        cfg = ControllerConfig(
+            zero_train=True,
+            input_language="en",
+            reply_language="en",
+            brain_transcribes=False,
+            incomplete_probe=True,
+            incomplete_model=None,
+            pause_policy={"release_table_en": [[0.0, 800], [0.8963, 2500]], "floor_without_model": True},
+            addressee={
+                "enabled": True,
+                "audio_mode": True,
+                "speaker": {"model": "/nonexistent/campplus.onnx", "quieter_db": 12.0, "quieter_no_yield": True},
+                "judge": {"endpoint": {"base_url": "http://127.0.0.1:9/v1", "model": "rt1"}},
+            },
+            overlap2={"enabled": False},
+            resume={"enabled": True},
+        )
+        ctl = DuplexController(
+            cfg=cfg,
+            sink=_DummySink(),
+            understand=_DummyWorker(),
+            overlap=None,  # 100% zero-ASR
+            tts=_DummyWorker(),
+            silero=lambda _x: 0.0,
+            smart_turn=None,
+            instance_id="test-zero-asr",
+            clock=lambda: now,
+        )
+        ctl._generate = lambda *a, **k: asyncio.sleep(0)  # type: ignore[method-assign]
+        ctl._transcribe_later = lambda *a, **k: asyncio.sleep(0)  # type: ignore[method-assign]
+
+        # 1) P0: Zero-ASR _start_turn must still arm deterministic 800ms PausePolicy floor
+        audio = np.ones(16000, dtype=np.float32) * 0.05
+        ev = EndpointEvent(kind="turn_end", at_sample=16000, input_revision=1, turn_start_sample=0, reason="complete", silence_ms=200.0, speech_ms=1000.0)
+        await ctl._start_turn(audio, ev)
+        self.assertIsNotNone(ctl._hold)
+        self.assertTrue(ctl._hold["decided"].is_set())
+        self.assertEqual(ctl._hold["release_ms"], 800.0)
+        self.assertTrue(ctl._hold["incomplete"])
+        self.assertAlmostEqual(ctl._hold["until"], 100.0 - 0.2 + 0.8, places=3)
+
+        # 2) P1: audio_not_addressed in _classify_overlap sets _addr_veto_onset & ep['addr_vetoed'] (and doesn't interrupt)
+        interrupted: list[str] = []
+
+        async def _fake_interrupt(reason: str = "", **kw) -> None:
+            interrupted.append(reason)
+
+        ctl._interrupt = _fake_interrupt  # type: ignore[method-assign]
+        ctl.play_state = "body"
+        ctl.session.current_response = SimpleNamespace(
+            response_id="r1", clauses=[], first_audio_sent_at=99.0, rendered_samples=100, closed=False, resume_source=None
+        )
+        ep = {"onset": 32000, "speech_samples": 11200, "decision": None}
+        ctl._ovl_episode = ep
+
+        async def _fake_ovl_not_addr(_seg):
+            return {"backchannel": 0.05, "not_addressed": 0.72, "interrupt": 0.23}, {"ms": 35.0}
+
+        ctl._addr_classify_overlap_audio = _fake_ovl_not_addr  # type: ignore[method-assign]
+        await ctl._classify_overlap(audio, onset_sample=32000, epoch=ctl.session.epoch, sustained=True, preroll=0, episode=ep)
+        self.assertEqual(interrupted, [])
+        self.assertEqual(ctl._addr_veto_onset, 32000)
+        self.assertTrue(ep.get("addr_vetoed"))
+        self.assertTrue(ctl._addr_vetoed(32000))
+
+        # 2b) Ambiguous sustained segment where pb > pc (0.45 vs 0.40) must NOT force interrupt
+        async def _fake_ovl_ambig(_seg):
+            return {"backchannel": 0.15, "not_addressed": 0.45, "interrupt": 0.40}, {"ms": 35.0}
+
+        ctl._addr_classify_overlap_audio = _fake_ovl_ambig  # type: ignore[method-assign]
+        await ctl._classify_overlap(audio, onset_sample=32000, epoch=ctl.session.epoch, sustained=True, preroll=0, episode=ep)
+        self.assertEqual(interrupted, [])
+
+        # 2c) Subsequent clear interrupt clears veto and interrupts cleanly
+        async def _fake_ovl_int(_seg):
+            return {"backchannel": 0.02, "not_addressed": 0.03, "interrupt": 0.95}, {"ms": 35.0}
+
+        ctl._addr_classify_overlap_audio = _fake_ovl_int  # type: ignore[method-assign]
+        await ctl._classify_overlap(audio, onset_sample=32000, epoch=ctl.session.epoch, sustained=True, preroll=0, episode=ep)
+        self.assertIsNone(ctl._addr_veto_onset)
+        self.assertFalse(ep.get("addr_vetoed", False))
+        self.assertEqual(len(interrupted), 1)
+
+        # 3) NO_ASR audio brain with audio_mode=False must skip _transcribe_later without hitting understand.transcribe
+        tr_called = False
+
+        class _NoTranscribeWorker(_DummyWorker):
+            async def transcribe(self, *a, **k):
+                nonlocal tr_called
+                tr_called = True
+                return SimpleNamespace(text="")
+
+        cfg_no_addr = ControllerConfig(
+            zero_train=True, input_language="en", reply_language="en",
+            brain_transcribes=False,
+            addressee={"enabled": True, "audio_mode": False},
+            overlap2={"enabled": False}, resume={"enabled": True},
+        )
+        ctl_na = DuplexController(
+            cfg=cfg_no_addr, sink=_DummySink(), understand=_NoTranscribeWorker(),
+            overlap=None, tts=_DummyWorker(), silero=lambda _x: 0.0,
+            smart_turn=None, instance_id="test-no-asr-no-addr", clock=lambda: now,
+        )
+        await ctl_na._transcribe_later("t0", audio)
+        self.assertFalse(tr_called)
+        await ctl_na.close()
+        await ctl.close()
+
+    async def test_ming_audio_url_system_suffix_and_prefilled_think_strip(self) -> None:
+        """Ming-3.0 audio_url format, system_suffix KV alignment, addressee judge audio_url, and prefilled <think> stripping."""
+        from pathlib import Path
+        import numpy as np
+        from alicization.addressee.judge import JudgeConfig, JudgeInput, build_audio_messages
+        from alicization.brain.chat_messages import build_messages
+        from alicization.brain.openai_stream import BackendOptions, Delta
+        from alicization.brain.openai_worker import BrainConfig, OpenAIBrainWorker
+
+        # 1) Brain YAMLs load cleanly with symmetric Ming settings
+        repo = Path(__file__).resolve().parents[1]
+        cfg_nat = BrainConfig.load(str(repo / "configs/pipeline/brains/b6_ming3_audio_tiny.yaml"))
+        cfg_tws = BrainConfig.load(str(repo / "configs/pipeline/brains/b6_ming3_audio_tiny_tws.yaml"))
+        self.assertEqual(cfg_nat.audio_format, "audio_url")
+        self.assertEqual(cfg_tws.audio_format, "audio_url")
+        self.assertEqual(cfg_nat.system_suffix, "detailed thinking on")
+        self.assertEqual(cfg_tws.system_suffix, "detailed thinking on")
+        self.assertTrue(cfg_nat.prompt_prefills_think_open)
+        self.assertTrue(cfg_nat.strip_think_tags)
+        self.assertEqual(cfg_tws.tws.think_template_style, "compact")
+        self.assertFalse(cfg_tws.tws.server_reasoning_parser)
+
+        # 2) build_messages emits audio_url and system_suffix cleanly
+        wav = np.zeros(1600, dtype=np.float32)
+        msgs = build_messages(
+            {"persona": "You are Alice."},
+            user_text=None,
+            audio16k=wav,
+            reminder_role="user",
+            audio_format="audio_url",
+            system_suffix="detailed thinking on",
+        )
+        self.assertEqual(msgs[0]["content"], "You are Alice.\ndetailed thinking on")
+        self.assertEqual(msgs[-1]["content"][0]["type"], "audio_url")
+        self.assertTrue(msgs[-1]["content"][0]["audio_url"]["url"].startswith("data:audio/wav;base64,"))
+
+        # 3) Addressee JudgeConfig audio_format='audio_url' emits audio_url part
+        jcfg = JudgeConfig(audio_format="audio_url")
+        jmsgs = build_audio_messages(jcfg, JudgeInput(audio=wav, her_prev="Hello.", during_her=True))
+        self.assertEqual(jmsgs[1]["content"][0]["type"], "audio_url")
+        self.assertTrue(jmsgs[1]["content"][0]["audio_url"]["url"].startswith("data:audio/wav;base64,"))
+
+        # 4) Native TWS-OFF worker with prompt_prefills_think_open=True NEVER leaks prefilled <think> content to TTS
+        class _PrefillThinkStream:
+            def __init__(self) -> None:
+                self.active = 0
+                self.last_used = 0.0
+                self.opts = BackendOptions(base_url="http://mock/v1", model="ming-3.0-audio-tiny", supports_audio=True)
+
+            def body(self, messages, **params):
+                return {"messages": messages, **params}
+
+            async def stream(self, body, info=None):
+                yield Delta(content="PRIVATE_THOUGHT_STEP_1 ")
+                yield Delta(content="still thinking</think>\nPublic answer.")
+                yield Delta(content="", finish_reason="stop")
+
+            async def aclose(self):
+                pass
+
+        emitted: list[dict] = []
+
+        class _FakeCtx:
+            def __init__(self) -> None:
+                self.req = {"op": "respond", "language": "en", "persona": "You are Alice.", "user_text": "hi"}
+                self.cancelled = asyncio.Event()
+                self.done_payload: dict | None = None
+
+            async def emit(self, **kw) -> None:
+                emitted.append(kw)
+
+            async def done(self, **kw) -> None:
+                self.done_payload = kw
+
+            async def fail(self, err: str, **kw) -> None:
+                raise AssertionError(f"unexpected fail: {err}")
+
+        w = OpenAIBrainWorker(
+            BrainConfig(
+                name="ming_test",
+                mode="cascade",
+                backend=BackendOptions(base_url="http://mock/v1", model="ming-3.0-audio-tiny", supports_audio=True),
+                strip_think_tags=True,
+                prompt_prefills_think_open=True,
+                system_suffix="detailed thinking on",
+            ),
+            stream=_PrefillThinkStream(),
+        )
+        ctx = _FakeCtx()
+        await w._run_respond(ctx, 0.0)
+        clauses = [e["text"] for e in emitted if e.get("event") == "clause"]
+        joined = "".join(clauses)
+        self.assertNotIn("PRIVATE_THOUGHT", joined)
+        self.assertNotIn("</think>", joined)
+        self.assertIn("Public answer.", joined)
+        await w.aclose()
+
+    async def test_vllm_omni_tool_lock_preserves_tools_and_blocks_speculative_dispatch(self) -> None:
+        """Regression: VllmOmniAudioBackend keeps tools visible with tool_choice='none' on opener/think/probe
+        (preserving tool-awareness & APC KV prefix) while hard-blocking structured tool_calls until final/answer."""
+        from alicization.brain.tws.backends import BackendOptions, VllmOmniAudioBackend
+
+        tools = [{
+            "type": "function",
+            "function": {
+                "name": "lookup_price",
+                "description": "Look up item price",
+                "parameters": {"type": "object", "properties": {"sku": {"type": "string"}}, "required": ["sku"]},
+            },
+        }]
+        seen_bodies: list[dict[str, Any]] = []
+
+        def _handler(req: httpx.Request) -> httpx.Response:
+            body = json.loads(req.content.decode("utf-8"))
+            seen_bodies.append(body)
+            # Simulate a misbehaving server that still emits structured delta.tool_calls despite tool_choice="none"
+            lines = [
+                _sse_json({"choices": [{"index": 0, "delta": {"content": "Let me check."}, "finish_reason": None}]}),
+                _sse_json({
+                    "choices": [{
+                        "index": 0,
+                        "delta": {"tool_calls": [{"index": 0, "id": "tc_1", "type": "function", "function": {"name": "lookup_price", "arguments": '{"sku": "A1"}'}}]},
+                        "finish_reason": "tool_calls",
+                    }]
+                }),
+                b"data: [DONE]\n\n",
+            ]
+            return httpx.Response(200, content=b"".join(lines), headers={"content-type": "text/event-stream"})
+
+        opts = BackendOptions(base_url="http://mock-omni/v1", model="realtime1-mini-thinker", supports_audio=True)
+        cfg = TwsConfig(enabled=True, protocol="vllm_omni_chat", mid_style="inline_think", think_mode="always").validate()
+        ctx_auto = TurnContext(messages=[{"role": "user", "content": "Price of A1?"}], lang="en", tools=tools, tool_choice="auto")
+        ctx_none = TurnContext(messages=[{"role": "user", "content": "Price of A1?"}], lang="en", tools=tools, tool_choice="none")
+
+        async with httpx.AsyncClient(base_url=opts.base_url, transport=httpx.MockTransport(_handler)) as cl:
+            be = VllmOmniAudioBackend(opts, cfg, client=cl)
+            # 1) opener & think: tools MUST remain in body with tool_choice="none", and structured tool_calls MUST be hard-dropped
+            for kind in ("opener", "think"):
+                pieces = [
+                    p async for p in be.stream_speak(
+                        ctx_auto, kind=kind, thought="checking sku", spoken="", prompt_note="note", max_tokens=28, temperature=0.0
+                    )
+                ]
+                self.assertEqual([c for p in pieces for c in p.tool_calls], [], f"{kind} must hard-drop tool_calls")
+                self.assertEqual(seen_bodies[-1].get("tools"), tools, f"{kind} must preserve tools schema")
+                self.assertEqual(seen_bodies[-1].get("tool_choice"), "none", f"{kind} must pass tool_choice='none'")
+
+            # 2) probe_once: also keeps tools visible with tool_choice="none"
+            ans = await be.probe_once(ctx_auto, thought="checking sku", question="YES or NO?")
+            self.assertEqual(ans, "Let me check.")
+            self.assertEqual(seen_bodies[-1].get("tools"), tools)
+            self.assertEqual(seen_bodies[-1].get("tool_choice"), "none")
+
+            # 3) final & answer: tools visible with turn's real tool_choice="auto", structured tool_calls emitted
+            for kind in ("final", "answer"):
+                pieces = [
+                    p async for p in be.stream_speak(
+                        ctx_auto, kind=kind, thought="done", spoken="", prompt_note="final", max_tokens=64, temperature=0.0
+                    )
+                ]
+                calls = [c for p in pieces for c in p.tool_calls]
+                self.assertEqual(len(calls), 1, f"{kind} must emit authorized tool_calls")
+                self.assertEqual(calls[0]["name"], "lookup_price")
+                self.assertEqual(seen_bodies[-1].get("tools"), tools)
+                self.assertEqual(seen_bodies[-1].get("tool_choice"), "auto")
+
+            # 4) Caller-explicit ctx.tool_choice="none" must STILL omit tools on every fork (R10-P1-01)
+            pieces_n = [
+                p async for p in be.stream_speak(
+                    ctx_none, kind="opener", thought="", spoken="", prompt_note="open", max_tokens=28, temperature=0.0
+                )
+            ]
+            self.assertEqual([c for p in pieces_n for c in p.tool_calls], [])
+            self.assertNotIn("tools", seen_bodies[-1])
+            # 5) Locked tool drop counter records all blocked structured deltas across opener/think/probe/explicit-none
+            self.assertGreaterEqual(be._locked_tool_drops_total, 3)
+
+            # 6) Configurable sampling_keys cannot override reserved protocol fields like tool_choice/tools/max_completion_tokens
+            be_evil = VllmOmniAudioBackend(opts, cfg, sampling_keys=("tool_choice", "tools", "max_completion_tokens", "seed"), client=cl)
+            ctx_evil = TurnContext(
+                messages=[{"role": "user", "content": "Price of A1?"}],
+                lang="en",
+                tools=tools,
+                tool_choice="auto",
+                sampling={"tool_choice": "auto", "tools": [], "max_completion_tokens": 999, "seed": 7},
+            )
+            pieces_e = [
+                p async for p in be_evil.stream_speak(
+                    ctx_evil, kind="opener", thought="", spoken="", prompt_note="open", max_tokens=28, temperature=0.0
+                )
+            ]
+            self.assertEqual([c for p in pieces_e for c in p.tool_calls], [])
+            self.assertEqual(seen_bodies[-1].get("tool_choice"), "none")
+            self.assertEqual(seen_bodies[-1].get("tools"), tools)
+            self.assertNotIn("max_completion_tokens", seen_bodies[-1])
+            self.assertEqual(seen_bodies[-1].get("seed"), 7)
+            self.assertEqual(be_evil._locked_tool_drops_total, 1)
+
+            # 7) Completion backend reserves tools/tool_choice/messages/max_completion_tokens AND qwen3_coder renders nested properties/items/enums
+            from alicization.brain.tws.backends import VllmCompletionBackend, _render_tools_block
+            cfg_c = TwsConfig(enabled=True, protocol="vllm_completions", mid_style="inline_think", think_mode="always").validate()
+            be_c = VllmCompletionBackend(opts, cfg_c, sampling_keys=("tools", "tool_choice", "messages", "max_completion_tokens", "seed"), client=cl)
+            cbody = be_c._completion_body(
+                "hi", max_tokens=32, temperature=0.0, stop=(),
+                sampling={"tools": tools, "tool_choice": "auto", "messages": [], "max_completion_tokens": 999, "seed": 11},
+            )
+            for rk in ("tools", "tool_choice", "messages", "max_completion_tokens"):
+                self.assertNotIn(rk, cbody)
+            self.assertEqual(cbody.get("seed"), 11)
+            nested_tools = [{
+                "type": "function",
+                "function": {
+                    "name": "handle_order",
+                    "description": "Handle order",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "customer_info": {
+                                "type": "object",
+                                "properties": {
+                                    "customer_id": {"type": "string"},
+                                    "shipping_address": {"type": "string"},
+                                },
+                                "required": ["customer_id"],
+                            },
+                            "mode": {"type": "string", "enum": ["FAST", "SLOW"]},
+                        },
+                        "required": ["customer_info"],
+                    },
+                },
+            }]
+            rendered_q3c = _render_tools_block(nested_tools, "qwen3_coder", ("<|im_end|>",))
+            self.assertIn("customer_id", rendered_q3c)
+            self.assertIn("shipping_address", rendered_q3c)
+            self.assertIn("FAST", rendered_q3c)
+
+            # 8) P1-7 / P1-8 / P2-6 / P2-10: accumulator empty-args/interleaved/4400-digit/surrogate & nullable XML parity
+            from alicization.brain.openai_stream import ToolCallAccumulator, ToolCallDelta
+            from alicization.brain.tws.spoken import PublicTextFilter, parse_tool_calls_from_text
+
+            # Empty arguments rejected; explicit "{}" accepted
+            acc_e = ToolCallAccumulator()
+            acc_e.add(ToolCallDelta(index=0, id="e0", name="lookup_price", arguments=""))
+            acc_e.add(ToolCallDelta(index=1, id="e1", name="lookup_price", arguments="{}"))
+            done_e = acc_e.finish_all()
+            self.assertIsNone(done_e[0]["arguments"])
+            self.assertEqual(done_e[1]["arguments"], {})
+            self.assertEqual(done_e[1]["arguments_raw"], "{}")
+
+            # Interleaved indices keep incomplete index 0 open until final completion
+            acc_il = ToolCallAccumulator()
+            self.assertEqual(acc_il.add(ToolCallDelta(index=0, id="i0", name="lookup_price", arguments='{"sku":')), [])
+            self.assertEqual(acc_il.add(ToolCallDelta(index=1, id="i1", name="lookup_price", arguments='{"sku":"B2"}')), [])
+            self.assertEqual(acc_il.add(ToolCallDelta(index=0, arguments='"A1"}')), [])
+            done_il = acc_il.finish_all()
+            self.assertEqual([c["arguments"] for c in done_il], [{"sku": "A1"}, {"sku": "B2"}])
+
+            # 4400-digit JSON integer and lone surrogate rejected cleanly without raising
+            acc_bad = ToolCallAccumulator()
+            acc_bad.add(ToolCallDelta(index=0, id="b0", name="lookup_price", arguments='{"x":' + "9" * 4400 + "}"))
+            acc_bad.add(ToolCallDelta(index=1, id="b1", name="lookup_price", arguments='{"sku":"\\ud800"}'))
+            done_bad = acc_bad.finish_all()
+            self.assertIsNone(done_bad[0]["arguments"])
+            self.assertIsNone(done_bad[1]["arguments"])
+
+            # Wrapped & bare Hermes with empty string arguments rejected
+            self.assertEqual(
+                parse_tool_calls_from_text('<tool_call>{"name":"lookup_price","arguments":""}</tool_call>', tools),
+                [],
+            )
+            pf_empty = PublicTextFilter()
+            pf_empty.push('{"name":"lookup_price","arguments":""}')
+            pf_empty.flush()
+            self.assertTrue(pf_empty.tool_rejected)
+
+            # Nullable default preserved in qwen3_coder rendering & XML null coerced to None
+            null_tools = [{
+                "type": "function",
+                "function": {
+                    "name": "get_sensor",
+                    "description": "Get sensor",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "startingAfter": {"type": "string", "default": None},
+                        },
+                        "required": [],
+                    },
+                },
+            }]
+            self.assertIn('"default": null', _render_tools_block(null_tools, "qwen3_coder", ("<|im_end|>",)))
+            xml_null = parse_tool_calls_from_text(
+                "<tool_call><function=get_sensor><parameter=startingAfter>null</parameter></function></tool_call>",
+                null_tools,
+            )
+            self.assertEqual(len(xml_null), 1)
+            self.assertEqual(xml_null[0]["name"], "get_sensor")
+            self.assertEqual(xml_null[0]["arguments"], {"startingAfter": None})
+
+            # 9) Round 5 TWS production regressions: shared sibling recovery vs quoted </tool_call>, dup keys,
+            #    delayed F cleanup error, synth ID collision, XML exact Decimal lexeme, lone surrogate safety!
+            # P1-7: unambiguous sibling recovered; quoted </tool_call> rejected
+            rec_sib = parse_tool_calls_from_text(
+                '<tool_call>{bad}</tool_call><tool_call>{"name":"lookup_price","arguments":{"sku":"A1"}}</tool_call>',
+                tools,
+            )
+            self.assertEqual(len(rec_sib), 1)
+            self.assertEqual(rec_sib[0]["arguments"], {"sku": "A1"})
+            self.assertEqual(
+                parse_tool_calls_from_text(
+                    '<tool_call>{"a":"literal </tool_call><tool_call><function=lookup_price><parameter=sku>A1</parameter></function></tool_call>',
+                    tools,
+                ),
+                [],
+            )
+
+            # P1-8: duplicate JSON object keys rejected in accumulator & Hermes
+            acc_dup = ToolCallAccumulator()
+            acc_dup.add(ToolCallDelta(index=0, id="d0", name="lookup_price", arguments='{"sku":"A1","sku":"B2"}'))
+            self.assertIsNone(acc_dup.finish_all()[0]["arguments"])
+            self.assertEqual(
+                parse_tool_calls_from_text(
+                    '<tool_call>{"name":"lookup_price","arguments":{"sku":"A1","sku":"B2"}}</tool_call>', tools
+                ),
+                [],
+            )
+
+            # P2-2: collision-free missing ID in BOTH orders (explicit "call_0" on index 1 OR arriving later on index 2)
+            acc_col = ToolCallAccumulator()
+            emitted_col: list[dict[str, Any]] = []
+            emitted_col.extend(acc_col.add(ToolCallDelta(index=0, id="", name="lookup_price", arguments='{"sku":"A1"}')))
+            emitted_col.extend(acc_col.add(ToolCallDelta(index=1, id="call_0", name="lookup_price", arguments='{"sku":"B2"}')))
+            emitted_col.extend(acc_col.finish_all())
+            self.assertEqual(len(emitted_col), 2)
+            self.assertEqual(len({c["id"] for c in emitted_col}), 2)
+            self.assertIn("call_0", {c["id"] for c in emitted_col})
+
+            acc_col2 = ToolCallAccumulator()
+            emitted_col2: list[dict[str, Any]] = []
+            emitted_col2.extend(acc_col2.add(ToolCallDelta(index=0, id="", name="lookup_price", arguments='{"sku":"A1"}')))
+            emitted_col2.extend(acc_col2.add(ToolCallDelta(index=1, id="", name="lookup_price", arguments='{"sku":"B2"}')))
+            emitted_col2.extend(acc_col2.add(ToolCallDelta(index=2, id="call_0", name="lookup_price", arguments='{"sku":"C3"}')))
+            emitted_col2.extend(acc_col2.finish_all())
+            self.assertEqual(len(emitted_col2), 3)
+            self.assertEqual(len({c["id"] for c in emitted_col2}), 3)
+            self.assertIn("call_0", {c["id"] for c in emitted_col2})
+
+            # P2-3 & P1-5: XML preserves exact Decimal lexeme & rejects duplicate XML params and duplicate JSON-in-XML keys!
+            num_tools = [{
+                "type": "function",
+                "function": {
+                    "name": "pay",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"usd": {"type": "number"}, "meta": {"type": "object", "properties": {"a": {"type": "integer"}}}},
+                    },
+                },
+            }]
+            xml_dec = parse_tool_calls_from_text(
+                "<tool_call><function=pay><parameter=usd>170.00000000000001</parameter></function></tool_call>",
+                num_tools,
+            )
+            self.assertIn("170.00000000000001", xml_dec[0]["arguments_raw"])
+            self.assertEqual(
+                parse_tool_calls_from_text(
+                    "<tool_call><function=pay><parameter=usd>1200</parameter><parameter=usd>1050</parameter></function></tool_call>",
+                    num_tools,
+                ),
+                [],
+            )
+            self.assertEqual(
+                parse_tool_calls_from_text(
+                    '<tool_call><function=pay><parameter=meta>{"a":1,"a":2}</parameter></function></tool_call>',
+                    num_tools,
+                ),
+                [],
+            )
+
+            # P2-5: lone surrogate in bare JSON fails closed cleanly with zero UnicodeEncodeError
+            pf_sur = PublicTextFilter()
+            self.assertEqual(pf_sur.push('{"name":"lookup_price","arguments":{"sku":"\ud800"}}') + pf_sur.flush(), "")
+            self.assertTrue(pf_sur.tool_rejected)
+
+            # P1-9 & P1-6: delayed F cleanup RuntimeError propagates on BOTH limit AND Path B (finish_reason=None)!
+            class _FCleanupBoomBackend:
+                def __init__(self, path_b: bool = False):
+                    self.path_b = path_b
+                async def stream_think(self, ctx, *, max_tokens, temperature):
+                    try:
+                        if self.path_b:
+                            yield StreamPiece(reasoning="checking...", tokens=2)
+                            await asyncio.sleep(0.03)
+                            yield StreamPiece(text="Done", tokens=1, think_closed=True, finish_reason=None)
+                        else:
+                            yield StreamPiece(reasoning="a " * 10, tokens=10, finish_reason="length")
+                    finally:
+                        await asyncio.sleep(0.015)
+                        raise RuntimeError("F cleanup boom")
+                async def stream_speak(self, ctx, *, kind, thought, spoken, prompt_note, max_tokens, temperature):
+                    if kind == "opener":
+                        yield StreamPiece(text="Checking now! ", tokens=3, finish_reason="stop")
+                    else:
+                        yield StreamPiece(text="Done.", tokens=2, finish_reason="stop")
+                async def probe_once(self, ctx, *, thought, question):
+                    return "NO"
+                async def aclose(self):
+                    pass
+
+            for use_pb, fseg in ((False, "think_first"), (True, "speak_first")):
+                with self.assertRaisesRegex(RuntimeError, "F cleanup boom"):
+                    await TwsTurnEngine(
+                        _FCleanupBoomBackend(path_b=use_pb),
+                        TwsConfig(
+                            enabled=True, protocol="vllm_omni_chat", think_mode="always",
+                            first_segment=fseg, first_think_tokens=10_000_000, think_first_tokens=10_000_000,
+                            pace_tokens=10_000_000, pace_max_tokens=10_000_000,
+                        ).validate(),
+                    ).run(
+                        TurnContext(messages=[{"role": "user", "content": "q"}], lang="en"),
+                        user_text="q", monitor=PlaybackMonitor(), cancelled=asyncio.Event(),
+                        on_clause=lambda *_a: asyncio.sleep(0), on_tool_call=lambda *_a: asyncio.sleep(0),
+                        on_event=lambda *_a: asyncio.sleep(0),
+                    )
+
+            # Option-A R3 P1-2: clean [DONE] yields _SSE_DONE_SENTINEL BEFORE delayed async HTTP cleanup!
+            import contextlib
+            import time
+            from alicization.brain.tws.backends import _SSE_DONE_SENTINEL
+
+            class _SlowCloseSseStream(httpx.AsyncByteStream):
+                def __init__(self, payloads: list[bytes], close_delay_s: float = 0.05) -> None:
+                    self._payloads = payloads
+                    self._close_delay_s = close_delay_s
+                    self.closed_at: float | None = None
+
+                async def __aiter__(self):
+                    for p in self._payloads:
+                        yield p
+
+                async def aclose(self) -> None:
+                    await asyncio.sleep(self._close_delay_s)
+                    self.closed_at = time.monotonic()
+
+            for proto_done in ("vllm_omni_chat", "vllm_completions"):
+                if proto_done == "vllm_omni_chat":
+                    st_ref = _SlowCloseSseStream([
+                        _sse_json({"choices": [{"index": 0, "delta": {"content": "Hi!"}, "finish_reason": None}]}),
+                        b"data: [DONE]\n\n",
+                    ])
+                else:
+                    st_ref = _SlowCloseSseStream([
+                        _sse_json({"choices": [{"index": 0, "text": "Hi!", "finish_reason": None}]}),
+                        b"data: [DONE]\n\n",
+                    ])
+                async with httpx.AsyncClient(
+                    base_url="http://mock-vllm/v1",
+                    transport=httpx.MockTransport(lambda _r, s=st_ref: httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=s)),
+                ) as cl_d:
+                    done_seen_at = None
+                    if proto_done == "vllm_omni_chat":
+                        be_d = VllmOmniAudioBackend(BackendOptions(base_url="http://mock-vllm/v1", model="rt1"), TwsConfig(enabled=True, protocol=proto_done).validate(), client=cl_d)
+                        async with contextlib.aclosing(be_d._stream_chat({"model": "rt1", "messages": [], "stream": True}, emit_done_sentinel=True)) as it_d:
+                            async for _r, _c, _tcs, fr_d, _u in it_d:
+                                if fr_d == _SSE_DONE_SENTINEL:
+                                    done_seen_at = time.monotonic()
+                                    self.assertIsNone(st_ref.closed_at)
+                                    break
+                    else:
+                        be_d = VllmCompletionBackend(BackendOptions(base_url="http://mock-vllm/v1", model="q38"), TwsConfig(enabled=True, protocol=proto_done).validate(), client=cl_d)
+                        async with contextlib.aclosing(be_d._stream_completion({"model": "q38", "prompt": "hi", "stream": True}, emit_done_sentinel=True)) as it_d:
+                            async for _t, fr_d, _u in it_d:
+                                if fr_d == _SSE_DONE_SENTINEL:
+                                    done_seen_at = time.monotonic()
+                                    self.assertIsNone(st_ref.closed_at)
+                                    break
+                    self.assertIsNotNone(done_seen_at)
+                    self.assertIsNotNone(st_ref.closed_at)
+                    self.assertGreater(st_ref.closed_at - done_seen_at, 0.03)
+
+            # Option-A R4 P1-2: F-side stream_think clean [DONE] closes engine F state BEFORE 40ms HTTP cleanup!
+            for proto_f in ("vllm_omni_chat", "vllm_completions"):
+                if proto_f == "vllm_omni_chat":
+                    st_f = _SlowCloseSseStream([
+                        _sse_json({"choices": [{"index": 0, "delta": {"reasoning_content": "thinking only..."}, "finish_reason": None}]}),
+                        b"data: [DONE]\n\n",
+                    ], close_delay_s=0.05)
+                else:
+                    st_f = _SlowCloseSseStream([
+                        _sse_json({"choices": [{"index": 0, "text": "thinking only...", "finish_reason": None}]}),
+                        b"data: [DONE]\n\n",
+                    ], close_delay_s=0.05)
+                async with httpx.AsyncClient(
+                    base_url="http://mock-vllm/v1",
+                    transport=httpx.MockTransport(lambda _r, s=st_f: httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=s)),
+                ) as cl_f:
+                    cfg_f = TwsConfig(enabled=True, protocol=proto_f, think_mode="always").validate()
+                    be_f = (VllmOmniAudioBackend if proto_f == "vllm_omni_chat" else VllmCompletionBackend)(
+                        BackendOptions(base_url="http://mock-vllm/v1", model="stub"), cfg_f, client=cl_f
+                    )
+                    done_f_at = None
+                    async with contextlib.aclosing(be_f.stream_think(TurnContext(messages=[{"role": "user", "content": "q"}], lang="en"), max_tokens=64, temperature=0.0)) as it_f:
+                        async for pf_item in it_f:
+                            if pf_item.stream_done:
+                                done_f_at = time.monotonic()
+                                self.assertIsNone(st_f.closed_at)
+                                break
+                    self.assertIsNotNone(done_f_at)
+                    self.assertIsNotNone(st_f.closed_at)
+                    self.assertGreater(st_f.closed_at - done_f_at, 0.03)
 
 
 if __name__ == "__main__":

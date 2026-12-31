@@ -1,0 +1,9 @@
+# Qwen3-ASR-1.7B for the Q38 cascade (live FDB v1/v1.5, P5, FDB v3.0) and the ASR worker in front of it.
+# RT1 live runs start no ASR (sockets.understand_overlap: null). FDB v3.0 adds --no-enable-prefix-caching --mm-processor-cache-gb 0.
+python -m vllm.entrypoints.openai.api_server \
+  --model ${QWEN3_ASR_MODEL} --served-model-name qwen3-asr --host 127.0.0.1 --port ${ASR_PORT} \
+  --max-model-len 2048 --kv-cache-memory-bytes 536870912 \
+  --gpu-memory-utilization 0.06 --max-num-seqs 8 --disable-uvicorn-access-log
+python -m alicization.asr.worker --socket ${DESK_DEPLOY}/s/asr/asr.sock \
+  --vllm-url http://127.0.0.1:${ASR_PORT} --vllm-model qwen3-asr \
+  --transcribe-backend qwen-vllm --phrase-backend qwen-vllm --coalesce

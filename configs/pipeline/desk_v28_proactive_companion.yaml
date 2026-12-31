@@ -84,6 +84,7 @@ style_director:
   threads: 4
   min_prob: 0.45
   use_intensity: false
+  events: [sigh, cry]           # vocal events kept; [laugh] is off by default (sounded grating), add laugh to turn it on
 
 # Validated perf candidate: load the lazily loaded models before /health answers (serving/app.py).
 # prewarm_memory_embedder also changes what the first turns of a fresh process retrieve: hybrid (E5 + keyword) from

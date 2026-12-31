@@ -109,6 +109,13 @@
     </button>
     <ul class="brain-menu" id="brainMenu" role="listbox" aria-label="Models" hidden></ul>
   </div>
+  <!-- TWS tier switch: picks the tier of the selected model (*_tws / *_tws_spkfirst brains); greyed out on servers without them. -->
+  <div class="seg tws-seg" id="twsSeg" role="radiogroup" aria-label="Think-While-Speaking" data-i18n-aria="tws.aria" hidden>
+    <span class="seg-cap" aria-hidden="true"><span class="seg-t" id="twsCap">Parallel Mind</span><small>TWS</small></span>
+    <button type="button" role="radio" aria-checked="false" data-tws="off"><span class="seg-t"></span><small></small></button>
+    <button type="button" role="radio" aria-checked="false" data-tws="spk"><span class="seg-t"></span><small></small></button>
+    <button type="button" role="radio" aria-checked="false" data-tws="think"><span class="seg-t"></span><small></small></button>
+  </div>
   <span class="switch-status" id="brainStatus" aria-live="polite"></span>
 </section>
 

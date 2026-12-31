@@ -157,6 +157,18 @@ class AddresseeConfig:
     no_transcript_ms: float = 1500.0  # no transcript this long after the turn end: the reply goes ahead
     gate_cap_ms: float = 2500.0      # safety cap on how long a reply's first audio ever waits for the gate
     multi_party: bool = False        # speaker rule off; content judge only
+    # Allow gating non-transcribing audio brains via the controller's external ASR worker (e.g. Qwen3-ASR)
+    # when paired with a turn-taking-only detector (Smart Turn / VoxTurn) that lacks native rejection.
+    allow_audio_brain: bool = False
+    # Pure-audio zero-ASR mode for non-transcribing audio brains: combines CPU CAM++ speaker voiceprint with
+    # a 1-token multimodal 3-way judge (A=backchannel, B=not_addressed, C=interrupt) on the Audio LLM itself
+    # directly over raw input_audio (zero external ASR, zero extra LLM VRAM). Cascade brains stay untouched.
+    audio_mode: bool = False
+    # Canonical Bayes (0.5) decision boundaries for zero-shot 3-way audio_mode (no benchmark-specific tuning):
+    # reject when P(not_addressed) > 0.5 (i.e. p_addressed < audio_strict_p); treat held overlap as backchannel
+    # when P(backchannel) > P(interrupt) and P(backchannel) >= audio_backchannel_p.
+    audio_strict_p: float = 0.5
+    audio_backchannel_p: float = 0.5
     # with controller.repair on: a turn in an explicit correction form (repair/detect.explicit, 「杉树的杉」「AじゃなくてB」)
     # is said to her (rule repair_pass), whatever the content judge says; the voice rule still applies
     repair_pass: bool = False

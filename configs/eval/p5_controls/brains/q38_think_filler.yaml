@@ -1,0 +1,36 @@
+# P5 Think+Filler brain, family=q38: the native brain unchanged, served by the filler worker
+# (eval harness fdb_filler_worker.py, --filler-text "Hmm, let me think about that."). The worker speaks the fixed
+# clause first, then the model thinks serially and answers in the same reply; the clause is stripped
+# from dialogue history and there is no language retry.
+# generated from the evaluation runners in the authors' eval harness; do not edit by hand
+name: b2_local_qwen38_think
+mode: cascade
+backend:
+  base_url: http://127.0.0.1:18882/v1
+  model: qwen3.8-27b
+  api_key_env: null
+  supports_audio: false
+  connect_timeout_s: 3
+  read_timeout_s: 60
+  extra_body:
+    chat_template_kwargs:
+      enable_thinking: true
+sampling_keys:
+- temperature
+- top_p
+- seed
+reminder_role: user
+language_enforcement:
+  regex: false
+asr:
+  socket: null
+normalize: true
+max_concurrency: 8
+max_tokens_floor: 2048
+strip_think_tags: true
+stop:
+- |2+
+
+
+
+warmup: false

@@ -23,6 +23,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
+from alicization.asr.retry import unclear_history
 from alicization.core.session import ClauseRecord, HistoryItem, ResponseRecord
 from alicization.understand.client import RespondResult
 
@@ -766,12 +767,42 @@ class HarnessHooks:
                 return h.text
         return ""
 
+    def _harness_user_transcript_state(self, turn_id: str) -> tuple[str, str]:
+        """Classify the current transcript state of a user turn in session history.
+
+        Returns ``(state, text)`` where ``state`` is one of:
+        - ``"done"``: non-empty final transcript available
+        - ``"unclear"``: genuine unclear-speech outcome (placeholder text preserved)
+        - ``"empty"``: ASR finished successfully with no recognized words
+        - ``"failed"``: ASR worker explicitly failed
+        - ``"pending"``: still in progress or never arrived
+        """
+        for h in self.session.history:
+            if h.role == "user" and h.turn_id == turn_id:
+                if h.status == "done" and h.text:
+                    return "done", h.text
+                if h.status == "unclear":
+                    return "unclear", h.text or ""
+                if h.status == "empty":
+                    return "empty", ""
+                if h.status == "failed":
+                    return "failed", ""
+        return "pending", ""
+
+    def _continuation_user_text(self, turn_id: str, text: str) -> tuple[str, str]:
+        state, latest = self._harness_user_transcript_state(turn_id)
+        if state in ("unclear", "empty"):
+            latest = latest or unclear_history(self.cfg.reply_language or "ja")
+        return state, text or latest
+
     async def _harness_user_text(self, turn_id: str, timeout_s: float) -> str:
         deadline = self.clock() + timeout_s
         while True:
-            for h in self.session.history:
-                if h.role == "user" and h.turn_id == turn_id and h.status == "done" and h.text:
-                    return h.text
+            state, text = self._harness_user_transcript_state(turn_id)
+            if state == "done":
+                return text
+            if state in ("unclear", "empty", "failed"):
+                return ""
             if self.clock() >= deadline:
                 return ""
             await asyncio.sleep(0.05)
@@ -787,8 +818,27 @@ class HarnessHooks:
             if self.session.epoch != epoch:
                 return None
             await self._emit("harness.forced_text", response_id=resp.response_id, round=st["round"])
-            user_text = await self._harness_user_text(resp.turn_id, 0.0) if resp.kind == "user" else ""
+            user_text = ""
+            tr_state = "done"
+            if resp.kind == "user":
+                user_text = await self._harness_user_text(resp.turn_id, h.cfg.transcript_wait_s)
+                tr_state, user_text = self._continuation_user_text(resp.turn_id, user_text)
             user_text = st.get("repair_user") or user_text      # controller.repair: the corrected request
+            if (
+                resp.kind == "user"
+                and not user_text
+                and tr_state in ("failed", "pending")
+                and getattr(self.cfg, "benchmark_mode", False)
+            ):
+                await self._emit(
+                    "error",
+                    code="tool_continuation_missing_transcript",
+                    message=f"user transcript {tr_state} before forced-text tool continuation",
+                    reason=tr_state,
+                    response_id=resp.response_id,
+                    turn_id=resp.turn_id,
+                    round=st["round"],
+                )
             user = [{"type": "user", "text": user_text}] if user_text else []
             from alicization.harness.runtime import Continuation
             return Continuation(items=st["base_items"] + user + st["round_items"], tools=None, round=st["round"])
@@ -1232,6 +1282,25 @@ class HarnessHooks:
             # acknowledgement would be a duplicate; nothing more is generated for this turn.
             await self._emit("harness.ack_suppressed", response_id=resp.response_id, round=st["round"])
             return None
+        if real:
+            # Re-check history immediately before constructing the continuation so a transcript
+            # that arrived while tools were executing is never lost after user_task's initial wait,
+            # and genuine unclear speech preserves its placeholder instead of failing as infra error.
+            tr_state, user_text = self._continuation_user_text(resp.turn_id, user_text)
+            if (
+                not user_text
+                and tr_state in ("failed", "pending")
+                and getattr(self.cfg, "benchmark_mode", False)
+            ):
+                await self._emit(
+                    "error",
+                    code="tool_continuation_missing_transcript",
+                    message=f"user transcript {tr_state} before tool continuation",
+                    reason=tr_state,
+                    response_id=resp.response_id,
+                    turn_id=resp.turn_id,
+                    round=st["round"],
+                )
         user = [{"type": "user", "text": user_text}] if user_text else []
         if all_dup:
             if st.get("forced_text"):

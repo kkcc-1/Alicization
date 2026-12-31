@@ -966,8 +966,64 @@ def _strict_parse_float(token: str) -> float:
     return val
 
 
+from decimal import Decimal, InvalidOperation
+
+
+class _DuplicateKeyError(ValueError):
+    """Raised when a JSON object contains duplicate keys."""
+
+
+def _no_dup_object_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in pairs:
+        if k in out:
+            raise _DuplicateKeyError(f"duplicate JSON object key: {k!r}")
+        out[k] = v
+    return out
+
+
+def _strict_parse_decimal(token: str) -> Decimal:
+    """Parse finite JSON number as exact Decimal (rejecting Inf/NaN and extreme exponents > 300)."""
+    val = float(token)
+    if not math.isfinite(val):
+        raise ValueError(f"non-finite JSON float overflow not permitted: {token!r}")
+    try:
+        d = Decimal(token)
+    except (InvalidOperation, ValueError) as exc:
+        raise ValueError(f"invalid JSON decimal: {token!r}") from exc
+    if not d.is_finite() or abs(d.adjusted()) > 300:
+        raise ValueError(f"extreme JSON decimal exponent not permitted: {token!r}")
+    return d
+
+
+def _to_json_float_copy(obj: Any) -> Any:
+    if isinstance(obj, Decimal):
+        return float(obj)
+    if isinstance(obj, dict):
+        return {k: _to_json_float_copy(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_to_json_float_copy(x) for x in obj]
+    return obj
+
+
+def _serialize_decimal_json(obj: Any) -> str:
+    """Serialize a dict/list preserving exact Decimal numeric lexemes without binary float rounding."""
+    if isinstance(obj, Decimal):
+        return format(obj, "f") if abs(obj.adjusted()) <= 20 else str(obj)
+    if isinstance(obj, bool) or obj is None or isinstance(obj, (int, float, str)):
+        return json.dumps(obj, ensure_ascii=False)
+    if isinstance(obj, list):
+        return "[" + ",".join(_serialize_decimal_json(x) for x in obj) + "]"
+    if isinstance(obj, dict):
+        parts = [f"{json.dumps(str(k), ensure_ascii=False)}:{_serialize_decimal_json(v)}" for k, v in obj.items()]
+        return "{" + ",".join(parts) + "}"
+    return json.dumps(obj, ensure_ascii=False)
+
+
 def all_json_values_finite(obj: Any) -> bool:
     """Recursively verify that a JSON-like payload contains no NaN/Inf floats (R10-P1-06)."""
+    if isinstance(obj, Decimal):
+        return obj.is_finite()
     if isinstance(obj, float):
         return math.isfinite(obj)
     if isinstance(obj, dict):
@@ -978,14 +1034,48 @@ def all_json_values_finite(obj: Any) -> bool:
 
 
 def _strict_json_loads(s: str) -> Any:
-    """RFC-8259 strict JSON loader rejecting non-finite constants (NaN/Infinity) and float overflows (1e309)."""
-    return json.loads(s, parse_float=_strict_parse_float, parse_constant=_reject_non_finite)
+    """RFC-8259 strict JSON loader rejecting non-finite constants, overflows, and duplicate keys."""
+    return json.loads(
+        s,
+        parse_float=_strict_parse_float,
+        parse_constant=_reject_non_finite,
+        object_pairs_hook=_no_dup_object_pairs,
+    )
 
 
-_STRICT_JSON_DECODER = json.JSONDecoder(parse_float=_strict_parse_float, parse_constant=_reject_non_finite)
+def _strict_json_loads_exact(s: str) -> Any:
+    """RFC-8259 strict JSON loader preserving exact Decimal lexemes and rejecting duplicate keys."""
+    return json.loads(
+        s,
+        parse_float=_strict_parse_decimal,
+        parse_constant=_reject_non_finite,
+        object_pairs_hook=_no_dup_object_pairs,
+    )
 
 
-def _coerce_xml_value(text: str, schema: dict[str, Any] | None) -> Any:
+_STRICT_JSON_DECODER = json.JSONDecoder(
+    parse_float=_strict_parse_float,
+    parse_constant=_reject_non_finite,
+    object_pairs_hook=_no_dup_object_pairs,
+)
+_STRICT_DEC_DECODER = json.JSONDecoder(
+    parse_float=_strict_parse_decimal,
+    parse_constant=_reject_non_finite,
+    object_pairs_hook=_no_dup_object_pairs,
+)
+
+
+def _has_lone_surrogate(obj: Any) -> bool:
+    if isinstance(obj, str):
+        return any(0xD800 <= ord(ch) <= 0xDFFF for ch in obj)
+    if isinstance(obj, dict):
+        return any(_has_lone_surrogate(k) or _has_lone_surrogate(v) for k, v in obj.items())
+    if isinstance(obj, (list, tuple)):
+        return any(_has_lone_surrogate(x) for x in obj)
+    return False
+
+
+def _coerce_xml_value(text: str, schema: dict[str, Any] | None, *, exact_decimal: bool = False) -> Any:
     raw = text
     s = schema or {}
     kinds: set[str] = set()
@@ -998,7 +1088,14 @@ def _coerce_xml_value(text: str, schema: dict[str, Any] | None) -> Any:
         for item in s.get(sub) or ():
             if isinstance(item, dict) and item.get("type"):
                 kinds.add(str(item["type"]))
+    is_nullable = (
+        "null" in kinds
+        or bool(s.get("nullable"))
+        or ("default" in s and s["default"] is None)
+    )
     low = raw.strip().lower()
+    if low == "null" and is_nullable:
+        return None
     if low in _XML_WORDS:
         k, val = _XML_WORDS[low]
         if k in kinds or not kinds:
@@ -1006,7 +1103,9 @@ def _coerce_xml_value(text: str, schema: dict[str, Any] | None) -> Any:
     if "string" in kinds and len(kinds) == 1:
         return raw
     try:
-        return _strict_json_loads(raw)
+        return _strict_json_loads_exact(raw) if exact_decimal else _strict_json_loads(raw)
+    except _DuplicateKeyError:
+        raise
     except (json.JSONDecodeError, ValueError):
         return raw
 
@@ -1017,27 +1116,133 @@ def _validate_hermes_obj(parsed_obj: Any, allowed_names: set[str]) -> dict[str, 
     name = parsed_obj.get("name")
     args_val = parsed_obj.get("arguments")
     if isinstance(args_val, str):
+        if not args_val.strip():
+            return None
         try:
-            args_val = _strict_json_loads(args_val) if args_val.strip() else {}
+            args_val = _strict_json_loads_exact(args_val)
         except (json.JSONDecodeError, ValueError):
             return None
     if not isinstance(name, str) or name.strip() not in allowed_names or not isinstance(args_val, dict):
         return None
-    if not all_json_values_finite(args_val):
+    if not all_json_values_finite(args_val) or _has_lone_surrogate(args_val):
         return None
-    return {"name": name.strip(), "arguments": args_val}
+    return {
+        "name": name.strip(),
+        "arguments": _to_json_float_copy(args_val),
+        "arguments_raw": _serialize_decimal_json(args_val),
+    }
 
 
 def _parse_hermes_json_block(inner: str, allowed_names: set[str]) -> dict[str, Any] | None:
-    """Strictly parse a single Hermes JSON object without scraping XML from argument strings."""
+    """Strictly parse a single Hermes JSON object preserving exact Decimal lexemes & rejecting duplicate keys."""
     s = inner.strip()
     if not (s.startswith("{") and s.endswith("}")):
         return None
     try:
-        parsed_obj = _strict_json_loads(s)
+        parsed_obj = _strict_json_loads_exact(s)
     except (json.JSONDecodeError, ValueError):
         return None
     return _validate_hermes_obj(parsed_obj, allowed_names)
+
+
+def split_top_level_tool_envelopes(captured: str) -> tuple[list[str], str]:
+    """Shared quote-, escape-, and brace-nesting-aware top-level tool envelope splitter (P1-7).
+
+    Recovers unambiguous closed malformed siblings (e.g. `<tool_call>{bad}</tool_call>` followed by a
+    valid sibling) while rejecting ambiguous unclosed quotes or embedded `</tool_call>` inside strings.
+    """
+    envelopes: list[str] = []
+    pos = 0
+    n = len(captured)
+    while pos < n:
+        while pos < n and captured[pos].isspace():
+            pos += 1
+        if pos >= n:
+            break
+        if captured.startswith("<tool_call>", pos):
+            inner_start = pos + len("<tool_call>")
+            ws = inner_start
+            while ws < n and captured[ws].isspace():
+                ws += 1
+            if ws >= n:
+                return envelopes, captured[pos:]
+            if captured[ws] == "{":
+                try:
+                    _obj, j_end = _STRICT_DEC_DECODER.raw_decode(captured, ws)
+                    ws2 = j_end
+                    while ws2 < n and captured[ws2].isspace():
+                        ws2 += 1
+                    if captured.startswith("</tool_call>", ws2):
+                        env_end = ws2 + len("</tool_call>")
+                        envelopes.append(captured[pos:env_end])
+                        pos = env_end
+                        continue
+                except (json.JSONDecodeError, ValueError):
+                    pass
+                in_str = False
+                esc = False
+                depth = 0
+                i = ws
+                closed_at = -1
+                while i < n:
+                    ch = captured[i]
+                    if in_str:
+                        if esc:
+                            esc = False
+                        elif ch == "\\":
+                            esc = True
+                        elif ch == '"':
+                            in_str = False
+                        i += 1
+                        continue
+                    if captured.startswith("<tool_call>", i):
+                        return envelopes, captured[pos:]
+                    if ch == '"':
+                        in_str = True
+                    elif ch == "{":
+                        depth += 1
+                    elif ch == "}":
+                        depth -= 1
+                        if depth == 0:
+                            ws2 = i + 1
+                            while ws2 < n and captured[ws2].isspace():
+                                ws2 += 1
+                            if captured.startswith("</tool_call>", ws2):
+                                closed_at = ws2 + len("</tool_call>")
+                            break
+                        if depth < 0:
+                            break
+                    i += 1
+                if closed_at < 0:
+                    return envelopes, captured[pos:]
+                envelopes.append(captured[pos:closed_at])
+                pos = closed_at
+                continue
+            close_pos = captured.find("</tool_call>", inner_start)
+            if close_pos < 0 or "<tool_call>" in captured[inner_start:close_pos]:
+                return envelopes, captured[pos:]
+            env_end = close_pos + len("</tool_call>")
+            envelopes.append(captured[pos:env_end])
+            pos = env_end
+            continue
+        if captured.startswith("<function=", pos):
+            close_pos = captured.find("</function>", pos)
+            if close_pos < 0 or "<function=" in captured[pos + len("<function=") : close_pos]:
+                return envelopes, captured[pos:]
+            env_end = close_pos + len("</function>")
+            envelopes.append(captured[pos:env_end])
+            pos = env_end
+            continue
+        if captured[pos] == "{":
+            try:
+                _obj, j_end = _STRICT_DEC_DECODER.raw_decode(captured, pos)
+            except (json.JSONDecodeError, ValueError):
+                return envelopes, captured[pos:]
+            envelopes.append(captured[pos:j_end])
+            pos = j_end
+            continue
+        return envelopes, captured[pos:]
+    return envelopes, ""
 
 
 def _parse_xml_function_block(
@@ -1104,14 +1309,23 @@ def _parse_xml_function_block(
             val_raw = body[pgt + 1 : pclose]
             if "<parameter=" in val_raw or "</parameter>" in val_raw or any(tag and tag in val_raw for tag in forbidden_tags):
                 return []
+            if key in args:
+                return []
             if val_raw.startswith("\n"):
                 val_raw = val_raw[1:]
             if val_raw.endswith("\n"):
                 val_raw = val_raw[:-1]
-            args[key] = _coerce_xml_value(val_raw, prop_map.get(key))
+            try:
+                args[key] = _coerce_xml_value(val_raw, prop_map.get(key), exact_decimal=True)
+            except _DuplicateKeyError:
+                return []
             ppos = pclose + len("</parameter>")
-        if name in allowed_names and all_json_values_finite(args):
-            out.append({"name": name, "arguments": args})
+        if name in allowed_names and all_json_values_finite(args) and not _has_lone_surrogate(args):
+            out.append({
+                "name": name,
+                "arguments": _to_json_float_copy(args),
+                "arguments_raw": _serialize_decimal_json(args),
+            })
         pos = close_idx + len("</function>")
     return out
 
@@ -1149,82 +1363,53 @@ def parse_tool_calls_from_text(
 
     out: list[dict[str, Any]] = []
     if captured.lstrip().startswith("<tool_call>"):
-        # Linear structural scan: once a Hermes '{' begins, consume the complete RFC-8259 JSON object
-        # (quote- and escape-aware via JSONDecoder.raw_decode) BEFORE looking for '</tool_call>'.
-        # Reject malformed/ambiguous framing conservatively without recovering executable inner blocks.
-        xml_idx = 0
+        envelopes, tail = split_top_level_tool_envelopes(captured)
+        if tail.strip() and require_complete:
+            return []
         h_idx = 0
-        pos = 0
-        n = len(captured)
-        jdec = _STRICT_JSON_DECODER
-        aborted_framing = False
-        while pos < n:
-            while pos < n and captured[pos].isspace():
-                pos += 1
-            if pos >= n:
-                break
-            if not captured.startswith("<tool_call>", pos):
-                aborted_framing = True
-                break
-            pos += len("<tool_call>")
-            while pos < n and captured[pos].isspace():
-                pos += 1
-            if pos >= n:
-                aborted_framing = True
-                break
-            if captured[pos] == "{":
-                try:
-                    parsed_obj, json_end = jdec.raw_decode(captured, pos)
-                except (json.JSONDecodeError, ValueError):
-                    # Malformed or non-finite JSON inside <tool_call>: abort conservatively (NEVER scan inner string!)
-                    aborted_framing = True
-                    break
-                ws_end = json_end
-                while ws_end < n and captured[ws_end].isspace():
-                    ws_end += 1
-                if not captured.startswith("</tool_call>", ws_end):
-                    # Missing/ambiguous closing </tool_call> after JSON object: abort conservatively
-                    aborted_framing = True
-                    break
-                pos = ws_end + len("</tool_call>")
-                validated = _validate_hermes_obj(parsed_obj, allowed_names)
-                if validated is not None:
+        xml_idx = 0
+        for env in envelopes:
+            if not (env.startswith("<tool_call>") and env.endswith("</tool_call>")):
+                if require_complete:
+                    return []
+                continue
+            inner = env[len("<tool_call>") : -len("</tool_call>")].strip()
+            if not inner:
+                if require_complete:
+                    return []
+                continue
+            if inner.startswith("{"):
+                parsed_h = _parse_hermes_json_block(inner, allowed_names)
+                if parsed_h is not None:
                     out.append({
                         "id": f"call_hermes_{h_idx}",
-                        "name": validated["name"],
-                        "arguments": validated["arguments"],
+                        "name": parsed_h["name"],
+                        "arguments": parsed_h["arguments"],
+                        "arguments_raw": parsed_h["arguments_raw"],
                         "source": "text_hermes",
                     })
                     h_idx += 1
-            elif captured.startswith("<function=", pos):
-                end = captured.find("</tool_call>", pos)
-                if end < 0:
-                    aborted_framing = True
-                    break
-                inner = captured[pos:end].strip()
-                pos = end + len("</tool_call>")
-                if not inner or "<tool_call>" in inner or any(tag in inner for tag in forbidden_tags):
-                    aborted_framing = True
-                    break
+            elif inner.startswith("<function="):
+                if "<tool_call>" in inner or any(tag in inner for tag in forbidden_tags):
+                    if require_complete:
+                        return []
+                    continue
                 xml_items = _parse_xml_function_block(
                     inner, allowed_names, schemas, require_complete=require_complete, forbidden_tags=forbidden_tags
                 )
                 if not xml_items:
-                    aborted_framing = True
-                    break
+                    if require_complete:
+                        return []
+                    continue
                 for item in xml_items:
                     out.append({
                         "id": f"call_xml_{xml_idx}",
                         "name": item["name"],
                         "arguments": item["arguments"],
+                        "arguments_raw": item["arguments_raw"],
                         "source": "text_xml",
                     })
                     xml_idx += 1
-            else:
-                aborted_framing = True
-                break
-        if aborted_framing and (require_complete or (pos < n and captured[pos:].strip())):
-            return []
         return out
 
     stripped = captured.strip()
@@ -1245,6 +1430,7 @@ def parse_tool_calls_from_text(
                 "id": f"call_xml_{idx}",
                 "name": item["name"],
                 "arguments": item["arguments"],
+                "arguments_raw": item["arguments_raw"],
                 "source": "text_xml",
             })
         return out
@@ -1257,6 +1443,7 @@ def parse_tool_calls_from_text(
                 "id": "call_text_0",
                 "name": parsed_j["name"],
                 "arguments": parsed_j["arguments"],
+                "arguments_raw": parsed_j["arguments_raw"],
                 "source": "text",
             }]
         return []
@@ -1659,6 +1846,11 @@ class PublicTextFilter:
         n = len(text)
         while i < n and self._json_depth > 0:
             ch = text[i]
+            if 0xD800 <= ord(ch) <= 0xDFFF:
+                self._reset_json_scan()
+                self.tool_filter.reject()
+                self.last_push_entered_blocked = True
+                return ""
             ch_bytes = len(ch.encode("utf-8"))
             if self._json_await_key:
                 if ch in " \t\r\n":
@@ -1748,13 +1940,16 @@ class PublicTextFilter:
                 args_raw = parsed.get("arguments")
                 args_ok = False
                 if isinstance(args_raw, dict):
-                    args_ok = all_json_values_finite(args_raw)
+                    args_ok = all_json_values_finite(args_raw) and not _has_lone_surrogate(args_raw)
                 elif isinstance(args_raw, str):
-                    try:
-                        parsed_args = _strict_json_loads(args_raw) if args_raw.strip() else {}
-                        args_ok = isinstance(parsed_args, dict) and all_json_values_finite(parsed_args)
-                    except (json.JSONDecodeError, ValueError):
+                    if not args_raw.strip():
                         args_ok = False
+                    else:
+                        try:
+                            parsed_args = _strict_json_loads(args_raw)
+                            args_ok = isinstance(parsed_args, dict) and all_json_values_finite(parsed_args) and not _has_lone_surrogate(parsed_args)
+                        except (json.JSONDecodeError, ValueError):
+                            args_ok = False
                 if isinstance(name_val, str) and bool(name_val.strip()) and args_ok:
                     self.tool_filter.in_call = True
                     self.last_push_entered_blocked = True

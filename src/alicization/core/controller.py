@@ -367,6 +367,10 @@ class ControllerConfig:
     overlap_accumulate: bool = False
     overlap_merge_gap_ms: float = 600.0
     overlap_accum_cap_s: float = 3.0
+    # 100% zero-training runtime switch: disables all self-trained components (eou_textclf, overlap_textclf,
+    # style_tagger, fine-tuned TTS LoRAs) so the entire duplex pipeline runs strictly on public off-the-shelf
+    # open-source pretrained checkpoints + deterministic runtime rules.
+    zero_train: bool = False
     # Backchannel / interrupt decision (turn/overlap.py OverlapJudge: lists, trained model, thresholds); {} = the
     # original word-list rule.
     overlap_judge: dict[str, Any] = field(default_factory=dict)
@@ -784,11 +788,15 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
         # ---- new-ear turn-taking options (all inert at their defaults)
         self._transcriber: UnderstandClient | None = None     # lazily connected when cfg.transcriber is a socket path
         self._transcriber_connected = False
-        self._judge = OverlapJudge(cfg.overlap_judge) if (cfg.overlap_judge or cfg.asr_auto_language) else None
+        oj_cfg = dict(cfg.overlap_judge) if cfg.overlap_judge else {}
+        if cfg.zero_train:
+            oj_cfg["model"] = None
+            cfg.tts_emotion = False
+        self._judge = OverlapJudge(oj_cfg) if (oj_cfg or cfg.asr_auto_language) else None
         if self._judge is not None and self._judge.model_error:
             log.warning("overlap model not loaded (%s); using the word lists", self._judge.model_error)
         self._eou = None
-        if cfg.incomplete_model:
+        if cfg.incomplete_model and not cfg.zero_train:
             try:
                 from alicization.turn.textclf import TextClassifier
                 self._eou = TextClassifier.load(cfg.incomplete_model)
@@ -804,9 +812,13 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
             self._tv.setdefault("timeout_ms", 600.0)
             self.detector.vote_fn = self._vote_check
         from alicization.turn.pause_policy import PausePolicy
-        self._pp = PausePolicy.from_config(cfg.pause_policy)   # None = W8 behaviour
+        pp_cfg = dict(cfg.pause_policy) if cfg.pause_policy else {}
+        if cfg.zero_train and pp_cfg:
+            pp_cfg["acoustic"] = None
+            pp_cfg.setdefault("floor_without_model", True)
+        self._pp = PausePolicy.from_config(pp_cfg)   # None = W8 behaviour
         self._pp_acoustic = None
-        if self._pp is not None and self._pp.acoustic:
+        if self._pp is not None and self._pp.acoustic and not cfg.zero_train:
             try:
                 from alicization.turn.acoustic import AcousticEOU
                 self._pp_acoustic = AcousticEOU.load(self._pp.acoustic["model"], self._pp.acoustic.get("onnx"))
@@ -1405,6 +1417,8 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
         that do not report one) give None."""
         fn = getattr(client, op)
         r = await (fn(audio, max_new_tokens=max_new_tokens, language=language) if max_new_tokens else fn(audio, language=language))
+        if getattr(r, "error", None):
+            raise RuntimeError(str(r.error))
         return (r.text or "").strip(), getattr(r, "language", None)
 
     async def _transcriber_client(self) -> UnderstandClient:
@@ -1525,8 +1539,10 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
             res = await loop.run_in_executor(self._turn_executor, _compute)
         except asyncio.CancelledError:
             raise
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
             log.exception("async turn score failed")
+            if not self.closed and self.cfg.benchmark_mode:
+                await self._emit("error", code="turn_score_error", message=str(exc), input_revision=rev)
             res = None
         if self.closed:
             return
@@ -2264,8 +2280,16 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
         resp_id = self.session.current_response.response_id if self.session.current_response is not None else None
         dur_s = max(0, len(seg) - preroll) / UPLINK_RATE
         veto_task = self._addr_t0_start(seg, preroll) if self._addr is not None else None
+        audio_ovl_probs: dict[str, float] | None = None
+        audio_ovl_info: dict[str, Any] = {}
+        use_audio_ovl = self._addr_is_audio_mode()
         try:
-            if self.overlap is not None:
+            if use_audio_ovl:
+                audio_ovl_probs, audio_ovl_info = await asyncio.wait_for(
+                    self._addr_classify_overlap_audio(seg[preroll:]),
+                    timeout=self.cfg.overlap_decision_ms / 1000.0,
+                )
+            elif self.overlap is not None:
                 if new_ear:
                     req = self._overlap_asr_language(dur_s)
                     text, asr_lang = await asyncio.wait_for(self._ear(self.overlap, "phrase", seg, req),
@@ -2275,16 +2299,50 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
                     lang_req = self._ear_fixed() or (self.cfg.input_language if self.cfg.input_language in ("ja", "zh", "en") else "ja")
                     r = await asyncio.wait_for(self.overlap.phrase(seg, language=lang_req),
                                                timeout=self.cfg.overlap_decision_ms / 1000.0)
+                    if getattr(r, "error", None):
+                        raise RuntimeError(str(r.error))
                     text = (r.text or "").strip()
         except (asyncio.TimeoutError, Exception) as e:  # noqa: BLE001
             log.warning("overlap classify failed: %s", e)
+            if getattr(self.cfg, "benchmark_mode", False):
+                await self._emit(
+                    "error",
+                    code="overlap_asr_error",
+                    message=f"{type(e).__name__}: {e}",
+                    onset_sample=onset_sample,
+                )
+                if not sustained:
+                    return
             if sustained and self.session.epoch == epoch and self.play_state in ("body", "draining"):
                 await self._interrupt(reason="sustained_speech:unclassified", onset_sample=onset_sample)   # never lose the barge-in fallback
                 return
         if self.session.epoch != epoch or self.play_state not in ("body", "draining"):
             return
         extra: dict[str, Any] = {}
-        if self._judge is not None:
+        if use_audio_ovl:
+            if (self.cfg.overlap_accumulate or self._d4) and seq < self._ovl_decided_seq:
+                return   # an older (shorter) episode prefix answered after a newer one: the newer decision stands
+            self._ovl_decided_seq = seq
+            if audio_ovl_probs is not None:
+                pa = float(audio_ovl_probs.get("backchannel", 0.0))
+                pb = float(audio_ovl_probs.get("not_addressed", 0.0))
+                pc = float(audio_ovl_probs.get("interrupt", 0.0))
+                bc_thr = self._addr.cfg.audio_backchannel_p
+                na_thr = 1.0 - self._addr.cfg.audio_strict_p
+                if pb >= na_thr and pb >= pc and pb >= pa:
+                    decision = "ignore"
+                    extra["audio_not_addressed"] = True
+                elif pa > pc and pa >= bc_thr:
+                    decision = "backchannel"
+                elif pc >= 0.5 or (sustained and pc > pb):
+                    decision = "interrupt"
+                else:
+                    decision = "ignore"
+                extra.update({"audio_s": round(dur_s, 3), "audio_probs": audio_ovl_probs, "audio_ms": audio_ovl_info.get("ms")})
+            else:
+                decision = "interrupt" if sustained else "ignore"
+                extra.update({"audio_s": round(dur_s, 3), "audio_error": audio_ovl_info.get("error")})
+        elif self._judge is not None:
             if (self.cfg.overlap_accumulate or self._d4) and seq < self._ovl_decided_seq:
                 return   # an older (shorter) episode prefix answered after a newer one: the newer decision stands
             self._ovl_decided_seq = seq
@@ -2375,6 +2433,17 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
             if ep is not None and (episode is None or episode is ep):
                 ep.pop("addr_vetoed", None)
                 ep.pop("bg_mark", None)
+            veto_onset = getattr(self, "_addr_veto_onset", None)
+            if (veto_onset is not None
+                    and (veto_onset == onset_sample or (ep is not None and veto_onset == ep["onset"]))):
+                self._addr_veto_onset = None
+        if extra.get("audio_not_addressed"):
+            self._addr_veto_onset = onset_sample
+            if ep is not None and (episode is None or episode is ep):
+                ep["addr_vetoed"] = True
+        elif use_audio_ovl:
+            if ep is not None and (episode is None or episode is ep):
+                ep.pop("addr_vetoed", None)
             veto_onset = getattr(self, "_addr_veto_onset", None)
             if (veto_onset is not None
                     and (veto_onset == onset_sample or (ep is not None and veto_onset == ep["onset"]))):
@@ -2499,6 +2568,23 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
             else:
                 asyncio.create_task(self._incompleteness_probe(turn_id, audio, self.session.epoch, self.clock(),
                                                                vote=vote))
+        elif self.cfg.incomplete_probe and self._pp is not None and self._pp.floor_without_model:
+            # Zero-ASR pure-audio mode: preserve the exact deterministic PausePolicy floor (e.g. 800 ms)
+            # without requiring an ASR overlap worker so FDB v1.0 pause handling stays strictly single-variable.
+            ev_fallback = bool(getattr(ev, "fallback_seen", False)
+                               or (self.turn_model_router is not None
+                                   and getattr(self.turn_model_router, "candidate_fallback_seen", False)))
+            hold = {"turn_id": turn_id, "epoch": self.session.epoch, "decided": asyncio.Event(),
+                    "incomplete": False, "until": None, "write_until": None, "text": "",
+                    "ev_reason": ev.reason, "ev_model": getattr(ev, "model", None),
+                    "ev_complete_prob": ev.complete_prob, "ev_fallback": ev_fallback,
+                    "t_turn_end": self.clock(),
+                    "speech_end": self.clock() - (ev.silence_ms or 0.0) / 1000.0}
+            self._pp_release(hold, p=None, inc=False, lang=self.cfg.input_language, failed=False)
+            hold["decided"].set()
+            self._hold = hold
+            if self.cfg.incomplete_probe_reuse_vote:
+                self._drop_vote_handoff()
         else:
             self._hold = None
             if self.cfg.incomplete_probe_reuse_vote:
@@ -2607,8 +2693,9 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
         short = {"speech_ms": w["short_ms"]} if "short_ms" in w else {}
         if status in ("unclear", "failed") or not text:
             await self._d3_miss(w, f"transcript_{status if status in ('unclear', 'failed') else 'empty'}", **short)
-        elif _echo_of(text, self._d3_reference(w["resp"]), latin_words=self.cfg.overlap_echo_latin_words,
-                      cjk_short_chars=self.cfg.overlap_echo_cjk_short_chars):
+        elif (self.cfg.overlap_echo_filter
+              and _echo_of(text, self._d3_reference(w["resp"]), latin_words=self.cfg.overlap_echo_latin_words,
+                           cjk_short_chars=self.cfg.overlap_echo_cjk_short_chars)):
             await self._d3_miss(w, "echo", **short)
         elif short and len(echo_text.norm(text)) < self.cfg.fresh_reply_short_min_chars:
             # a single sound (「啊。」「呵。」: what the leaked first syllable of a reply was transcribed as)
@@ -2650,7 +2737,12 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
         if failed:
             ms = write_ms = self._pp.probe_fail_ms
         elif p is None:
-            ms = write_ms = self._pp.rule_incomplete_ms if inc else 0.0
+            if inc:
+                ms = write_ms = self._pp.rule_incomplete_ms
+            elif self._pp.floor_without_model:
+                ms = write_ms = self._pp.floor_ms(lang)
+            else:
+                ms = write_ms = 0.0
         else:
             ms, write_ms, cap_reason = self._pp.release_decision(
                 p, lang, text, finished=finished,
@@ -2734,6 +2826,8 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
             lang_req = self._ear_fixed() or (il if il in ("ja", "zh", "en") else "ja")
             r = await asyncio.wait_for(self.overlap.transcribe(tail, max_new_tokens=24, language=lang_req),
                                        timeout=self.cfg.incomplete_probe_timeout_ms / 1000.0)
+            if getattr(r, "error", None):
+                raise RuntimeError(str(r.error))
             text = (r.text or "").strip()
             if il == "zh":
                 inc, why = looks_incomplete_zh(text)
@@ -2743,6 +2837,13 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
                 inc, why = looks_incomplete(text)
         except (asyncio.TimeoutError, Exception) as e:  # noqa: BLE001
             inc, why = False, f"probe_failed:{type(e).__name__}"
+            if getattr(self.cfg, "benchmark_mode", False):
+                await self._emit(
+                    "error",
+                    code="probe_asr_error",
+                    message=f"{type(e).__name__}: {e}",
+                    turn_id=turn_id,
+                )
         hold = self._hold
         if hold is not None and hold["turn_id"] == turn_id:
             hold["text"] = text
@@ -2873,6 +2974,13 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
                 inc, why = looks_incomplete(text)
         except (asyncio.TimeoutError, Exception) as e:  # noqa: BLE001
             inc, why = False, f"probe_failed:{type(e).__name__}"
+            if getattr(self.cfg, "benchmark_mode", False):
+                await self._emit(
+                    "error",
+                    code="probe_asr_error",
+                    message=f"{type(e).__name__}: {e}",
+                    turn_id=turn_id,
+                )
         finished = False
         if (self._finish_judge is not None and p is not None and not why.startswith("probe_failed")
                 and self._pp is not None and self._pp.has_table
@@ -3002,13 +3110,19 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
                     break
                 await asyncio.sleep(0.1)
         if turn_id in self._reply_transcribed or turn_id in self._echo_dropped:
+            if self._addr is not None and not self._reply_transcripts and not self._addr_is_audio_mode():
+                self._addr_on_frame(turn_id, {"event": "transcript", "text": "", "status": "empty"})
             return
+        if self.overlap is None and not self._reply_transcripts:
+            return  # Pure-audio zero-ASR mode: no external ASR transcription worker configured or needed
         try:
             client = await self._transcriber_client()
             if client is self.understand and not self._reply_transcripts:
                 # The reply worker itself (Step-Audio): input_language=auto is transcribed in the reply language
                 # so the text history stays in one language (it translates foreign speech). Unchecked, as before.
                 r = await client.transcribe(audio, language=self._input_asr_language())
+                if getattr(r, "error", None):
+                    raise RuntimeError(str(r.error))
                 if self._resume.enabled and turn_id in self._echo_dropped:
                     return                       # controller.resume: a turn dropped meanwhile (resumed / ignored)
                 if r.text:
@@ -3017,16 +3131,33 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
                     self._note_user_language(turn_id, r.text)
                     await self._emit("conversation.item.transcript", turn_id=turn_id, text=r.text, status="done",
                                      revision=self.session.history_revision)
+                else:
+                    self.session.set_transcript(turn_id, "", status="empty")
+                    await self._emit("conversation.item.transcript", turn_id=turn_id, text="", status="empty",
+                                     revision=self.session.history_revision)
                 return
 
             # An ASR worker (the ear, or a cascade brain that forwards to it): the same language and the same
             # degenerate-transcript check with one retry as the cascade brain's own transcription (asr/retry.py).
             async def call(language: str) -> tuple[str, str | None]:
                 r = await client.transcribe(audio, language=language)
+                if getattr(r, "error", None):
+                    raise RuntimeError(str(r.error))
                 return (r.text or "").strip(), getattr(r, "language", None)
 
             ct = await checked_transcribe(call, self._turn_asr_language(), len(audio) / UPLINK_RATE)
             ct = await apply_short_prior(call, ct, self._asr_prior(turn_id), len(audio) / UPLINK_RATE)
+            if self._addr is not None and not self._reply_transcripts and not self._addr_is_audio_mode():
+                # Audio-brain addressee rejection frontend: feed the parallel external ASR transcript
+                # into the addressee gate so CAM++ + content judge decide before first audio plays.
+                self._addr_on_frame(
+                    turn_id,
+                    {
+                        "event": "transcript",
+                        "text": ct.text or "",
+                        "status": ct.status or ("ok" if ct.text else "empty"),
+                    },
+                )
             if ct.text:
                 # (addressee.split) a pause / stop heard late still halts the draft it was said over, whatever the
                 # turn's own verdict was
@@ -3038,6 +3169,14 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
             if turn_id in self._echo_dropped:
                 return
             if ct.status == "unclear":
+                if getattr(self.cfg, "benchmark_mode", False) and isinstance(ct.meta, dict) and ct.meta.get("retry_error"):
+                    await self._emit(
+                        "error",
+                        code="asr_retry_error",
+                        message=str(ct.meta["retry_error"]),
+                        turn_id=turn_id,
+                        asr=ct.meta,
+                    )
                 await self._set_unclear(turn_id, asr=ct.meta)
             elif ct.text:
                 self._companion_scan_crisis_only(ct.text)
@@ -3052,7 +3191,14 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
                     # is lost, so fix the ear's transcript in the background for the model history (no turn waits)
                     self.earfix_link.fix_later(turn_id, ct.text, self._earfix_fix_fields(turn_id),
                                                self._earfix_set_model_text)
+            else:
+                self.session.set_transcript(turn_id, "", status="empty")
+                await self._emit("conversation.item.transcript", turn_id=turn_id, text="", status="empty",
+                                 revision=self.session.history_revision, asr=ct.meta)
         except Exception as e:  # noqa: BLE001
+            if self._addr is not None and not self._reply_transcripts and not self._addr_is_audio_mode():
+                self._addr_on_frame(turn_id, {"event": "transcript", "text": "", "status": "empty"})
+            self.session.set_transcript(turn_id, "", status="failed")
             await self._emit("conversation.item.transcript", turn_id=turn_id, text="", status="failed", error=str(e))
 
     def _start_proactive_voice(self, text: str, *, turn_id: str) -> bool:
@@ -3825,6 +3971,19 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
                         response_id=resp.response_id,
                         **tws_fields,
                     )
+                    if (
+                        getattr(self.cfg, "benchmark_mode", False)
+                        and item.get("event") == "tws_step"
+                        and str(item.get("ended_by") or "").startswith("error:")
+                    ):
+                        await self._emit(
+                            "error",
+                            code="tws_step_error",
+                            message=f"TWS {item.get('kind', 'step')} backend error: {item.get('ended_by')}",
+                            response_id=resp.response_id,
+                            step_kind=item.get("kind"),
+                            ended_by=item.get("ended_by"),
+                        )
                 elif isinstance(item, dict) and item.get("event") == "asr_conf":
                     # the transcription's confidence (request field asr_conf: controller.addressee.asr_conf only)
                     if self._addr is not None and cont is None and resp.kind == "user":
@@ -4002,6 +4161,13 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
                         self._ab_stop_after_release(resp)
                     if item.error and resp.detached is None:
                         resp.status = "failed"
+                        if getattr(self.cfg, "benchmark_mode", False):
+                            await self._emit(
+                                "error",
+                                code="generation_error",
+                                message=str(item.error),
+                                response_id=resp.response_id,
+                            )
                     if self.harness is not None and cont is None and item.transcript and item.stop_intent:
                         self._harness_check_stop(resp.turn_id, item.transcript, "reply", worker=item.stop_intent)
                     if (self._repair is not None and cont is None and isinstance(item.earfix, dict)
@@ -4009,7 +4175,9 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
                         resp.harness["repair_ambiguous"] = item.earfix["ambiguous"]   # she was told to ask which one
                     if self._addr is not None and cont is None and audio is not None:
                         await self._addr_wait_decided(resp.turn_id)   # a turn not said to her never reaches history
-                    if ((item.transcript or item.transcript_status == "unclear") and cont is None
+                    asr_ok = (item.transcript_source == "asr" and item.transcript_status == "ok"
+                              and not item.error and not item.cancelled)
+                    if ((item.transcript or item.transcript_status == "unclear" or asr_ok) and cont is None
                             and self.cfg.use_reply_transcript and user_text is None):
                         await self._apply_reply_transcript(resp.turn_id, item, brain=resp.brain,
                                                            requested=extra.get("asr_language") or lang)
@@ -4203,6 +4371,22 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
         "please say it again" line -> placeholder history item, no memory. ``transcript_meta`` (no text) goes into
         the event and the session log; a worker without it gets the unchecked metadata (``requested`` = the
         language the controller asked for)."""
+        source = r.transcript_source or "reply"
+        meta = r.transcript_meta
+        if (
+            r.transcript_status == "unclear"
+            and getattr(self.cfg, "benchmark_mode", False)
+            and isinstance(meta, dict)
+            and meta.get("retry_error")
+        ):
+            await self._emit(
+                "error",
+                code="asr_retry_error",
+                message=str(meta["retry_error"]),
+                turn_id=turn_id,
+                source=source,
+                asr=meta,
+            )
         if brain == self.brain_id:
             # learned for the current brain only (a late reply of a brain switched away from teaches nothing)
             self._reply_transcripts = True
@@ -4213,13 +4397,20 @@ class DuplexController(HarnessHooks, AudioBrainHooks, ResumeHooks, AddresseeHook
             return                               # the assistant's own voice (echo filter): not a user turn
         if any(h.role == "user" and h.turn_id == turn_id and h.status == "done" and h.text for h in self.session.history):
             return    # the separate transcription was faster (first turn, before the worker was known to do this)
-        source = r.transcript_source or "reply"
-        meta = r.transcript_meta
         if meta is None and source == "asr":
             meta = self._unchecked_asr_meta(r.transcript or "", (r.timing or {}).get("audio_s"), requested)
         asr = {"asr": meta} if meta else {}
         if r.transcript_status == "unclear":
             await self._set_unclear(turn_id, source=source, **asr)
+            return
+        if source == "asr" and r.transcript_status == "ok" and not (r.transcript or "").strip():
+            # A cascade can return None for successful ASR with no words. Settle before the tool round.
+            if any(h.role == "user" and h.turn_id == turn_id and h.status in ("unclear", "failed")
+                   for h in self.session.history):
+                return
+            self.session.set_transcript(turn_id, "", status="empty")
+            await self._emit("conversation.item.transcript", turn_id=turn_id, text="", status="empty",
+                             revision=self.session.history_revision, source=source, **asr)
             return
         ef = r.earfix if self.earfix_link is not None and isinstance(r.earfix, dict) else None
         model_text = ef.get("history_text") if ef else None

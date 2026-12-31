@@ -124,6 +124,8 @@ bash scripts/deploy_rtx5090.sh status
 > **Optional cloud utilities alongside Qwen3.8-27B:** If you also set `DEEPSEEK_API_KEY` in `.env` (with `START_FLASH=1`, enabled by default), local **Qwen3.8-27B** stays the default dialogue brain while adding cloud web search and an optional DeepSeek Flash switch in the UI.
 >
 > **24–32 GB single-GPU fallback.** With user approval, set `PROFILE=hybrid`, `DEPLOY_DEFAULT_BRAIN=flash` and `DEEPSEEK_API_KEY` in `.env`. Run the same commands with `cfg=configs/pipeline/deploy_rtx5090_hybrid.yaml`. Use `START_VOXTURN=0` on 24 GB, or `1` on 32 GB with at least 25.5 GiB free. On 32 GB, the [local 4B model](#launch-commands-by-gpu-tier) is another option that requires approval.
+>
+> **Optional Think-While-Speaking brains (off by default).** With `PROFILE=local`, `START_TWS=1` adds two brain workers on the same local Qwen3.8 server, with no extra VRAM: `qwen38_tws_spkfirst` (Speak-First 120, the default brain) and `qwen38_tws` (Think-First 240). Without `--config` or `$DEPLOY_CONFIG` the script then uses `configs/pipeline/deploy_v28_tws.yaml`. An explicit config wins, so with the commands above set `cfg=configs/pipeline/deploy_v28_tws.yaml`. `print-config`, `status` and `stop` include both workers. For the trade-offs of each tier, see [Think-While-Speaking](THINK_WHILE_SPEAKING.md#4-choosing-a-mode).
 
 [Verify the active models and a spoken turn](../AGENT_GUIDE.md#verify-the-running-stack). Use `bash scripts/deploy_rtx5090.sh stop` with the same profile and deployment directory to shut down.
 

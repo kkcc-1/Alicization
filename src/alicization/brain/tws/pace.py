@@ -217,46 +217,6 @@ GATE_SAID = {
     "en": "Already spoken: \"{said}\"\n",
 }
 
-CONFLICT_CHECK = {
-    "zh": (
-        "你上面的思考已经完成。下面是你已经对我说出的话：「{said}」。只看同一对象、同一步骤的判断："
-        "这段话里是否有某个事实判断，和你思考里最终保留、没有被推翻的结论相反？未说完的半句、没说到的内容不算。"
-        "有回答“是”，没有回答“否”，只回答一个字。",
-        "是",
-    ),
-    "ja": (
-        "上の思考は完了しました。ユーザーにすでに話した内容：「{said}」。"
-        "この中に、思考で最終的に確定した結論と矛盾する誤った事実判断はありますか？途中の言いかけや未言及の点は含めません。"
-        "矛盾があれば「はい」、無ければ「いいえ」とだけ答えてください。",
-        "はい",
-    ),
-    "en": (
-        "Your thinking above is finished. Here is what you have already told the user: \"{said}\". "
-        "Does it contain any factual claim or answer that contradicts the final conclusion your thinking kept? "
-        "Unfinished clauses or omitted points do not count. Reply with one word only: YES or NO.",
-        "YES",
-    ),
-}
-
-CORRECTION_ASK = {
-    "zh": (
-        "你上面的思考已经完成。下面是我已经听到的你的部分回答：「{said}」。按你思考里最终保留的结论，"
-        "用一句简短口语更正其中和结论相反的那个事实判断：说清刚才哪里说错了并给出正确内容。"
-        "不要补完结尾半句，不重复其他内容，不讲理由。不用 Markdown 和列表。"
-    ),
-    "ja": (
-        "上の思考は完了しました。ユーザーがすでに聞いた返事の一部：「{said}」。"
-        "思考の最終結論に従い、誤っていた事実判断を短い話し言葉の一文だけで訂正してください。"
-        "何が誤りで何が正しいかを簡潔に伝え、他の繰り返しや長い理由は書かず、Markdownも使わないでください。"
-    ),
-    "en": (
-        "Your thinking above is finished. Here is the part of your answer the user already heard: \"{said}\". "
-        "Going by the final conclusion your thinking kept, correct the contradicting claim in one short spoken sentence "
-        "(under 20 words): plainly state what was wrong and what is right. Do not repeat other text or give reasons; "
-        "no Markdown or lists."
-    ),
-}
-
 
 def norm_lang(lang: str | None) -> str:
     l = (lang or "ja").strip().lower()
@@ -459,10 +419,19 @@ class Pace:
         """Why A may speak now with ``thought_tokens`` F tokens, or None while it must wait."""
         if not self.opened:
             return "speak_first"
+        if self.cfg.pacing_mode == "fixed_stride":
+            stride = (
+                self.cfg.fixed_stride_tokens
+                if self.cfg.fixed_stride_tokens is not None
+                else self.cfg.first_think_tokens
+            )
+            return "fixed_stride" if (thought_tokens - self.seen) >= stride else None
         if self.calls == 0:
             need, cap = self.cfg.first_think_tokens, self.cfg.think_first_tokens
         else:
             need, cap = self.cfg.pace_tokens, self.cfg.pace_max_tokens
+        if self.cfg.disable_boundary_align:
+            return "no_boundary" if (thought_tokens - self.seen) >= need else None
         if self.boundary - self.seen >= need:
             return "boundary"
         return "cap" if (thought_tokens - self.seen) >= cap else None

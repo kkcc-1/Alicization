@@ -1,0 +1,61 @@
+# B6-TWS (Speak-First, vLLM-Omni): Native Audio LLM -> inclusionAI/Ming-3.0-audio-tiny on local vLLM-Omni.
+# Reads raw 16 kHz user audio directly via audio_url (no ASR in between), emits a brief non-conclusive opener in
+# parallel with <think> formulation for ultra-low TTFA, then streams paced mid-thought clauses and final conclusion
+# over OpenAI /v1/chat/completions using audio_url + compact <think>...</think> + continue_final_message + APC.
+name: b6_ming3_audio_tiny_tws_spkfirst
+mode: audio
+audio_format: audio_url
+system_suffix: "detailed thinking on"
+backend:
+  base_url: http://127.0.0.1:18884/v1
+  model: ming-3.0-audio-tiny
+  api_key_env: null
+  supports_audio: true
+  connect_timeout_s: 5
+  read_timeout_s: 120
+  extra_body: {}
+sampling_keys: [temperature, top_p, seed]
+reminder_role: user
+language_enforcement:
+  regex: false
+asr:
+  socket: null
+  via_backend: false
+normalize: true
+max_concurrency: 8
+max_tokens_floor: 2048
+stop: ["<|role_end|>"]
+warmup: false
+
+tws:
+  enabled: true
+  protocol: vllm_omni_chat
+  mid_style: inline_think
+  server_reasoning_parser: false
+  prompt_prefills_think_open: true
+  think_template_style: compact
+  think_mode: always
+  first_segment: speak_first
+  opener_max_tokens: 20
+  opener_grace_tokens: 12
+  first_think_tokens: 120        # Speak-First 120 tier (default TWS tier): 120 / 160
+  think_first_tokens: 160
+  pace_tokens: 80
+  pace_max_tokens: 128
+  max_think_tokens: 2048
+  tau_seconds: 1.2
+  tau_auto: true
+  tau_margin: 0.3
+  max_pending_segments: 2
+  first_min_segment_tokens: 8
+  min_segment_tokens: 16
+  max_segment_tokens: 28
+  max_continuation_tokens: 512
+  emit_min_chars: 8
+  comma_min_chars: 16
+  spoken_v2: true
+  math_speech: true
+  relax_brevity_prompt: false
+  f_temperature: 0.0
+  a_temperature: 0.0
+  content_gate: false

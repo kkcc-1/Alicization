@@ -1,0 +1,7 @@
+# One brain worker per brain file (live runs). Cascade (Q38) workers also get --asr-socket.
+python -m alicization.brain.openai_worker --config configs/eval/live_fdb_v1/brains/<brain>.yaml \
+  --socket ${DESK_DEPLOY}/s/brains/<brain_dir>/brain.sock [--asr-socket ${DESK_DEPLOY}/s/asr/asr.sock]
+# P5 Think+Filler arm: the eval harness filler worker serves p5_controls/brains/<family>_think_filler.yaml
+#   with --filler-text "Hmm, let me think about that." (one fixed English clause per turn onset).
+# Controller (deploy file from live_fdb_v1/, p5_controls/ or fdb_v3/):
+python -m alicization.cli serve --config configs/eval/live_fdb_v1/deploy_<family>.yaml --host 127.0.0.1 --port ${WEB_PORT}

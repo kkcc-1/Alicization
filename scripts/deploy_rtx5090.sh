@@ -30,6 +30,14 @@
 # LOCAL_LLM_MODEL) is passed to vLLM as its local snapshot dir (lib/deploy_common.sh resolve_hf_model); with no
 # snapshot in the cache, start (and start --dry-run) exits 2 before launching anything and print-config shows
 # UNRESOLVED(<repo id>).
+#
+# Training-Free Think-While-Speaking (TWS) is off by default (START_TWS=0): nothing above changes. With PROFILE=local
+# and START_TWS=1 the default config becomes deploy_v28_tws.yaml (an explicit --config / $DEPLOY_CONFIG still wins),
+# two extra brain workers reuse the local-llm vLLM server (no extra VRAM), and the default brain is
+# qwen38_tws_spkfirst unless DEPLOY_DEFAULT_BRAIN is set. TWS has two tiers:
+#   qwen38_tws_spkfirst  Speak-First 120 (first_think_tokens 120 / think_first_tokens 160), the default TWS tier
+#   qwen38_tws           Think-First 240 (first_think_tokens 240 / think_first_tokens 320)
+#   START_TWS=1 bash scripts/deploy_rtx5090.sh {start|status|stop|print-config}
 set -euo pipefail
 
 CALLER_PWD="$PWD"
@@ -145,6 +153,24 @@ LOCAL_LLM_MODEL_ARG="$LOCAL_LLM_MODEL"
 LOCAL_LLM_SERVED_NAME="${LOCAL_LLM_SERVED_NAME:-qwen3.8-27b}"
 export LOCAL_LLM_SERVED_NAME
 
+# Optional TWS brains (PROFILE=local only; see the header). Worker name -> brain YAML under configs/pipeline/brains/.
+START_TWS="${START_TWS:-0}"
+case "$START_TWS" in
+  0|1) ;;
+  *) echo "ERROR: START_TWS must be 0 or 1, got '$START_TWS'" >&2; exit 2 ;;
+esac
+if [ "$START_TWS" = "1" ] && [ "$PROFILE" != "local" ]; then
+  echo "WARNING: START_TWS=1 needs PROFILE=local (the TWS brains reuse the local Qwen3.8 server); ignored for PROFILE=$PROFILE" >&2
+  START_TWS=0
+fi
+TWS_WORKERS=(brain-qwen38-tws-spkfirst brain-qwen38-tws)
+tws_brain_yaml() {
+  case "$1" in
+    brain-qwen38-tws-spkfirst) echo b2_local_qwen38_tws_spkfirst ;;
+    brain-qwen38-tws) echo b2_local_qwen38_tws ;;
+  esac
+}
+
 # Enable trilingual expressive Alice-TTS adapters (JA + ZH + EN from kkcc-x/Alice-Live) by default unless explicitly set empty.
 export ALICE_TTS_ZH_MODEL_DIR="${ALICE_TTS_ZH_MODEL_DIR-kkcc-x/Alice-Live:tts-zh}"
 export ALICE_TTS_EN_MODEL_DIR="${ALICE_TTS_EN_MODEL_DIR-kkcc-x/Alice-Live:tts-en}"
@@ -152,7 +178,13 @@ export ALICE_TTS_EN_MODEL_DIR="${ALICE_TTS_EN_MODEL_DIR-kkcc-x/Alice-Live:tts-en
 TTS_MAX_SEQ_LEN="${TTS_MAX_SEQ_LEN:-2048}"
 TTS_FAST_JA_DTYPE="${TTS_FAST_JA_DTYPE:-bf16}"
 
-if [ "$PROFILE" = "local" ]; then
+if [ "$PROFILE" = "local" ] && [ "$START_TWS" = "1" ]; then
+  pick_config "$REPO/configs/pipeline/deploy_v28_tws.yaml"
+  # only the script's own TWS config gets the TWS default brain: other configs may not define qwen38_tws_spkfirst
+  if [ "$CONFIG_SOURCE" = default ]; then
+    export DEPLOY_DEFAULT_BRAIN="${DEPLOY_DEFAULT_BRAIN:-qwen38_tws_spkfirst}"
+  fi
+elif [ "$PROFILE" = "local" ]; then
   pick_config "$REPO/configs/pipeline/deploy_v28_proactive_companion.yaml"
 elif [ "$PROFILE" = "hybrid" ]; then
   export DEPLOY_DEFAULT_BRAIN="${DEPLOY_DEFAULT_BRAIN:-flash}"
@@ -166,6 +198,9 @@ S="$DESK_DEPLOY/s"
 LOGS="$DESK_DEPLOY/logs"
 PIDS="$DESK_DEPLOY/pids"
 SERVICES=(local-llm asr-vllm asr-worker tts-unified voxturn brain-qwen38 brain-flash earfix serve)
+if [ "$START_TWS" = "1" ]; then
+  SERVICES+=("${TWS_WORKERS[@]}")
+fi
 
 case "$cmd" in
   start|print-config)
@@ -217,6 +252,9 @@ if [ -n "$LOCAL_LLM_REASONING_PARSER" ]; then
 fi
 if [ "$LOCAL_LLM_LANGUAGE_MODEL_ONLY" = "1" ]; then
   LOCAL_LLM_VLLM_ARGS+=(--language-model-only)
+fi
+if [ "$START_TWS" = "1" ] && [ -z "$LOCAL_LLM_REASONING_PARSER" ]; then
+  echo "WARNING: START_TWS=1 expects a Qwen3.5+ thinking model (<think> reasoning, qwen3_coder tool calls); LOCAL_LLM_MODEL=$LOCAL_LLM_MODEL" >&2
 fi
 
 ASR_EXTRA=()
@@ -308,7 +346,31 @@ print_config() {
   fi
   echo "asr_vllm_args=${ASR_VLLM_ARGS[*]}"
   echo "tts_unified_args=${TTS_UNIFIED_ARGS[*]}"
+  if [ "$START_TWS" = "1" ]; then
+    echo "START_TWS=1 tws_brain_workers=${TWS_WORKERS[*]} default_brain=${DEPLOY_DEFAULT_BRAIN:-<from config>}"
+    local w y
+    for w in "${TWS_WORKERS[@]}"; do
+      y="$(tws_brain_yaml "$w")"
+      echo "  $w: brain=configs/pipeline/brains/$y.yaml $(awk '/^ *(first_segment|first_think_tokens|think_first_tokens):/ {printf "%s%s ", $1, $2}' "$REPO/configs/pipeline/brains/$y.yaml")base_url=http://127.0.0.1:${QWEN38_PORT}/v1 model=$LOCAL_LLM_SERVED_NAME socket=$S/brains/$y/brain.sock"
+    done
+  fi
   print_cache_env
+}
+
+# write_tws_brain_config SRC DST: copy a TWS brain YAML, pointed at this script's local-llm server and served name.
+write_tws_brain_config() {
+  "$PY" - "$1" "$2" "http://127.0.0.1:${QWEN38_PORT}/v1" "$LOCAL_LLM_SERVED_NAME" <<'PYCODE'
+import sys
+import yaml
+src, dst, url, model = sys.argv[1:]
+with open(src, encoding="utf-8") as f:
+    cfg = yaml.safe_load(f)
+cfg.pop("server", None)  # the model server is this script's local-llm
+cfg["backend"]["base_url"] = url
+cfg["backend"]["model"] = model
+with open(dst, "w", encoding="utf-8") as f:
+    yaml.safe_dump(cfg, f, sort_keys=False, allow_unicode=True)
+PYCODE
 }
 
 # preflight_all: check every port and socket this start will need BEFORE stage 1 loads anything onto the GPU, so
@@ -328,6 +390,11 @@ preflight_all() {
   fi
   if [ "$PROFILE" = "local" ]; then
     preflight_sock brain-qwen38 "$S/brains/qwen38/brain.sock" "$PIDS/brain-qwen38.pid"
+    if [ "$START_TWS" = "1" ]; then
+      for _w in "${TWS_WORKERS[@]}"; do
+        preflight_sock "$_w" "$S/brains/$(tws_brain_yaml "$_w")/brain.sock" "$PIDS/$_w.pid"
+      done
+    fi
     if [ "$START_FLASH" = "1" ] && [ -n "${DEEPSEEK_API_KEY:-}" ]; then
       preflight_sock brain-flash "$S/brains/flash/brain.sock" "$PIDS/brain-flash.pid"
     fi
@@ -373,6 +440,9 @@ case "$cmd" in
     preflight_all
     mkdir -p "$S/asr" "$S/brains/qwen38" "$S/brains/flash" "$S/tts" "$S/turn" "$S/earfix" "$DESK_DEPLOY/data" "$DESK_DEPLOY/data/personas" "$LOGS" "$PIDS"
     mkdir -p "$DEPLOY_CACHE"
+    if [ "$START_TWS" = "1" ]; then
+      for _w in "${TWS_WORKERS[@]}"; do mkdir -p "$S/brains/$(tws_brain_yaml "$_w")"; done
+    fi
     any_alive "${SERVICES[@]}" || write_config_record
     print_config
 
@@ -457,6 +527,19 @@ YAML
         env PYTHONPATH="$REPO/src" "$PY" -m alicization.brain.openai_worker \
           --config "$LOCAL_BRAIN_CFG" --socket "$S/brains/qwen38/brain.sock" --asr-socket "$S/asr/asr.sock"
       wait_sock "brain-qwen38" "$S/brains/qwen38/brain.sock" "$PIDS/brain-qwen38.pid" 120
+
+      # Optional TWS brains on the same local-llm server (START_TWS=1)
+      if [ "$START_TWS" = "1" ]; then
+        for _w in "${TWS_WORKERS[@]}"; do
+          _y="$(tws_brain_yaml "$_w")"
+          write_tws_brain_config "$REPO/configs/pipeline/brains/$_y.yaml" "$DESK_DEPLOY/${_y}_brain.yaml"
+          preflight_sock "$_w" "$S/brains/$_y/brain.sock" "$PIDS/$_w.pid"
+          spawn "$_w" "$LOGS/$_w.log" "$PIDS/$_w.pid" \
+            env PYTHONPATH="$REPO/src" "$PY" -m alicization.brain.openai_worker \
+              --config "$DESK_DEPLOY/${_y}_brain.yaml" --socket "$S/brains/$_y/brain.sock" --asr-socket "$S/asr/asr.sock"
+          wait_sock "$_w" "$S/brains/$_y/brain.sock" "$PIDS/$_w.pid" 120
+        done
+      fi
 
       if [ "$START_FLASH" = "1" ] && [ -n "${DEEPSEEK_API_KEY:-}" ]; then
         preflight_sock brain-flash "$S/brains/flash/brain.sock" "$PIDS/brain-flash.pid"
@@ -551,7 +634,12 @@ YAML
     ;;
 
   status)
-    for name in "${SERVICES[@]}"; do
+    _status=("${SERVICES[@]}")
+    if [ "$START_TWS" != "1" ]; then
+      # TWS workers left from a START_TWS=1 start still show up
+      for _w in "${TWS_WORKERS[@]}"; do [ -f "$PIDS/$_w.pid" ] && _status+=("$_w"); done
+    fi
+    for name in "${_status[@]}"; do
       pf="$PIDS/$name.pid"
       if alive "$pf"; then
         echo "  $name: UP (pid $(cat "$pf"))"
@@ -564,10 +652,13 @@ YAML
     ;;
 
   stop)
-    for name in serve earfix brain-flash brain-qwen38 brain-local voxturn tts-unified asr-worker asr-vllm local-llm; do
+    # the TWS workers are stopped whatever START_TWS says (stop_pidfile is silent when a worker never ran)
+    for name in serve earfix brain-flash brain-qwen38-tws-spkfirst brain-qwen38-tws brain-qwen38 brain-local voxturn \
+                tts-unified asr-worker asr-vllm local-llm; do
       stop_pidfile "$name" "$PIDS/$name.pid"
     done
     rm -f "$S/asr/asr.sock" "$S/brains/qwen38/brain.sock" "$S/brains/flash/brain.sock" "$S/brains/local/brain.sock" \
+          "$S/brains/b2_local_qwen38_tws_spkfirst/brain.sock" "$S/brains/b2_local_qwen38_tws/brain.sock" \
           "$S/earfix/earfix.sock" "$S/tts/tts.sock" "$S/tts/tts-multilingual.sock" "$S/turn/voxturn.sock"
     echo "stopped RTX 5090 ($PROFILE) stack."
     ;;

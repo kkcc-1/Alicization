@@ -96,6 +96,8 @@ bash scripts/deploy_rtx5090.sh status
 > 2. **降级必须先告知并征得同意**：若因显存、权重或环境限制无法装满血版（如量化 27B 为 FP8/AWQ-INT4、切 4B 或 `PROFILE=hybrid` DeepSeek Flash、ASR 量化、TTS 省显存卸载、情绪打标器退回规则版、VoxTurn 退回 Smart Turn、或关闭 EarFix/CAM++/Overlap2/Repair 等任意模块），**必须先明确告诉用户「当前要安装的不是满血版」、列出具体降级项和体验影响，征得用户明确同意后再执行部署**，严禁静默降级。
 > 3. **部署结束必须输出配置报告**：部署完成后，必须向用户交付一份[完整配置报告](../AGENT_GUIDE.md#post-deployment-configuration-report)，在顶部明确写清当前是 **满血版** 还是 **非满血版（已获用户同意）**，并逐项列出实际生效的 GPU/显存、配置文件、对话大脑与精度、ASR、三语 Alice-TTS 加载状态、轮次模型、各满血模块开关、降级差异与实测结果。
 
+> **可选的边想边说脑（默认关闭）**：在 `PROFILE=local` 下设 `START_TWS=1`，会在同一个本地 Qwen3.8 服务上多起两个脑 worker，不占额外显存：`qwen38_tws_spkfirst`（Speak-First 120，默认脑）和 `qwen38_tws`（Think-First 240）。不传 `--config`、也没设 `$DEPLOY_CONFIG` 时，脚本改用 `configs/pipeline/deploy_v28_tws.yaml`。显式配置优先，所以按上面的命令部署时请设 `cfg=configs/pipeline/deploy_v28_tws.yaml`。`print-config`、`status`、`stop` 都会带上这两个 worker。各档取舍见[边想边说文档](THINK_WHILE_SPEAKING_ZH.md#四怎么选模式)。
+
 停止时沿用启动时的 `PROFILE` 和 `DESK_DEPLOY`，运行 `bash scripts/deploy_rtx5090.sh stop`。
 
 ### 网页使用指南
