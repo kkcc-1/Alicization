@@ -47,8 +47,10 @@ _SEARCH_CJK = ("搜索", "搜寻", "查找", "地址", "検索", "アドレス")
 
 @dataclass(frozen=True)
 class Verdict:
-    """``cls`` is one of the five answers above; ``target`` is the element the action is named after (the one it
-    names, else the smallest one under its point); ``targets`` is the whole target set."""
+    """``cls`` is one of the five answers above. ``target`` is the element the action is named after, for the
+    user and for telling a repeat: the element the action names, else the smallest one under its point; when
+    that one has no name of its own (an icon), the control around it whose name or role matched a commit word.
+    A refused action is named after the password field. ``targets`` is the whole target set."""
 
     cls: str
     reason: str = ""
@@ -83,13 +85,17 @@ def classify(action: Action, elements: tuple[Element, ...], declared: str = "nor
         return Verdict(OBSERVE)
     targets = tuple(target_set(action, elements))
     target = targets[0] if targets else None
-    if action.kind == "type" and any(e.secure for e in targets):
+    secure = next((e for e in targets if e.secure), None)
+    if action.kind == "type" and secure is not None:
         return Verdict(REFUSED, "typing into a password field is never done; the user has to type it",
-                       target, targets)
+                       secure, targets)
     for el in targets:
         word = _commit_word(el)
         if word:
-            return Verdict(COMMIT, f"the target matches {word!r}", target, targets)
+            # An icon on "Send" is called "Send". A button with a name of its own keeps it, even inside a dialog
+            # whose title has a commit word: "Cancel" in "Delete this file?" is asked about as "Cancel".
+            named = target is not None and bool(target.name.strip())
+            return Verdict(COMMIT, f"the target matches {word!r}", target if named else el, targets)
     if not targets:
         return Verdict(COMMIT, "no known element at this point", None, ())
     if action.kind == "type" and action.submit and not any(_is_search_field(e) for e in targets):

@@ -40,6 +40,7 @@ class RunnerSettings:
     history_max: int = 50                # step lines a session keeps
     max_sessions: int = 8                # idle sessions kept before the oldest is dropped
     pause_poll_s: float = 0.25
+    close_wait_s: float = 10.0           # how long ``close`` waits for a machine to give up an action
 
     @classmethod
     def from_mapping(cls, raw: dict[str, Any] | None) -> "RunnerSettings":

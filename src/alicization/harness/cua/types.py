@@ -51,7 +51,8 @@ class Rect:
         return self.x <= px < self.x + self.w and self.y <= py < self.y + self.h
 
     def overlaps(self, other: "Rect") -> bool:
-        return (self.x < other.x + other.w and other.x < self.x + self.w
+        return (self.area > 0 and other.area > 0                      # (an empty box overlaps nothing)
+                and self.x < other.x + other.w and other.x < self.x + self.w
                 and self.y < other.y + other.h and other.y < self.y + self.h)
 
 

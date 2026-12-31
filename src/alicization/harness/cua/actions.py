@@ -55,6 +55,12 @@ def index_elements(obs: Observation, limit: int) -> dict[str, Element]:
     return {f"e{i}": el for i, el in enumerate(obs.elements[:max(0, limit)], 1)}
 
 
+def _given(args: dict[str, Any], key: str, default: Any) -> Any:
+    """An optional argument: left out and sent as null both mean ``default`` (some endpoints send every key)."""
+    value = args.get(key)
+    return default if value is None else value
+
+
 def _one_line(text: str, limit: int) -> str:
     return " ".join(str(text).split())[:limit]
 
@@ -226,7 +232,7 @@ def parse_decision(tool_calls: list[Any], obs: Observation, index: dict[str, Ele
     if wrong:
         return invalid(wrong)
     if name == "click":
-        button, count = args.get("button", "left"), args.get("count", 1)
+        button, count = _given(args, "button", "left"), _given(args, "count", 1)
         if button not in ("left", "right"):
             return invalid("button must be left or right")
         if _number(count) not in (1.0, 2.0):
@@ -234,7 +240,7 @@ def parse_decision(tool_calls: list[Any], obs: Observation, index: dict[str, Ele
         action = Action("click", element=ref, point=point, button=button, count=int(count))
         default_note = f"click {target_label(el, point)}"
     else:
-        text, submit = args.get("text"), args.get("submit", False)
+        text, submit = args.get("text"), _given(args, "submit", False)
         if not isinstance(text, str) or not text:
             return invalid("text must be a non-empty string")
         if not isinstance(submit, bool):

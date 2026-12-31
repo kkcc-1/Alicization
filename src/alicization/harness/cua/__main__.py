@@ -31,7 +31,7 @@ from alicization.harness.cua.actions import COORDS
 from alicization.harness.cua.model import TOOL_CHOICES, Profile
 from alicization.harness.cua.replay import ReplayComputer
 from alicization.harness.cua.runner import CuaRunnerBackend
-from alicization.harness.llm import PRESETS, LLMConfig
+from alicization.harness.llm import PRESETS, LLMConfig, aclose_pooled_clients
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -95,21 +95,25 @@ async def run(args: argparse.Namespace, transport: Any = None) -> tuple[int, dic
                                allow_api_key_billing=args.allow_api_key_billing, transport=transport)
     backend.trace = []
     started = time.monotonic()
-    session = await backend.create_session()
-    receipt = await backend.prompt(session, task)
-    if receipt.status != "accepted":
-        raise ValueError(f"the task was not accepted: {receipt.note}")
     confirmations: list[dict[str, Any]] = []
     last = None
-    async for ev in backend.events(session):
-        if ev.type == "permission_request":
-            answer = "allow" if args.auto_allow else "deny"
-            confirmations.append({"title": ev.title, "answer": answer})
-            await backend.respond_permission(ev.request_id, answer)
-        elif ev.type in ("turn_complete", "turn_error"):
-            last = ev
-            break
-    await backend.close()
+    try:
+        session = await backend.create_session()
+        receipt = await backend.prompt(session, task)
+        if receipt.status != "accepted":
+            raise ValueError(f"the task was not accepted: {receipt.note}")
+        async for ev in backend.events(session):
+            if ev.type == "permission_request":
+                answer = "allow" if args.auto_allow else "deny"
+                confirmations.append({"title": ev.title, "answer": answer})
+                await backend.respond_permission(ev.request_id, answer)
+            elif ev.type in ("turn_complete", "turn_error"):
+                last = ev
+                break
+    finally:
+        await backend.close()
+        if transport is None:                        # the shared HTTP clients of this loop, which ends with the run
+            await aclose_pooled_clients()
     calls = [c for step in backend.trace for c in step.get("calls", [])]
     trace = {
         "scenario": computer.scenario.name,

@@ -128,8 +128,11 @@ def load_scenario(source: str | os.PathLike[str] | dict[str, Any], base_dir: str
             if not isinstance(eid, str) or not eid or any(eid == k for k, _ in elements):
                 raise _fail(name, f"state {sname!r}: every element needs a unique 'id'")
             box = e.get("rect")
-            if not (isinstance(box, list) and len(box) == 4 and all(isinstance(v, (int, float)) for v in box)):
+            if not (isinstance(box, list) and len(box) == 4
+                    and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in box)):
                 raise _fail(name, f"state {sname!r}: element {eid!r} needs 'rect' as [x, y, w, h]")
+            if box[2] < 0 or box[3] < 0:
+                raise _fail(name, f"state {sname!r}: element {eid!r}: the size in 'rect' cannot be negative")
             elements.append((eid, Element(ref="", role=str(e.get("role") or ""), name=str(e.get("name") or ""),
                                           rect=Rect(*map(float, box)), enabled=bool(e.get("enabled", True)),
                                           secure=bool(e.get("secure", False)))))

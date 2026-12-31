@@ -26,9 +26,14 @@ When the model says the task is finished, the screen is looked at once more and 
 claim. A claim the check rejects goes back into the history; after ``verify_rejections`` of them the turn fails
 and says that completion could not be confirmed.
 
-A turn always ends with exactly one event, ``turn_complete`` or ``turn_error``. Stopping it (``cancel``, ``close``)
-sends no further action, drops an action that was decided but not yet handed to the machine, withdraws a parked
-request, and says so when an action was already under way. Budgets: model decisions (``max_steps``), one deadline
+A turn always ends with exactly one event, ``turn_complete`` or ``turn_error``, and nothing of that turn follows
+it. Stopping a turn (``cancel``, ``close``) sends no further action, drops an action that was decided but not yet
+handed to the machine, withdraws a parked request, and says so when an action was already under way. A stopped
+turn is over when its task has let go of the machine, not when the stop was asked for: until then the backend is
+busy and takes no other prompt, so two turns never have the machine at once. A machine that does not give up an
+action when asked keeps the backend busy for as long, but the turn does nothing more once the action returns: it
+is checked before every wait and before every request. ``close`` waits ``close_wait_s`` for such a machine, then
+ends the turn's events anyway. Budgets: model decisions (``max_steps``), one deadline
 for everything a turn waits for (``max_seconds``), failed actions in a row, and the same action on a screen that
 does not change.
 
@@ -69,9 +74,9 @@ from alicization.harness.cua.actions import element_label, find_element, index_e
 from alicization.harness.cua.model import CallInfo, CuaModel, ModelError, Profile
 from alicization.harness.cua.risk import COMMIT, REFUSED, REJECTED, Verdict, classify, target_set
 from alicization.harness.cua.types import (STALE_FRAME, UNSUPPORTED, USER_BUSY, Action, ActionResult, Computer,
-                                           Element, Observation)
+                                           ComputerStatus, Element, Observation)
 from alicization.harness.llm import LLMConfig
-from alicization.harness.permissions import PermissionBroker
+from alicization.harness.permissions import PermissionBroker, ResolveResult
 
 log = logging.getLogger(__name__)
 
@@ -111,7 +116,8 @@ class _Job:
     deadline: float
     task: asyncio.Task[None] | None = None
     finished: bool = False               # its terminal event is out
-    cancelled: bool = False
+    cancelled: bool = False              # a stop was asked for; it is over when its task has ended
+    cancel_detail: str | None = None     # what the machine was doing when the stop was asked for
     in_flight: str | None = None         # the note of an action the machine is carrying out right now
     pause_said: bool = False             # the user has been told that the turn waits for them
     announced: set[str] = field(default_factory=set)   # requests whose end has been said
@@ -170,11 +176,14 @@ def _scrub(text: str, typed: list[str]) -> str:
 
 def _key(action: Action, target: Element | None) -> tuple[Any, ...]:
     """What makes two actions "the same": kind, target (by role and name, else by a coarse position), how."""
-    where: tuple[Any, ...] | None = None
-    if target is not None:
+    where: tuple[Any, ...]
+    if target is not None and target.name.strip():
         where = (target.role, target.name)
-    elif action.point is not None:
-        where = (round(action.point[0] / 10), round(action.point[1] / 10))
+    else:                                            # nothing to call it by: its role and roughly where it is
+        where = (target.role if target is not None else None,)
+        spot = target.rect.center if target is not None and target.rect is not None else action.point
+        if spot is not None:
+            where += (round(spot[0] / 10), round(spot[1] / 10))
     text_hash = hashlib.sha1(action.text.encode()).hexdigest() if action.text else None
     return (action.kind, where, action.button, action.count, action.submit, text_hash)
 
@@ -296,6 +305,7 @@ class CuaRunnerBackend:
         # said here, not in the task: a turn that is stopped before its first step still starts before it ends
         self._emit(job, "turn_started")
         job.task = asyncio.get_running_loop().create_task(self._run(job))
+        job.task.add_done_callback(lambda _task: self._ended(job))   # (also when it never got to run)
         return Receipt("accepted", job_ref=job.ref, session_id=s.info.id)
 
     async def cancel(self, session: Any, job_ref: str | None = None) -> str:
@@ -305,33 +315,52 @@ class CuaRunnerBackend:
         self._stop(job)
         return "stopping"
 
-    async def respond_permission(self, request_id: str, decision: str) -> Any:
+    async def respond_permission(self, request_id: str, decision: str) -> ResolveResult:
+        """Answer one of this backend's requests. The broker is shared with other backends (and may be with
+        another one of this kind): only a request of one of our own sessions is ours."""
+        pending = self.broker.get(request_id)
+        if pending is None or pending.backend != self.name or pending.session_id not in self._sessions:
+            return ResolveResult("not_found", request_id)
         return self.broker.resolve(request_id, decision)
 
     async def close(self) -> None:
         self._closed = True
         job = self._job
-        if job is not None:
-            self._stop(job)
-        for s in self._sessions.values():
-            s.events.put_nowait(None)
-        if job is not None and job.task is not None:
-            await asyncio.gather(job.task, return_exceptions=True)
-        with contextlib.suppress(Exception):
-            await self.computer.close()
+        try:
+            if job is not None:
+                self._stop(job)
+                if job.task is not None:             # (``wait`` leaves the task alone when ``close`` is cancelled)
+                    await asyncio.wait({job.task}, timeout=self.settings.close_wait_s)
+        finally:
+            if job is not None:
+                self._ended(job)                     # said here if the task has not: it was not waited for longer
+            for s in self._sessions.values():        # after the last event of the last turn
+                s.events.put_nowait(None)
+            with contextlib.suppress(Exception):
+                await self.computer.close()
 
     # ------------------------------------------------------------------ events and the end of a turn
     def _emit(self, job: _Job, typ: str, **kw: Any) -> None:
+        if job.finished:                             # nothing of a turn follows its terminal event
+            return
         job.session.events.put_nowait(BackendEvent(typ, self.name, job.session.info.id, job.ref, **kw))
 
     def _finish(self, job: _Job, typ: str, **kw: Any) -> None:
-        """The one terminal event of a job; whatever comes second is dropped."""
+        """The one terminal event of a job, and the moment the machine is free again. Whatever comes second is
+        dropped. A turn that was asked to stop ends as stopped, whatever else it was about to say."""
         if job.finished:
             return
+        if job.cancelled:
+            typ, kw = "turn_error", {"error": "cancelled", "stop_reason": "cancelled", "detail": job.cancel_detail}
+        self._emit(job, typ, **kw)
         job.finished = True
         if self._job is job:
             self._job = None
-        self._emit(job, typ, **kw)
+
+    def _ended(self, job: _Job) -> None:
+        """The job's task is done. Normally it has said how the turn ended; if not (it was stopped before its
+        first step), this says it."""
+        self._finish(job, "turn_error", error="cancelled", stop_reason="cancelled", detail=job.cancel_detail)
 
     def _resolved(self, job: _Job, pending: Any) -> None:
         res = pending.resolution
@@ -342,16 +371,18 @@ class CuaRunnerBackend:
                    outcome=res.outcome, option_id=res.option_id, by_us=res.by_us, reason=res.reason)
 
     def _stop(self, job: _Job) -> None:
+        """Ask a turn to end. This does not end it: its terminal event comes, and the machine is free, when its
+        task has unwound (``_run``, ``_ended``). Until then nothing else may use the machine."""
         if job.finished:
             return
         job.cancelled = True
+        if job.in_flight and job.cancel_detail is None:
+            job.cancel_detail = f"stopped while an action was being carried out: {job.in_flight}"
         for pending in self.broker.withdraw(backend=self.name, session_id=job.session.info.id,
                                             reason="the task was stopped"):
             self._resolved(job, pending)
-        detail = f"stopped while an action was being carried out: {job.in_flight}" if job.in_flight else None
-        if job.task is not None:
+        if job.task is not None:                     # (asked again when ``_stop`` is: the first may have been eaten)
             job.task.cancel()                        # nothing further is sent to the machine or the model
-        self._finish(job, "turn_error", error="cancelled", stop_reason="cancelled", detail=detail)
 
     def _record(self, **rec: Any) -> dict[str, Any]:
         """Add a step to the trace (when one is kept). The step is returned so that its outcome can be filled in
@@ -361,12 +392,13 @@ class CuaRunnerBackend:
         return rec
 
     async def _bounded(self, job: _Job, aw: Any) -> Any:
-        """Await something a turn waits for, but never past the turn's deadline."""
+        """Await something a turn waits for: not once the turn was asked to stop (a cancellation can be eaten by
+        what it interrupts, so the request is looked at here too), and never past the turn's deadline."""
         left = job.deadline - time.monotonic()
-        if left <= 0:
+        if job.cancelled or left <= 0:
             if asyncio.iscoroutine(aw):
-                aw.close()
-            raise self._out_of_time()
+                aw.close()                           # never started
+            raise self._stopped() if job.cancelled else self._out_of_time()
         try:
             async with asyncio.timeout(left) as scope:
                 return await aw
@@ -374,6 +406,10 @@ class CuaRunnerBackend:
             if not scope.expired():
                 raise                                # a timeout of what was awaited, not the turn's deadline
             raise self._out_of_time() from None
+
+    @staticmethod
+    def _stopped() -> _End:
+        return _End("turn_error", error="cancelled", stop_reason="cancelled")
 
     def _out_of_time(self) -> _End:
         return _End("turn_error", error=f"time budget exhausted ({self.settings.max_seconds:g} s)")
@@ -393,7 +429,7 @@ class CuaRunnerBackend:
         try:
             await self._turn(job)
         except asyncio.CancelledError:
-            self._finish(job, "turn_error", error="cancelled", stop_reason="cancelled")   # (if ``_stop`` has not)
+            self._ended(job)
             raise
         except _End as end:
             self._finish(job, end.typ, **end.kw)
@@ -409,21 +445,27 @@ class CuaRunnerBackend:
             job.pause_said = True
             self._emit(job, "progress", summary="paused: the user is using the computer")
 
-    async def _wait_while_paused(self, job: _Job) -> None:
-        cfg = self.settings
+    async def _status(self, job: _Job) -> ComputerStatus:
+        """The machine's status; a machine that is not connected ends the turn, whenever that is noticed."""
         status = await self._machine(job, self.computer.status())
         if not status.connected:
             raise _End("turn_error", error="the computer is not connected")
+        return status
+
+    async def _wait_while_paused(self, job: _Job) -> None:
+        cfg = self.settings
+        status = await self._status(job)
         if not status.paused:
             return
         self._say_paused(job)
         until = time.monotonic() + cfg.pause_timeout_s
         while status.paused:
-            if time.monotonic() >= until:
+            left = until - time.monotonic()
+            if left <= 0:
                 raise _End("turn_error", error=f"the user kept using the computer for more than "
                                                f"{cfg.pause_timeout_s:g} s; stopped")
-            await self._bounded(job, asyncio.sleep(cfg.pause_poll_s))
-            status = await self._machine(job, self.computer.status())
+            await self._bounded(job, asyncio.sleep(min(cfg.pause_poll_s, left)))
+            status = await self._status(job)
         job.pause_said = False                       # this pause is over: the next one is said again
         job.session.history.append("(paused while the user was using the computer; the screen may have changed)")
 
@@ -511,7 +553,7 @@ class CuaRunnerBackend:
                     continue
                 action, obs = aimed, fresh
             if job.cancelled:
-                return                               # decided, not handed over: dropped
+                raise self._stopped()                # decided, not handed over: dropped
             commit_key = key if verdict.cls == COMMIT else None
             result = await self._dispatch(job, action, obs, note, what, commit_key)
             if result.code == STALE_FRAME:           # the machine has moved on: look again, try once more
@@ -548,19 +590,27 @@ class CuaRunnerBackend:
         """Hand one action to the machine. When the turn ends while the machine has it, nobody knows whether it
         was carried out: the session keeps that, and a commit action counts as done for the repeat mark."""
         s = job.session
-        if job.deadline <= time.monotonic():
-            raise self._out_of_time()                # before it is handed over: it did not happen
-        job.in_flight = note
+        handed_over = False
+
+        async def hand_over() -> list[ActionResult]:
+            nonlocal handed_over
+            handed_over = True
+            job.in_flight = note
+            return await self.computer.act([action], obs.frame_id)
+
         try:
-            results = await self._machine(job, self.computer.act([action], obs.frame_id))
+            results = await self._machine(job, hand_over())
         except BaseException as exc:
-            s.history.append(f"(the task ended while this was being carried out, so it may or may not have "
-                             f"happened: {what})")
-            if commit_key is not None:
-                s.committed.add(commit_key)
-            if isinstance(exc, _End):
-                exc.kw.setdefault("detail", f"an action was being carried out and may or may not have happened: "
-                                            f"{note}")
+            if handed_over:
+                s.history.append(f"(the task ended while this was being carried out, so it may or may not have "
+                                 f"happened: {what})")
+                if commit_key is not None:
+                    s.committed.add(commit_key)
+                if isinstance(exc, _End):
+                    exc.kw.setdefault("detail", f"an action was being carried out and may or may not have "
+                                                f"happened: {note}")
+                elif job.cancel_detail is None:      # cancelled by something other than ``_stop``
+                    job.cancel_detail = f"stopped while an action was being carried out: {note}"
             raise
         finally:
             job.in_flight = None
@@ -569,6 +619,8 @@ class CuaRunnerBackend:
     async def _approve(self, job: _Job, what: str, key: tuple[Any, ...], verdict: Verdict) -> None:
         """Ask for the user's yes. Returns only on a one-time approval; everything else ends the turn."""
         s, cfg = job.session, self.settings
+        if job.cancelled:
+            raise self._stopped()                    # nothing is asked on behalf of a turn that was stopped
         title = what[:1].upper() + what[1:]
         if key in s.committed:
             title += " (again: this was already done once in this task)"
