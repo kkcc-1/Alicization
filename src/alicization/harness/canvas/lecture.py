@@ -271,6 +271,9 @@ class Lecture:
                 cur.wait_from = now if cur.wait_from is None else cur.wait_from
                 self.state = "waiting"
                 return None
+        else:
+            cur.wait_from = None                      # (what was waited for is gone, taken back or failed: the
+            #                                           next change gets its whole wait)
         if cur.beat >= len(beats_of(p)):
             # its points became fewer than were told already (notes can change without the page changing, so
             # without a new revision): nothing of it is left to tell

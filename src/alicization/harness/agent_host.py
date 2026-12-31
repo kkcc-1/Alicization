@@ -1430,8 +1430,8 @@ class AgentTaskHost:
             return {"status": "not_found", "error": f"unknown canvas {cid!r}"}
         key = (owner_id, cid)
         s = b.add_steer(text, self.clock(), asked=asked, turn=origin_turn, session=origin_session)
-        w = self._canvas_steers.note(key, anchor=existing.task_id, screen=screen, title=title, origin_turn=origin_turn,
-                                     origin_session=origin_session, batch_id=batch_id)
+        w = self._canvas_steers.note(key, seq=s.seq, anchor=existing.task_id, screen=screen, title=title,
+                                     origin_turn=origin_turn, origin_session=origin_session, batch_id=batch_id)
         cur = self._canvas_live(owner_id, cid)
         if cur is None:
             # nothing is at work on it (at most a turn on its way out): one more turn in its session, right away
@@ -1473,8 +1473,7 @@ class AgentTaskHost:
             if not rest:
                 self._canvas_steers.take(key)                # (and no timer is left to carry out nothing)
             else:
-                w = self._canvas_steers.note(key)            # (the turn to come is that of the requests still there)
-                w.origin_turn, w.origin_session = rest[-1].turn, rest[-1].session
+                self._canvas_steers.keep(key, [s.seq for s in rest])    # (the turn to come is all theirs)
             self.canvas.save(b)
             self._notify_canvas(owner_id, b.canvas_id)
             out.append(b.canvas_id)

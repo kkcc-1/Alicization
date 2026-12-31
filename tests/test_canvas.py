@@ -165,36 +165,42 @@ def test_watcher_without_manifest_and_with_a_broken_one(tmp_path):
 
 
 # ---------------------------------------------------------------------------------------------- permission scope
+def _edit(paths, tool_kind="edit", **more):
+    """The details of a call that writes one file: the first of ``paths`` (the rest as its locations name them)."""
+    raw = {"file_path": paths[0], "content": "<html></html>"} if paths else {"content": "<html></html>"}
+    return PermissionDetails(tool_kind=tool_kind, paths=tuple(paths), raw_input=raw, **more)
+
+
 def test_scoped_write_is_narrow(tmp_path):
     d = tmp_path / "canvas"
     d.mkdir()
     (tmp_path / "other").mkdir()
     os.symlink(str(tmp_path / "other"), str(d / "link"))
-    ok = PermissionDetails(tool_kind="edit", paths=(str(d / "page-1.html"),))
+    ok = _edit((str(d / "page-1.html"),))
     assert scoped_write(ok, str(d))
     # a relative path is the tool's to resolve, against the directory the call runs in: read here only when that
     # is known to be this very directory
     for plain in ("page-2.html", "./page-2.html", "assets/chart-1.svg"):
-        assert scoped_write(PermissionDetails(tool_kind="edit", paths=(plain,), cwd=str(d), cwd_verified=True), str(d))
+        assert scoped_write(_edit((plain,), cwd=str(d), cwd_verified=True), str(d))
     other = str(tmp_path / "other")
     for bad in (
-        PermissionDetails(tool_kind="edit", paths=("page-2.html",)),                               # relative to what?
-        PermissionDetails(tool_kind="edit", paths=("page-2.html",), cwd=other),                    # ... to elsewhere
-        PermissionDetails(tool_kind="edit", paths=("page-2.html",), cwd=other, cwd_verified=True),
-        PermissionDetails(tool_kind="edit", paths=("page-2.html",), cwd=str(d)),                   # said, not checked
-        PermissionDetails(tool_kind="edit", paths=(str(d / "a.html"), "b.html"), cwd=other),
+        _edit(("page-2.html",)),                               # relative to what?
+        _edit(("page-2.html",), cwd=other),                    # ... to elsewhere
+        _edit(("page-2.html",), cwd=other, cwd_verified=True),
+        _edit(("page-2.html",), cwd=str(d)),                   # said, not checked
+        _edit((str(d / "a.html"), "b.html"), cwd=other),
         # a name the tool would not read as a file of its working directory (it puts the user's home for "~")
-        *(PermissionDetails(tool_kind="edit", paths=(p,), cwd=str(d), cwd_verified=True)
+        *(_edit((p,), cwd=str(d), cwd_verified=True)
           for p in ("~/.bashrc", "~", "~root/.profile", "$HOME/.bashrc", "file:///etc/passwd", "a b.html", "页.html")),
-        PermissionDetails(tool_kind="edit", paths=(str(tmp_path / "other" / "x.html"),)),
-        PermissionDetails(tool_kind="edit", paths=(str(d / ".." / "x.html"),)),
-        PermissionDetails(tool_kind="edit", paths=(str(d / "link" / "x.html"),)),        # symlink out
-        PermissionDetails(tool_kind="edit", paths=(str(d / "a.html"), "/etc/passwd")),
-        PermissionDetails(tool_kind="edit", paths=()),
-        PermissionDetails(tool_kind="edit", paths=(str(d / "a.html"),), command="rm -rf /"),
-        PermissionDetails(tool_kind="execute", paths=(str(d / "a.html"),)),
-        PermissionDetails(tool_kind="delete", paths=(str(d / "a.html"),)),
-        PermissionDetails(tool_kind="edit", paths=(str(d / "a.html"),), incomplete=True),
+        _edit((str(tmp_path / "other" / "x.html"),)),
+        _edit((str(d / ".." / "x.html"),)),
+        _edit((str(d / "link" / "x.html"),)),        # symlink out
+        _edit((str(d / "a.html"), "/etc/passwd")),
+        _edit(()),
+        _edit((str(d / "a.html"),), command="rm -rf /"),
+        _edit((str(d / "a.html"),), tool_kind="execute"),
+        _edit((str(d / "a.html"),), tool_kind="delete"),
+        _edit((str(d / "a.html"),), incomplete=True),
         None,
     ):
         assert not scoped_write(bad, str(d)), bad
@@ -264,7 +270,7 @@ def test_no_name_of_an_owner_or_a_canvas_leads_out_of_the_roots(tmp_path):
 def test_hub_policy_only_inside_a_canvas_directory_and_only_when_enabled(tmp_path):
     hub = _hub(tmp_path, auto_allow_scoped_writes=True)
     _b, d = hub.create("u1", "atask-1-aa", "Deck")
-    det = PermissionDetails(tool_kind="edit", paths=(os.path.join(d, "page-1.html"),))
+    det = _edit((os.path.join(d, "page-1.html"),))
     assert hub.permission_policy(BackendSession("s", "fake", d), det) == "allow"
     # a session whose cwd is the whole workspace (a plain handoff) is never auto-allowed, even for that file
     assert hub.permission_policy(BackendSession("s", "fake", str(tmp_path / "ws")), det) is None
@@ -650,3 +656,42 @@ def test_host_refuses_a_canvas_it_cannot_serve(tmp_path):
         await host.shutdown()
 
     asyncio.run(run())
+
+
+def test_a_write_is_let_through_only_when_what_the_tool_was_given_is_one_file_and_its_text(tmp_path):
+    from alicization.harness.backends.describe import permission_details
+    d = tmp_path / "canvas"
+    d.mkdir()
+    inside, out = str(d / "page-1.html"), str(tmp_path / "elsewhere.html")
+
+    def det(raw, **call):
+        return permission_details({"toolCallId": "t1", "kind": "edit", "rawInput": raw, **call}, session_cwd=str(d))
+
+    for raw in (
+        {"file_path": inside, "content": "<html></html>"},
+        {"path": inside, "content": "<html></html>"},
+        {"file_path": inside, "old_string": "a", "new_string": "b", "replace_all": False},
+        {"file_path": inside, "edits": [{"old_string": "a", "new_string": "b"}, {"old_string": "c", "new_string": ""}]},
+    ):
+        assert scoped_write(det(raw), str(d)), raw
+    here = [{"path": inside}]
+    patch = f"*** Begin Patch\n*** Update File: {out}\n@@\n-a\n+b\n*** End Patch"
+    for raw, call in (
+        # what is written is in the input, and the input is not looked into: a place named beside it proves nothing
+        (patch, {"locations": here}),
+        ({"patch": patch}, {"locations": here}),
+        ({"file_path": inside, "patch": patch}, {}),
+        ({"path": inside, "changes": {out: {"type": "update", "unified_diff": "@@"}}}, {}),
+        ({"file_path": inside, "files": [{"path": out, "content": "x"}]}, {}),
+        ({"file_path": inside, "content": "x", "diff": patch}, {}),
+        ({"file_path": inside, "edits": [{"file_path": out, "old_string": "a", "new_string": "b"}]}, {}),
+        ({"file_path": inside, "edits": "all of them"}, {}),
+        ({"file_path": inside, "content": {"to": out}}, {}),
+        ({"file_path": inside, "path": str(d / "page-2.html"), "content": "x"}, {}),      # which of the two is written?
+        ({"content": "x"}, {"locations": here}),                                           # ... and here, where to?
+        ({"file_path": inside, "content": "x", "also": 1}, {}),                            # a key nobody knows
+    ):
+        got = det(raw, **call)
+        assert got.paths and not got.incomplete and not scoped_write(got, str(d)), raw
+    # details that come without the tool's input say too little to go by
+    assert not scoped_write(PermissionDetails(tool_kind="edit", paths=(inside,)), str(d))

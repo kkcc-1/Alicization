@@ -783,3 +783,31 @@ def test_stop_said_right_after_a_change_takes_it_back_from_an_agent_that_has_not
         await host.shutdown()
 
     asyncio.run(run())
+
+
+def test_a_change_taken_back_takes_with_it_what_came_with_it(tmp_path):
+    async def run():
+        rt, host, hub, be, _ = canvas_stack(tmp_path, canvas={"steer": {"boundary_wait_s": 0.3}}, harness={
+            "stale_results": {"stop_phrases": True, "stop_agent": "previous_turn"}})
+        cid = await make_canvas(rt, host, be, TITLES, ready=2, origin_turn="t1")
+        b = host.canvas_board(rt.user_id, cid)
+
+        def asked(text, turn, page, title, batch):
+            return host.submit_handoff(rt.user_id, text, task_id=cid, origin_turn=turn, origin_session=rt.session_id,
+                                       title=title, batch_id=batch,
+                                       screen={"canvas_id": cid, "visible": True, "page": page})
+
+        asked("这一页加一张图", "t3", 0, "加图", "b3")          # said while looking at page 1
+        asked("这一页换成深色", "t5", 1, "深色", "b5")          # ... and at page 2; taken back by the stop that follows
+        rt.on_user_stop(turn_id="t6", text="停", prev_turn="t5")
+        assert [s.state for s in b.steers] == ["pending", "dropped"]
+        await until(lambda: len(be.prompts) == 2)
+        # the turn that carries out the request still there is that request's in everything: where the user was
+        # looking when they made it, what it is called, the batch it belongs to
+        text = be.prompts[1]["text"]
+        assert "这一页加一张图" in text and "On the user's screen when they asked: page 1 of 3" in text
+        follow = host.get_task(rt.user_id, b.active_task)
+        assert (follow.title, follow.meta.get("batch_id"), follow.meta.get("origin_turn")) == ("加图", "b3", "t3")
+        await host.shutdown()
+
+    asyncio.run(run())

@@ -36,6 +36,16 @@ MANIFEST_BYTES = 256_000
 # a relative path that every tool reads the same way: plain names, nothing a tool might expand or take for
 # something else (``~`` for the user's home, ``$VAR``, ``scheme:``)
 _PLAIN_RELATIVE = re.compile(r"^(?:\./)*[A-Za-z0-9._-]+(?:/+[A-Za-z0-9._-]+)*$")
+# What an edit tool is given when it writes one file: the file, under one of these names ...
+_FILE_KEYS = ("path", "file_path", "filePath", "notebook_path")
+# ... its text and how to put it in ...
+_TEXT_KEYS = frozenset({
+    "content", "contents", "text", "old_text", "new_text", "oldText", "newText", "old_string", "new_string",
+    "oldString", "newString", "old_str", "new_str", "replace_all", "replaceAll", "expected_replacements",
+    "instruction", "description", "new_source", "cell_id", "cell_type", "edit_mode", "insert_line",
+})
+# ... and the directory the call runs in (``permission_details`` reads that one: ``cwd``, ``cwd_verified``)
+_CWD_KEYS = frozenset({"cwd", "workdir", "working_directory"})
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
 _TITLE = re.compile(rb"<title[^>]*>(.*?)</title>", re.I | re.S)
 _CLOSED = re.compile(rb"</(?:html|svg)\s*>\s*(?:<!--.*?-->\s*)*$", re.I | re.S)
@@ -261,11 +271,36 @@ class CanvasStore:
             return None
 
 
+def _one_file(raw: Any) -> bool:
+    """Is a tool's input that of a write or an edit of one file: one name for the file, text for it, and no more?
+    What is written is in the input, and the input is not read any further than this: a patch (a string, or under
+    a key such as ``patch``, ``changes``, ``files``, ``diff``) names its files inside itself, and a key that is
+    not known may do the same."""
+    def plain(v: Any) -> bool:
+        return v is None or isinstance(v, (str, int, float, bool))
+
+    if not isinstance(raw, dict) or sum(k in raw for k in _FILE_KEYS) != 1:
+        return False
+    for k, v in raw.items():
+        if k in _FILE_KEYS:
+            ok = isinstance(v, str)
+        elif k == "edits":                           # several replacements, in that one file
+            ok = isinstance(v, list) and all(
+                isinstance(e, dict) and all(x in _TEXT_KEYS and plain(y) for x, y in e.items()) for e in v)
+        else:
+            ok = (k in _TEXT_KEYS or k in _CWD_KEYS) and plain(v)
+        if not ok:
+            return False
+    return True
+
+
 def scoped_write(details: Any, directory: str) -> bool:
     """True when an ACP permission request is a plain file write / edit entirely inside ``directory``.
 
     Deliberately narrow: the tool kind must be ``edit``, there is no command, nothing about the request was
-    truncated or redacted, at least one path is named, and every path resolves (symlinks followed) inside the
+    truncated or redacted, the tool's input is there and is that of one file's write or edit (``_one_file``: a
+    place named beside an input that may write elsewhere proves nothing), at least one path is named, and every
+    path resolves (symlinks followed) inside the
     directory. A relative path is the tool's to resolve, against the directory its call runs in, so it is only
     read here when that is known to be this very directory (``cwd_verified``: the session's own, checked on the
     file system), and only when it is made of plain names: ``~/.bashrc`` is no file of the working directory to
@@ -274,6 +309,8 @@ def scoped_write(details: Any, directory: str) -> bool:
     if details is None or getattr(details, "incomplete", True):
         return False
     if getattr(details, "tool_kind", None) != "edit" or getattr(details, "command", None):
+        return False
+    if not _one_file(getattr(details, "raw_input", None)):
         return False
     paths = tuple(getattr(details, "paths", ()) or ())
     if not paths:

@@ -108,8 +108,8 @@ class _Job:
 class _Session:
     info: BackendSession
     events: asyncio.Queue = field(default_factory=asyncio.Queue)
-    inbox: list[str] = field(default_factory=list)       # change requests handed over, not read yet
-    unread: dict[int, str] = field(default_factory=dict)  # ... by their number on the board, for one taken back
+    # change requests handed over and not read yet, each with its number on the board (0: none was given)
+    inbox: list[tuple[int, str]] = field(default_factory=list)
     job: _Job | None = None
 
 
@@ -258,18 +258,16 @@ class CanvasRunnerBackend:
         """A change request for the turn that is running: read before the next page's request goes out."""
         s = self._sessions.get(session_id)
         if s is not None and text:
-            s.inbox.append(text)
-            if seq:
-                s.unread[seq] = text
+            s.inbox.append((seq, text))
 
     def withdraw_steer(self, session_id: str, seq: int) -> bool:
         """Take back a change request handed over with ``enqueue_steer``. False: it has been read, which makes it
-        part of what is being written, or it never was here."""
+        part of what is being written, or it never was here. (By its number: two requests may say the same.)"""
         s = self._sessions.get(session_id)
-        text = s.unread.pop(seq, None) if s is not None else None
-        if text is None or text not in s.inbox:
+        at = next((i for i, (q, _) in enumerate(s.inbox) if q == seq), None) if (s is not None and seq) else None
+        if at is None:
             return False
-        s.inbox.remove(text)
+        del s.inbox[at]
         return True
 
     async def prompt(self, session: Any, text: str, *, replace: bool = False) -> Receipt:
@@ -296,7 +294,6 @@ class CanvasRunnerBackend:
         job.cancelled = True
         job.task.cancel()                            # no request is sent after this; the ones in flight are dropped
         s.inbox.clear()                              # ... and what it had not read yet is not kept for a later turn
-        s.unread.clear()
         self._emit(s, "turn_error", job, error="cancelled", stop_reason="cancelled")
 
     async def close(self) -> None:
@@ -330,9 +327,8 @@ class CanvasRunnerBackend:
             before = [p["file"] for p in deck["pages"]]
             made: list[str] = []
             while True:
-                job.requests += s.inbox              # between steps: what the user asked for in the meantime
-                s.inbox.clear()
-                s.unread.clear()                     # (read: no longer to be taken back)
+                job.requests += [text for _, text in s.inbox]   # between steps: what was asked for in the meantime
+                s.inbox.clear()                      # (read: no longer to be taken back)
                 if len(job.requests) > job.planned:
                     deck, again, rewrite = await self._replan(deck, job.requests[job.planned:], todo, d)
                     job.planned = len(job.requests)
@@ -369,7 +365,6 @@ class CanvasRunnerBackend:
             if s.job is job and not job.cancelled:
                 s.job = None
                 s.inbox.clear()
-                s.unread.clear()
                 self._emit(s, "turn_error", job, error=f"{type(exc).__name__}: {exc}"[:300])
 
     async def _plan(self, brief: str, directory: str) -> dict[str, Any]:

@@ -697,3 +697,26 @@ def test_a_change_taken_back_before_it_was_read_is_never_looked_at(tmp_path):
         await be.close()
 
     asyncio.run(run())
+
+
+def test_a_change_is_taken_back_by_its_number_not_by_its_words(tmp_path):
+    async def run():
+        ep = Endpoint()
+        ep.hold = {1}
+        be = _runner(ep, concurrency=1)
+        sess = await be.create_session(str(tmp_path))
+        await _turn(be, sess, "讲讲光合作用", wait=False)
+        await until(lambda: ep.kinds() == ["plan", "page-1"])
+        # red, then blue, then red again; the last one is taken back. What is left says blue last
+        be.enqueue_steer(sess.id, "全部改成红色", seq=1)
+        be.enqueue_steer(sess.id, "标题用蓝色", seq=2)
+        be.enqueue_steer(sess.id, "全部改成红色", seq=3)
+        assert be.withdraw_steer(sess.id, 3) is True and be.withdraw_steer(sess.id, 3) is False
+        ep.go.set()
+        evs = await _events(be, sess)
+        assert evs[-1].type == "turn_complete"
+        said = ep.asked("replan")
+        assert said.count("全部改成红色") == 1 and said.index("全部改成红色") < said.index("标题用蓝色")
+        await be.close()
+
+    asyncio.run(run())

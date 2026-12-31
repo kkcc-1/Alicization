@@ -106,6 +106,10 @@ class _Waiting:
     origin_session: str | None = None
     batch_id: str | None = None
     timers: list[Any] = field(default_factory=list)
+    asked: dict[int, dict[str, Any]] = field(default_factory=dict)   # request -> what came with that one
+
+
+_WITH_A_REQUEST = ("screen", "title", "origin_turn", "origin_session", "batch_id")
 
 
 class SteerInbox:
@@ -114,12 +118,26 @@ class SteerInbox:
     def __init__(self) -> None:
         self._by: dict[tuple[str, str], _Waiting] = {}
 
-    def note(self, key: tuple[str, str], **ctx: Any) -> _Waiting:
+    def note(self, key: tuple[str, str], seq: int | None = None, **ctx: Any) -> _Waiting:
+        """``seq``: the request this came with (the newest one that brought a thing is the one it is taken from)."""
         w = self._by.setdefault(key, _Waiting())
         for k, v in ctx.items():
             if v is not None:
                 setattr(w, k, v)
+        if seq is not None:
+            w.asked[seq] = {k: ctx.get(k) for k in _WITH_A_REQUEST}
         return w
+
+    def keep(self, key: tuple[str, str], seqs: list[int]) -> None:
+        """Only the requests ``seqs`` still wait (the others were taken back): what goes with them is what came
+        with them, and nothing of the ones that are gone."""
+        w = self._by.get(key)
+        if w is None:
+            return
+        w.asked = {q: c for q, c in w.asked.items() if q in seqs}
+        left = [w.asked[q] for q in sorted(w.asked, reverse=True)]
+        for k in _WITH_A_REQUEST:
+            setattr(w, k, next((c[k] for c in left if c[k] is not None), None))
 
     def take(self, key: tuple[str, str]) -> _Waiting:
         """The context of the requests being carried out now; their timers are no longer needed."""

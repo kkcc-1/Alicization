@@ -191,8 +191,12 @@ Pages are written by a model, so the browser treats them as untrusted.
   answers one kind of request without asking: a file write or edit whose every path resolves inside the task's
   own canvas directory. A relative path counts only when the tool call runs in that directory and the path is
   made of plain names (letters, digits, `.`, `_`, `-`); `~/.bashrc` or `$HOME/x` is asked about, and so is a
-  call that names a working directory somewhere else. Shell commands, network access, paths elsewhere and
-  requests whose details are incomplete still ask. With it off, each page write is asked about by voice, which is slow for a deck of
+  call that names a working directory somewhere else. The tool's input has to be that of one file: one file
+  name, its text or replacements, and nothing else. A patch, a list of files or changes, or a key that is not
+  known is asked about even when a file in the canvas directory is named beside it, because such an input can
+  write elsewhere. Shell commands, network access, paths elsewhere and requests whose details are incomplete
+  still ask. A write whose input is larger than about 16,000 characters counts as incomplete, so a long page
+  is asked about either way. With it off, each page write is asked about by voice, which is slow for a deck of
   pages; whether to turn it on is your call, and the overlay ships with it off.
 - The built-in page builder runs no tools. It writes only `manifest.json` and page files into the canvas
   directory it was given.

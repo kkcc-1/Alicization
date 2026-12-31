@@ -1115,3 +1115,35 @@ def test_a_walkthrough_asked_for_does_not_wait_out_a_fault_from_before(tmp_path)
         await host.shutdown()
 
     asyncio.run(run())
+
+
+def test_a_change_that_went_away_leaves_no_wait_behind_for_the_next_one(tmp_path):
+    async def run():
+        rt, host, hub, be, floor, cid = await _deck(tmp_path, ready=2, done=False, lecture={"revision_wait_s": 5})
+        cs, b = rt.canvas_session, host.canvas_board(rt.user_id, cid)
+        cs.control("present", 1)
+        n = cs.lecture_tick()
+        assert _at(n) == (1, 1)
+        # a change is asked for while the page is told: what becomes of the page is waited for ...
+        floor.user_speaks()
+        first = b.add_steer("标题大一点", floor.t)
+        _settle(rt, n, completed=False, spoken="叶绿体在细胞里。")
+        _answered(floor, 3.0)
+        assert cs.lecture_tick() is None and cs.lecture.state == "waiting"
+        # ... and the change is taken back (a stop said right after it): on from where she stopped
+        b.take_back_steers([first.seq], floor.t)
+        floor.t += 1.0
+        n = cs.lecture_tick()
+        assert n is not None and _at(n) == (1, 1) and n.meta["beat"] == "resume"
+        # much later another change is asked for on the same page: it is waited for as long as any
+        floor.t += 30.0
+        floor.user_speaks()
+        b.add_steer("换成深色背景", floor.t)
+        _settle(rt, n, completed=False, spoken="叶绿体在细胞里。")
+        _answered(floor, 3.0)
+        assert cs.lecture_tick() is None and cs.lecture.state == "waiting"
+        floor.t += 6.0
+        assert cs.lecture_tick() is not None                     # nothing came of it in that time: on she goes
+        await host.shutdown()
+
+    asyncio.run(run())
