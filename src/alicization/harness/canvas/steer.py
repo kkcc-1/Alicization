@@ -61,16 +61,33 @@ def _requests(steers: list[Steer]) -> list[str]:
     return [t for t in (s.instruction or s.text for s in steers) if t]
 
 
-def wrap_instruction(board: Board, steers: list[Steer], screen: dict[str, Any] | None = None) -> str:
-    """The instruction of the turn that carries out ``steers`` (in the order they were asked)."""
+def _numbered(board: Board | None, steers: list[Steer], screens: dict[int, Any] | None) -> list[str]:
+    """Each request on a line of its own, and under it what the user was looking at when they made that one."""
+    out: list[str] = []
+    n = 0
+    for s in steers:
+        t = s.instruction or s.text
+        if not t:
+            continue
+        n += 1
+        out.append(f"{n}. {t}")
+        if board is not None:
+            out += ["   " + line for line in _screen_lines(board, (screens or {}).get(s.seq))]
+    return out
+
+
+def wrap_instruction(board: Board, steers: list[Steer], screens: dict[int, Any] | None = None) -> str:
+    """The instruction of the turn that carries out ``steers`` (in the order they were asked). ``screens``: what
+    was on the user's screen with each of them, by the request's number (``_Waiting.screens``)."""
     asked = _requests(steers)
     out = ["[Canvas] The user asked for a change to the pages in this directory, which are shown live to them."]
     if len(asked) == 1:
+        one = next(s for s in steers if s.instruction or s.text)
         out.append(f"What the user asked: {asked[0]}")
+        out += _screen_lines(board, (screens or {}).get(one.seq))
     else:
         out.append("What the user asked, in order (a later request wins where two disagree):")
-        out += [f"{i}. {t}" for i, t in enumerate(asked, 1)]
-    out += _screen_lines(board, screen)
+        out += _numbered(board, steers, screens)
     done = [p for p in board.pages if p.ready]
     todo = [p for p in board.pages if not p.ready]
     if done:
@@ -86,30 +103,36 @@ def wrap_instruction(board: Board, steers: list[Steer], screen: dict[str, Any] |
     return "\n".join(out)
 
 
-def fold_instruction(instruction: str, steers: list[Steer]) -> str:
-    """``instruction`` of a turn that has not begun, with the change requests that came in the meantime."""
-    asked = _requests(steers)
+def fold_instruction(instruction: str, steers: list[Steer], board: Board | None = None,
+                     screens: dict[int, Any] | None = None) -> str:
+    """``instruction`` of a turn that has not begun, with the change requests that came in the meantime (and,
+    given the ``board``, what the user was looking at with each: ``screens`` as for ``wrap_instruction``)."""
+    asked = _numbered(board, steers, screens)
     if not asked:
         return instruction
     lines = ["[Canvas] Before you began, the user added the following. It wins where it disagrees with the above; "
              "a later line wins over an earlier one:"]
-    return instruction + "\n\n" + "\n".join(lines + [f"{i}. {t}" for i, t in enumerate(asked, 1)])
+    return instruction + "\n\n" + "\n".join(lines + asked)
 
 
 @dataclass
 class _Waiting:
     """What goes with the pending requests of one canvas until they are carried out."""
     anchor: str = ""                              # a task of this canvas (its session is where the turn goes)
-    screen: dict[str, Any] | None = None          # the newest: what the user looked at with the last request
-    title: str | None = None
-    origin_turn: str | None = None
+    title: str | None = None                      # these four: of the turn that carries the requests out, which
+    origin_turn: str | None = None                # is one turn for all of them (the newest that brought one)
     origin_session: str | None = None
     batch_id: str | None = None
     timers: list[Any] = field(default_factory=list)
-    asked: dict[int, dict[str, Any]] = field(default_factory=dict)   # request -> what came with that one
+    # request -> what came with that one: the four above, and "screen", which stays that request's own
+    asked: dict[int, dict[str, Any]] = field(default_factory=dict)
+
+    def screens(self) -> dict[int, Any]:
+        """What the user was looking at with each request (their words often mean "this one")."""
+        return {q: c["screen"] for q, c in self.asked.items() if c.get("screen")}
 
 
-_WITH_A_REQUEST = ("screen", "title", "origin_turn", "origin_session", "batch_id")
+_OF_THE_TURN = ("title", "origin_turn", "origin_session", "batch_id")
 
 
 class SteerInbox:
@@ -118,14 +141,15 @@ class SteerInbox:
     def __init__(self) -> None:
         self._by: dict[tuple[str, str], _Waiting] = {}
 
-    def note(self, key: tuple[str, str], seq: int | None = None, **ctx: Any) -> _Waiting:
-        """``seq``: the request this came with (the newest one that brought a thing is the one it is taken from)."""
+    def note(self, key: tuple[str, str], seq: int | None = None, screen: dict[str, Any] | None = None,
+             **ctx: Any) -> _Waiting:
+        """``seq``: the request this came with. ``screen``: what the user was looking at when they made it."""
         w = self._by.setdefault(key, _Waiting())
         for k, v in ctx.items():
             if v is not None:
                 setattr(w, k, v)
         if seq is not None:
-            w.asked[seq] = {k: ctx.get(k) for k in _WITH_A_REQUEST}
+            w.asked[seq] = {"screen": screen, **{k: ctx.get(k) for k in _OF_THE_TURN}}
         return w
 
     def keep(self, key: tuple[str, str], seqs: list[int]) -> None:
@@ -136,7 +160,7 @@ class SteerInbox:
             return
         w.asked = {q: c for q, c in w.asked.items() if q in seqs}
         left = [w.asked[q] for q in sorted(w.asked, reverse=True)]
-        for k in _WITH_A_REQUEST:
+        for k in _OF_THE_TURN:
             setattr(w, k, next((c[k] for c in left if c[k] is not None), None))
 
     def take(self, key: tuple[str, str]) -> _Waiting:

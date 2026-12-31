@@ -831,3 +831,81 @@ def test_what_the_user_was_looking_at_when_they_asked_is_kept_as_it_was_then(tmp
         await host.shutdown()
 
     asyncio.run(run())
+
+
+class _Reopening(_NativeBackend):
+    """... and whose session of an earlier turn has to be opened again, which lasts until the test says so."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.back = asyncio.Event()
+
+    async def resume_session(self, session_id, cwd=None):
+        await self.back.wait()
+        s = self.sessions_[session_id] = BackendSession(id=session_id, backend=self.name, cwd=cwd or os.getcwd())
+        return s
+
+
+def _looking(cid, page, text):
+    return {"canvas_id": cid, "visible": True, "page": page, "focus": {"text": text, "id": f"card-{page}"}}
+
+
+async def _finished_deck(tmp_path, backend, **canvas):
+    rt, host, hub, be, _ = canvas_stack(tmp_path, backend=backend, canvas=canvas or None)
+    cid = await make_canvas(rt, host, be, TITLES, ready=2)
+    be.finish(be.prompts[0]["session"], "done")
+    await until(lambda: host.get_task(rt.user_id, cid).status == "completed")
+    return rt, host, be, cid
+
+
+def test_every_change_goes_with_what_the_user_was_looking_at_when_they_made_it(tmp_path):
+    async def run():
+        # handed to an agent that takes changes itself, one by one: two that came while its instruction was on
+        # its way are handed over together, each as it was made
+        rt, host, be, cid = await _finished_deck(tmp_path / "handed", _NativeBackend())
+        be.accepting.clear()
+        host.submit_handoff(rt.user_id, "加一页总结", task_id=cid)                   # one more turn, being sent
+        await asyncio.sleep(0.05)
+        host.submit_handoff(rt.user_id, "这个卡片改成蓝色", task_id=cid, screen=_looking(cid, 0, "叶绿体"))
+        host.submit_handoff(rt.user_id, "这个卡片去掉", task_id=cid, screen=_looking(cid, 1, "类囊体"))
+        assert not be.steered
+        be.accepting.set()
+        await until(lambda: len(be.steered) == 2)
+        blue, gone = be.steered[0][1], be.steered[1][1]
+        assert "这个卡片改成蓝色" in blue and "page 1 of 3" in blue and '"叶绿体"' in blue and "类囊体" not in blue
+        assert "这个卡片去掉" in gone and "page 2 of 3" in gone and '"类囊体"' in gone and "叶绿体" not in gone
+        await host.shutdown()
+
+        # carried out in one turn: each request has its own line about the screen right under it
+        rt, host, be, cid = await _finished_deck(tmp_path / "one-turn", FakeBackend(), steer={"boundary_wait_s": 0.2})
+        host.submit_handoff(rt.user_id, "加一页总结", task_id=cid)
+        await until(lambda: len(be.prompts) == 2)                                     # ... which is at work now
+        host.submit_handoff(rt.user_id, "这个卡片改成蓝色", task_id=cid, screen=_looking(cid, 0, "叶绿体"))
+        host.submit_handoff(rt.user_id, "这个卡片去掉", task_id=cid, screen=_looking(cid, 1, "类囊体"))
+        await until(lambda: len(be.prompts) == 3)
+        text = be.prompts[2]["text"]
+        at = [text.index(x) for x in ("1. 这个卡片改成蓝色", "page 1 of 3", "2. 这个卡片去掉", "page 2 of 3")]
+        assert at == sorted(at) and text.count("On the user's screen when they asked") == 2
+        await host.shutdown()
+
+    asyncio.run(run())
+
+
+def test_a_change_that_goes_in_with_an_instruction_says_what_the_user_was_looking_at_too(tmp_path):
+    async def run():
+        rt, host, be, cid = await _finished_deck(tmp_path, _Reopening())
+        be.sessions_.clear()                              # the agent's session is not open any more
+        host.submit_handoff(rt.user_id, "加一页总结", task_id=cid)                   # one more turn: it is opened again
+        await asyncio.sleep(0.05)
+        # meanwhile: "make this card blue", said of what is on the screen
+        r = host.submit_handoff(rt.user_id, "这个卡片改成蓝色", task_id=cid, screen=_looking(cid, 1, "类囊体"))
+        assert r["status"] == "accepted" and len(be.prompts) == 1 and not be.steered
+        be.back.set()
+        await until(lambda: len(be.prompts) == 2)
+        text = be.prompts[1]["text"]
+        assert "加一页总结" in text and "Before you began" in text and "这个卡片改成蓝色" in text
+        assert "On the user's screen when they asked: page 2 of 3" in text and '"类囊体"' in text
+        assert not be.steered
+        await host.shutdown()
+
+    asyncio.run(run())

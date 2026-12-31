@@ -3083,7 +3083,7 @@ def build_agent_host(cfg: HarnessConfig | dict[str, Any] | None) -> tuple[Any, A
     from alicization.harness.canvas import canvas_config
     cv = canvas_config(hc.canvas)
     if cv["enabled"] and bg["enabled"]:
-        from alicization.harness.canvas.hub import CanvasHub
+        from alicization.harness.canvas.hub import CanvasHub, store_clear_of
         root = cv["root"] or (_os.path.join(eff_default_cwd, "canvas") if eff_default_cwd else None)
         if not root:
             raise ValueError("controller.harness.canvas needs canvas.root or background_agents.default_cwd")
@@ -3094,6 +3094,8 @@ def build_agent_host(cfg: HarnessConfig | dict[str, Any] | None) -> tuple[Any, A
         sp = bg.get("state_path")
         store = cv["store"] or (_os.path.join(_os.path.dirname(_os.path.abspath(sp)), "canvas")
                                 if sp and sp != ":memory:" else _os.path.join(root, ".store"))
+        if not cv["store"] and not store_clear_of(store, root):
+            store = _os.path.join(root, ".store")    # (the state file lies where the canvases are: a place of its own)
         libs_dir = None
         try:                       # the vendored chart libraries ship with the web client (web/vendor/canvas-libs)
             from alicization.serving.static import web_dir

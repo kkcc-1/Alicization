@@ -37,11 +37,32 @@ def plan_entries(text: str) -> list[tuple[str, str]]:
     return out
 
 
+def store_clear_of(store: str, root: str) -> bool:
+    """May the snapshots of finished pages be kept in ``store`` when the canvases' directories are under ``root``
+    (``<root>/<owner>/<canvas_id>``)? Not in the root itself nor in a directory above it: the snapshots would lie
+    among the directories the agents write in, and no directory would be known as a canvas's any more
+    (``owns_directory`` leaves out all that is under the store). Under the root only as a directory of its own
+    right below it, which is in no canvas's directory."""
+    s, r = os.path.realpath(os.path.abspath(store)), os.path.realpath(os.path.abspath(root))
+    try:
+        if os.path.commonpath([s, r]) == s:
+            return False
+        if os.path.commonpath([s, r]) == r:
+            return os.sep not in os.path.relpath(s, r)
+    except ValueError:                               # (nothing in common, e.g. another drive)
+        pass
+    return True
+
+
 class CanvasHub:
     def __init__(self, cfg: dict[str, Any] | None, *, root: str, store_dir: str, state_path: str | None = None,
                  libs_dir: str | None = None, clock: Callable[[], float] = time.time):
         self.cfg = canvas_config(cfg)
         self.root = os.path.realpath(os.path.abspath(root))
+        if not store_clear_of(store_dir, self.root):
+            raise ValueError(
+                f"controller.harness.canvas.store {store_dir!r} cannot be where the canvases are: not canvas.root "
+                f"({self.root!r}) itself, not a directory above it, and not a place inside a canvas's directory")
         self.store = CanvasStore(store_dir)
         self.clock = clock
         self._boards: dict[tuple[str, str], Board] = {}
@@ -224,14 +245,15 @@ class CanvasHub:
             self.save(b)
         return gone
 
-    def steer_instruction(self, owner: str, canvas_id: str, steers: list[Any], screen: dict[str, Any] | None) -> str:
+    def steer_instruction(self, owner: str, canvas_id: str, steers: list[Any],
+                          screens: dict[int, Any] | None = None) -> str:
         """The instruction of the turn that carries out the user's change requests (see ``steer``)."""
         from alicization.harness.canvas.steer import wrap_instruction
-        return wrap_instruction(self.get(owner, canvas_id), steers, screen)
+        return wrap_instruction(self.get(owner, canvas_id), steers, screens)
 
     def close(self) -> None:
         with contextlib.suppress(Exception):
             self._db.close()
 
 
-__all__ = ["CanvasHub", "plan_entries"]
+__all__ = ["CanvasHub", "plan_entries", "store_clear_of"]

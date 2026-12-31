@@ -733,3 +733,39 @@ def test_a_write_that_says_where_it_runs_says_it_once_and_means_this_very_direct
         ({"file_path": None, "content": "x"}, {"locations": [{"path": inside}]}),
     ):
         assert not scoped_write(det(raw, **call), str(d)), raw
+
+
+def test_the_snapshots_are_never_kept_where_the_canvases_are(tmp_path):
+    from alicization.harness.runtime import build_agent_host
+
+    root = str(tmp_path / "ws" / "canvas")
+    # said outright: the canvases' own root, a directory above it, a place inside a canvas's directory
+    for store in (root, str(tmp_path / "ws"), str(tmp_path), os.path.join(root, "u1", "c1"),
+                  os.path.join(root, "u1", "c1", "snapshots")):
+        with pytest.raises(ValueError, match="canvas.store"):
+            CanvasHub({"enabled": True}, root=root, store_dir=store)
+    CanvasHub({"enabled": True}, root=root, store_dir=os.path.join(root, ".store")).close()    # a place of its own
+    CanvasHub({"enabled": True}, root=root, store_dir=str(tmp_path / "ws" / "snapshots")).close()
+
+    def cfg(ws, **canvas):
+        return {"enabled": True, "canvas": {"enabled": True, **canvas},
+                "background_agents": {"enabled": True, "default_cwd": str(ws), "allowed_cwd_roots": [str(ws)],
+                                      "state_path": str(ws / "agent_sessions.sqlite3"),
+                                      "config": {"log_dir": str(tmp_path / "logs"),
+                                                 "backends": [{"name": "claude", "argv": ["/bin/false"]}]}}}
+
+    async def run():
+        # nothing is said, and the state file lies in the agents' own working directory: "next to it" is where
+        # the canvases are. The snapshots get a place of their own, and a canvas's directory is still known as one
+        ws = tmp_path / "deploy"
+        host, shutdown = build_agent_host(cfg(ws))
+        hub = host.canvas
+        assert hub.root == os.path.realpath(ws / "canvas") and hub.store.root == os.path.realpath(ws / "canvas" / ".store")
+        _b, d = hub.create("u1", "atask-1-aa", "Deck")
+        hub.store.put("u1", "atask-1-aa", "d" * 64, b"<html></html>")
+        assert hub.owns_directory(d) and sorted(os.listdir(d)) == []
+        await shutdown()
+        with pytest.raises(ValueError, match="canvas.store"):
+            build_agent_host(cfg(tmp_path / "said", store=str(tmp_path / "said" / "canvas")))
+
+    asyncio.run(run())

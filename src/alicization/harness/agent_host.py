@@ -1511,7 +1511,7 @@ class AgentTaskHost:
         pend = b.pending_steers()
         w = self._canvas_steers.take((owner_id, canvas_id))
         for s in pend:
-            native(sid, self.canvas.steer_instruction(owner_id, canvas_id, [s], w.screen), seq=s.seq)
+            native(sid, self.canvas.steer_instruction(owner_id, canvas_id, [s], w.screens()), seq=s.seq)
         b.mark_steers([s.seq for s in pend], "applied", self.clock(), task_id=task.task_id)
         self.canvas.save(b)
         self._notify_canvas(owner_id, canvas_id)
@@ -1525,11 +1525,11 @@ class AgentTaskHost:
         pend = b.pending_steers() if b is not None else []
         if not pend:
             return instruction
-        self._canvas_steers.take((owner_id, cid))
+        w = self._canvas_steers.take((owner_id, cid))
         b.mark_steers([s.seq for s in pend], "applied", self.clock(), task_id=task.task_id)
         self.canvas.save(b)
         self._notify_canvas(owner_id, cid)
-        return fold_instruction(instruction, pend)
+        return fold_instruction(instruction, pend, b, w.screens())
 
     def _canvas_started(self, owner_id: str, task: Task, backend: Any) -> None:
         """The task's agent has its instruction now. A change request that came while it was being sent could not
@@ -1562,7 +1562,7 @@ class AgentTaskHost:
         known = [t for t in (st.ledger.get(i) for i in reversed(b.task_ids)) if t is not None]
         anchor = next((t for t in known if t.meta.get("session_id")), None) or st.ledger.get(w.anchor) \
             or (known[0] if known else None)
-        text = self.canvas.steer_instruction(owner_id, canvas_id, pend, w.screen)
+        text = self.canvas.steer_instruction(owner_id, canvas_id, pend, w.screens())
         if anchor is not None and not anchor.meta.get("session_id"):
             text = f"{text}\n\n{self.canvas.contract()}"   # a new session: it never heard how pages are to be written
         r = self.submit_handoff(

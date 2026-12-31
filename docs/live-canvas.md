@@ -122,7 +122,7 @@ All keys live under `controller.harness.canvas`. The values shown are the defaul
 | :--- | :--- | :--- |
 | `enabled` | `false` | The switch for everything below. |
 | `root` | `<background_agents.default_cwd>/canvas` | Where canvas working directories are created. Must be inside `background_agents.allowed_cwd_roots` when that is set. |
-| `store` | next to `background_agents.state_path` | Snapshots of finished pages. |
+| `store` | next to `background_agents.state_path` | Snapshots of finished pages. It cannot be `root`, a directory above `root`, or a place inside a canvas's directory: the server does not start with such a value. When nothing is set and the place next to the state file is where the canvases are, `<root>/.store` is used. |
 | `auto_allow_scoped_writes` | `false` | See [Safety](#safety). |
 | `max_pages` | `30` | Pages per canvas. Further ones are ignored. |
 | `max_page_bytes` | `1500000` | A larger page file is ignored. |
