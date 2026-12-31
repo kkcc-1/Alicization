@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import io
 import json
 import os
@@ -229,6 +230,11 @@ class ReplayTests(unittest.IsolatedAsyncioTestCase):
         for value in (float("nan"), float("inf")):
             with self.assertRaisesRegex(ValueError, "needs 'rect'"):
                 load_scenario(broken(lambda d, v=value: d["states"]["home"]["elements"][0].update(rect=[v, 0, 9, 9])))
+        for box in ([10 ** 400, 0, 9, 9], [0, 0, 10 ** 400, 9], [0, 0, 9, "9"], [0, 0, 9], [1e308, 0, 1e308, 9]):
+            with self.assertRaisesRegex(ValueError, "needs 'rect'"):
+                load_scenario(broken(lambda d, b=box: d["states"]["home"]["elements"][0].update(rect=b)))
+        with self.assertRaisesRegex(ValueError, "at most"):
+            load_scenario(broken(lambda d: d["states"]["home"].update(width=10 ** 400)))
         for value in (True, 1000.0, float("inf"), "1000", None):                 # a size is a whole number
             with self.assertRaisesRegex(ValueError, "integer 'width' and 'height'"):
                 load_scenario(broken(lambda d, v=value: d["states"]["home"].update(width=v)))
@@ -238,7 +244,22 @@ class ReplayTests(unittest.IsolatedAsyncioTestCase):
             "unknown state": lambda d: d["states"]["home"]["on"][0].update(goto=["form"]),
             "not an element": lambda d: d["states"]["home"]["on"][0].update(target=["open"]),
             "must be lists": lambda d: d["states"]["home"].update(elements=7),
+            "more than 5000 elements": lambda d: d["states"]["home"].update(elements=[
+                {"id": f"x{i}", "role": "button", "name": "b", "rect": [0, 0, 9, 9]} for i in range(5001)]),
+            "names of more than 200000 characters": lambda d: d["states"]["home"]["elements"][0].update(
+                name="n" * 200_001),
         }
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "scenario.json"), "w", encoding="utf-8") as fh:
+                fh.write("[" * 100_000)
+            with self.assertRaisesRegex(ValueError, "nested too deeply"):
+                load_scenario(tmp)
+            data = scenario()
+            data["states"]["home"]["image"] = "big.png"
+            with open(os.path.join(tmp, "big.png"), "wb") as fh:
+                fh.write(b"x" * 2_000_001)
+            with self.assertRaisesRegex(ValueError, "screenshot of more than 2000000 bytes"):
+                load_scenario(data, base_dir=tmp)
         for words, change in wrong_shapes.items():                               # the wrong kind of thing altogether
             with self.assertRaisesRegex(ValueError, words):
                 load_scenario(broken(change))
@@ -311,6 +332,9 @@ class ActionSpaceTests(unittest.IsolatedAsyncioTestCase):
             "typing without a target": [call("type_text", text="hi", note="into nothing")],
             "empty text": [call("type_text", element="e1", text="", note="nothing")],
             "a text without end": [call("type_text", element="e1", text="ha" * 5001, note="laugh")],
+            "half a character in the text": [call("type_text", element="e1", text="hi \ud83d there", note="greet")],
+            "brackets nested too deep to read": [{"id": "c", "type": "function", "function": {
+                "name": "click", "arguments": "[" * 100_000 + "]" * 100_000}}],
             "a point too far to be a number": [call("click", x=10 ** 400, y=5, note="far")],
             "seconds too many to be a number": [call("wait", seconds=10 ** 400, note="long")],
             "a count too large to be a number": [call("click", element="e1", count=10 ** 400, note="many")],
@@ -372,13 +396,30 @@ class ModelTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((with_calls.text, with_calls.tool_calls[0]["function"]["name"]), ("", "done"))
         self.assertEqual((without.text, without.tool_calls), ("plain text", []))
 
+    async def test_a_check_answer_that_is_not_a_short_object_is_no_answer(self):
+        parts = httpx.Response(200, json={"choices": [{"message": {
+            "role": "assistant", "content": [{"type": "text", "text": "{}"}]}, "finish_reason": "stop"}],
+            "usage": "n/a", "model": "m"})
+        odd = [parts, "```json" + "\n" * 20_000 + '{"complete": tr', "[" * 100_000, '{"complete": "yes"}']
+        model = CuaModel(LLM, transport=Script([], odd).transport())
+        started = time.process_time()
+        for _ in odd:
+            check, _info = await model.verify(["Send hello."], [], self.obs, "Sent.")
+            self.assertEqual((check.complete, check.reason), (False, "the check gave no readable answer"))
+        self.assertLess(time.process_time() - started, 1.0)
+
     def test_profile_values_are_checked(self):
-        for bad in ({"coords": "percent"}, {"tool_choice": "none"}, {"max_elements": -1}, {"colour": "red"}):
+        for bad in ({"coords": "percent"}, {"tool_choice": "none"}, {"max_elements": -1}, {"colour": "red"},
+                    {1: 2, "colour": "red"}, ["coords"]):
             with self.assertRaises(ValueError):
                 Profile.from_mapping(bad)
+        for bad in ({1: 2, "speed": 3}, ["max_steps"]):
+            with self.assertRaises(ValueError, msg=bad):
+                RunnerSettings.from_mapping(bad)
         for bad in ({"max_steps": 0}, {"max_seconds": 0}, {"speed": 2}, {"stuck_hint": 9}, {"max_steps": True},
                     {"max_seconds": float("inf")}, {"pause_timeout_s": float("nan")}, {"settle_s": float("nan")},
-                    {"close_wait_s": float("inf")}):
+                    {"close_wait_s": float("inf")}, {"max_steps": 10 ** 400}, {"max_seconds": 10 ** 400},
+                    {"history_max": 10 ** 12}, {"max_seconds": 1e12}):
             with self.assertRaises(ValueError, msg=bad):
                 RunnerSettings.from_mapping(bad)
 
@@ -414,6 +455,65 @@ class RiskTests(unittest.TestCase):
         self.assertEqual(self.cls(Action("type", element="f:4", text="cats", submit=True)), NAVIGATE)
         self.assertEqual(self.cls(Action("type", element="f:5", text="hi")), NAVIGATE)
         self.assertEqual(self.cls(Action("click", element="f:1"), "commit"), COMMIT)
+
+    def test_enter_goes_unasked_only_in_a_field_that_is_itself_a_search_field(self):
+        book = (Element("b:1", "window", "Address Book", Rect(0, 0, 900, 700)),
+                Element("b:2", "group", "Search results", Rect(10, 60, 600, 400)),
+                Element("b:3", "text area", "Message", Rect(20, 80, 300, 100)),
+                Element("b:4", "search field", "", Rect(20, 20, 300, 30)),
+                Element("b:5", "text field", "Address and search bar", Rect(400, 20, 300, 30)),
+                Element("b:6", "text field", "", Rect(20, 300, 300, 30)),
+                Element("b:7", "text field", "Address", Rect(20, 400, 300, 30)),
+                Element("b:8", "text field", "Shipping address", Rect(20, 500, 300, 30)),
+                Element("b:9", "text field", "收货地址", Rect(20, 600, 300, 30)),
+                Element("b:10", "text field", "地址栏", Rect(400, 600, 300, 30)),
+                Element("b:11", "group", "Search results", Rect(0, 70, 340, 120)),       # its centre is in Message
+                Element("b:12", "text field", "Webhook URL", Rect(400, 400, 300, 30)))
+        enter = {"text": "hello", "submit": True}
+        for action, cls in ((Action("type", element="b:3", **enter), COMMIT),       # "Message", whatever is around
+                            (Action("type", point=(30, 90), **enter), COMMIT),
+                            (Action("type", element="b:6", **enter), COMMIT),       # no name of its own
+                            (Action("type", element="b:4", **enter), NAVIGATE),     # a search field by its role
+                            (Action("type", point=(30, 30), **enter), NAVIGATE),
+                            (Action("type", element="b:5", **enter), NAVIGATE),     # a browser's, by its name
+                            (Action("type", element="b:10", **enter), NAVIGATE),
+                            (Action("type", element="b:7", **enter), COMMIT),       # an address is not an address bar
+                            (Action("type", element="b:8", **enter), COMMIT),
+                            (Action("type", element="b:9", **enter), COMMIT),
+                            (Action("type", element="b:12", **enter), COMMIT),      # nor is a URL to be filled in
+                            (Action("type", element="b:11", **enter), COMMIT),      # naming what is around a field
+                            (Action("type", element="b:2", **enter), COMMIT)):      # a group is not a field
+            self.assertEqual(classify(action, book).cls, cls, action)
+        self.assertEqual(classify(Action("type", element="b:3", text="hello"), book).cls, NAVIGATE)   # no Enter
+
+    def test_a_line_break_in_the_text_is_enter(self):
+        for text in ("hello\n", "one\r\ntwo", "one\rtwo"):
+            self.assertEqual(self.cls(Action("type", element="f:5", text=text)), COMMIT, repr(text))
+            self.assertEqual(self.cls(Action("type", element="f:4", text=text)), NAVIGATE, repr(text))   # a search
+        self.assertEqual(self.cls(Action("type", element="f:5", text="one two")), NAVIGATE)
+
+    def test_commit_words_are_found_however_they_are_joined_or_written(self):
+        def cls(name: str) -> str:
+            return classify(Action("click", element="s:1"), (Element("s:1", "button", name, Rect(0, 0, 80, 30)),)).cls
+
+        for name in ("Sign-out", "Check-out", "send_button", "sendButton", "Make payment", "刪除", "發送", "登出"):
+            self.assertEqual(cls(name), COMMIT, name)
+        for name in ("Information", "Postpone", "Transformer", "Paypal settings"):   # words that only hold one
+            self.assertEqual(cls(name), NAVIGATE, name)
+
+    def test_a_field_that_asks_for_a_password_by_its_name_is_not_typed_into(self):
+        shown = (Element("p:1", "window", "Change password", Rect(0, 0, 900, 700)),
+                 Element("p:2", "text field", "Password", Rect(20, 100, 300, 30)),       # shown in clear: not marked
+                 Element("p:3", "text field", "User name", Rect(20, 200, 300, 30)),
+                 Element("p:4", "search field", "Search passwords", Rect(20, 300, 300, 30)),
+                 Element("p:5", "text field", "密碼", Rect(20, 400, 300, 30)))
+        for action, cls in ((Action("type", element="p:2", text="x"), REFUSED),
+                            (Action("type", point=(30, 110), text="x"), REFUSED),
+                            (Action("type", element="p:5", text="x"), REFUSED),
+                            (Action("type", element="p:3", text="x"), NAVIGATE),    # the window's title is not it
+                            (Action("type", element="p:4", text="x"), NAVIGATE),
+                            (Action("click", element="p:2"), NAVIGATE)):            # clicking it is no secret
+            self.assertEqual(classify(action, shown).cls, cls, action)
 
     def test_the_model_cannot_lower_a_rule(self):
         self.assertEqual(self.cls(Action("click", element="f:2"), "normal"), COMMIT)
@@ -559,13 +659,63 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
                          call("fail", reason="Could not send 'the biopsy result came back on the ninth'.")])
         backend, _ = make(script)
         backend.trace = []
-        session, events = await turn(backend)
+        session, events = await turn(backend, answer="allow")            # (a text with a line break is asked about)
         told = json.dumps([e.to_dict() for e in events]) + json.dumps(backend.trace) \
             + " ".join(backend._sessions[session.id].history)
+        self.assertIn("permission_request", types(events))
         for part in ("Okafor", "biopsy", "ninth", "second look"):
             self.assertNotIn(part, told)
         self.assertIn("type: [text]", told)
         self.assertEqual(backend.trace[1]["text_len"], len(letter))
+
+    async def test_looking_for_typed_text_is_cheap_however_long_the_texts_are(self):
+        texts = ([f"{i} " + "the quick brown fox jumps over the lazy dog. " * 220 for i in range(10)]
+                 + ["a" * 9_990 + f"{i:010}" for i in range(10)])                # twenty of the longest allowed
+        nearly = ("a" * 11 + " ") * 20               # runs one short of counting: nothing to cut, all to look at
+        script = Script([OPEN] + [call("type_text", element="e1", text=t[:10_000], note="write it") for t in texts]
+                        + [call("fail", reason=f"I typed {nearly}and the quick brown fox jumps over.")])
+        backend, _ = make(script, settings={"max_steps": 40})
+        session = await backend.create_session()
+        stream = backend.events(session)
+        started = time.process_time()
+        await backend.prompt(session, "Send hello.")
+        events = await following(stream, ended)
+        spent = time.process_time() - started
+        kept = backend._sessions[session.id].typed
+        self.assertEqual(events[-1].error, f"I typed {nearly}and[text].")
+        self.assertLess(spent, 1.0)                  # the whole turn of 22 model answers (it used to take seconds)
+        self.assertEqual(len(kept), 20)
+        self.assertLess(sum(t.marks.itemsize * len(t.marks) for t in kept), 2_000_000)       # what they cost
+
+    async def test_half_a_character_in_what_a_model_or_a_screen_says_does_not_end_the_turn(self):
+        half = "\ud83d"                              # JSON can carry it, UTF-8 cannot
+        data = scenario()
+        data["states"]["home"].update(app=f"Notes{half}", title=f"Inbox{half}")
+        data["states"]["home"]["elements"][0].update(name=f"Open{half}")
+        script = Script([call("click", element="e1", note=f"open it {half}", progress=f"opening {half}"),
+                         call("done", summary=f"Sent {half}"), call("fail", reason=f"cannot {half}")],
+                        [{"complete": False, "reason": f"not yet {half}"}])
+        backend, _ = make(script, ReplayComputer(data))
+        _, events = await turn(backend, text=f"Send hello {half}.")
+        self.assertEqual((events[-1].type, events[-1].error), ("turn_error", "cannot ?"))
+        json.dumps([[ev.summary, ev.error] for ev in events] + script.bodies, ensure_ascii=False).encode("utf-8")
+        shown = " ".join(script.text_of(i) for i in range(len(script.bodies)))       # (it can all be passed on)
+        for words in ("Send hello ?.", 'app "Notes?"', 'window "Inbox?"', '"Open?"', "open it ?", "not yet ?",
+                      '"Sent ?"'):
+            self.assertIn(words, shown, words)
+        self.assertIn("opening ?", [ev.summary for ev in events])
+
+    async def test_a_frame_too_large_to_work_with_ends_the_turn(self):
+        class Huge(ReplayComputer):
+            async def observe(self) -> Observation:
+                return dataclasses.replace(await super().observe(), image=b"x" * 2_000_001)
+
+        script = Script([OPEN])
+        backend, machine = make(script, Huge(scenario()))
+        _, events = await turn(backend)
+        self.assertEqual(types(events), ["turn_started", "turn_error"])
+        self.assertIn("too large", events[-1].error)
+        self.assertEqual((script.bodies, machine.executed), ([], []))
 
     async def test_scrubbing_leaves_ordinary_words_alone(self):
         script = Script([OPEN, call("type_text", element="e1", text="ok", note="write ok into the message box"),
@@ -764,6 +914,15 @@ class ConfirmationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(aimed(frame("a", *same_box), frame("b", *same_box), "a:2"), "b:2")  # a tie, same number
         self.assertIsNone(aimed(frame("a", *same_box), frame("b", *same_box, row[0]), "a:2"))   # a tie, one more
         self.assertIsNone(aimed(frame("a", *same_box), frame("b", row[0]), "a:2"))              # one left: which?
+        # a list that moved: the next row's button comes to lie where this one was
+        up_25 = [("button", "Delete", (10, -15, 80, 30), True), ("button", "Delete", (10, 25, 80, 30), True)]
+        up_35 = [("button", "Delete", (10, -25, 80, 30), True), ("button", "Delete", (10, 15, 80, 30), True)]
+        self.assertEqual(aimed(frame("a", *row), frame("b", *up_25), "a:1"), "b:1")          # not the one that
+        self.assertIsNone(aimed(frame("a", *row), frame("b", *up_35), "a:1"))                # overlaps most
+        self.assertIsNone(aimed(frame("a", *row), frame("b", row[1]), "a:2"))                # a row left: no telling
+        alone = ("button", "Delete", (10, 12, 80, 30), True)
+        self.assertEqual(aimed(frame("a", row[0]), frame("b", alone), "a:1"), "b:1")         # the only one: its box
+        self.assertIsNone(aimed(frame("a", row[0]), frame("b", alone, row[0]), "a:1"))       # two where it was
 
     async def test_an_approval_holds_on_an_unchanged_screen_with_a_look_alike_in_front(self):
         layers = [{"id": "backdrop", "role": "image", "name": "", "rect": [0, 0, 1000, 800]},
@@ -808,6 +967,73 @@ class ConfirmationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(types(events), ["turn_started", "turn_error"])                      # no request was shown
         self.assertIn("time budget exhausted", events[-1].error)
         self.assertEqual((backend.broker.pending(), machine.executed), ([], []))
+
+    async def test_an_approval_for_a_point_is_worthless_when_a_disabled_control_turns_up_there(self):
+        panel = {"id": "panel", "role": "group", "name": "Tools", "rect": [0, 0, 400, 200]}
+        off = {"id": "go", "role": "button", "name": "Go", "rect": [40, 40, 80, 30], "enabled": False}
+        data = {"name": "greyed", "start": "a", "goal_states": ["c"], "states": {
+            "a": {**SCREEN, "elements": [panel], "on": [{"action": "click", "target": "panel", "goto": "c"}]},
+            "b": {**SCREEN, "elements": [panel, off], "on": [{"action": "click", "target": "panel", "goto": "c"}]},
+            "c": {**SCREEN, "elements": []}}}
+        point = call("click", x=60, y=65, risk="commit", note="press it")        # (60, 52) on this screen
+        for turns_up, carried_out in ((False, 1), (True, 0)):
+            script = Script([point, call("fail", reason="enough")])
+            backend, machine = make(script, ReplayComputer(data))
+
+            def answer(ev: Any, turns_up: bool = turns_up, machine: ReplayComputer = machine) -> str:
+                if turns_up:
+                    machine.goto("b")
+                return "allow"
+
+            await turn(backend, answer=answer)
+            self.assertEqual(len(machine.executed), carried_out, turns_up)
+            self.assertEqual("the screen changed before it was done" in script.text_of(1), turns_up)
+        machine = ReplayComputer(data)
+        old = await machine.observe()
+        machine.goto("b")
+        new = await machine.observe()
+        self.assertIsNone(_same_target(Action("click", point=(60, 52)), old, new))
+        self.assertIsNotNone(_same_target(Action("click", point=(300, 150)), old, new))      # away from it: as before
+
+    async def test_an_approval_does_not_follow_into_another_window(self):
+        delete = {"id": "del", "role": "button", "name": "Delete", "rect": [100, 100, 80, 30]}
+        gone = {"action": "click", "target": "del", "goto": "gone"}
+
+        def data(app: str, title: str) -> dict[str, Any]:
+            return {"name": "two", "start": "a", "goal_states": ["gone"], "states": {
+                "a": {**SCREEN, "app": "Photos", "title": "Library", "elements": [delete], "on": [gone]},
+                "b": {**SCREEN, "app": app, "title": title, "elements": [delete], "on": [gone]},
+                "gone": {**SCREEN, "elements": []}}}
+
+        for app, title, carried_out in (("Photos", "Library", 1), ("Mail", "Library", 0), ("Photos", "Trash", 0)):
+            script = Script([call("click", element="e1", note="delete it"), call("fail", reason="enough")])
+            backend, machine = make(script, ReplayComputer(data(app, title)))
+
+            def answer(ev: Any, machine: ReplayComputer = machine) -> str:
+                machine.goto("b")                                        # the same button at the same place
+                return "allow"
+
+            await turn(backend, answer=answer)
+            self.assertEqual(len(machine.executed), carried_out, (app, title))
+
+    async def test_an_approval_for_a_bare_point_is_for_the_picture_it_was_asked_about(self):
+        window = {"id": "win", "role": "window", "name": "Mail", "rect": [0, 0, 1000, 800]}
+        state = {**SCREEN, "app": "Mail", "title": "Inbox", "elements": [window],
+                 "on": [{"action": "click", "target": "win", "goto": "c"}]}
+        data = {"name": "canvas", "start": "a", "goal_states": ["c"],
+                "states": {"a": state, "b": state, "c": {**SCREEN, "elements": []}}}     # b: redrawn
+        point = call("click", x=500, y=500, risk="commit", note="press it")
+        for redrawn, carried_out in ((False, 1), (True, 0)):
+            script = Script([point, call("fail", reason="enough")])
+            backend, machine = make(script, ReplayComputer(data))
+
+            def answer(ev: Any, redrawn: bool = redrawn, machine: ReplayComputer = machine) -> str:
+                if redrawn:
+                    machine.goto("b")
+                return "allow"
+
+            await turn(backend, answer=answer)
+            self.assertEqual(len(machine.executed), carried_out, redrawn)
 
     async def test_an_answer_that_is_not_a_one_time_approval_lets_nothing_through(self):
         _, backend, machine = self.start()
@@ -1377,6 +1603,43 @@ class CommandTests(unittest.TestCase):
             self.assertNotIn(leak, trace["_raw"])
         _, trace, _ = self.run_cli("settings_dark_mode", Script([DONE], [YES]))
         self.assertEqual(trace["endpoint"], "model.test")
+
+    def test_a_run_without_a_model_name_or_without_its_key_does_not_start(self):
+        script = Script([DONE], [YES])
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stderr(io.StringIO()) as err:
+            code = cli_main(["--scenario", os.path.join(FIXTURES, "settings_dark_mode"), "--llm-preset", "vllm-local",
+                             "--out", os.path.join(tmp, "trace.json")], transport=script.transport())
+            self.assertEqual((code, script.bodies, os.listdir(tmp)), (2, [], []))
+        self.assertIn("--model", err.getvalue())
+        os.environ.pop("CUA_TEST_KEY", None)
+        code, trace, err = self.run_cli("settings_dark_mode", script, "--api-key-env", "CUA_TEST_KEY",
+                                        "--allow-api-key-billing")
+        self.assertEqual((code, script.bodies, trace["_raw"]), (2, [], "{}"))
+        self.assertIn("CUA_TEST_KEY is not set", err)
+        code, _, err = self.run_cli("settings_dark_mode", script, "--max-steps", str(10 ** 400))
+        self.assertEqual((code, script.bodies), (2, []))
+        self.assertIn("out of range", err)
+
+    def test_odd_values_in_what_goes_in_or_comes_back_do_not_lose_the_trace(self):
+        no_usage = httpx.Response(200, json={"choices": [{"message": {
+            "role": "assistant", "content": None, "tool_calls": [DONE]}, "finish_reason": "stop"}],
+            "usage": "n/a", "model": "m"})
+        code, trace, _ = self.run_cli("settings_dark_mode", Script([no_usage], [YES]))
+        self.assertEqual((code, trace["model_calls"], trace["prompt_tokens"], trace["cost_usd"]), (1, 2, None, None))
+        with tempfile.TemporaryDirectory() as tmp:                               # half a character in a name
+            data = scenario()
+            data["name"] = "demo\ud83d"
+            with open(os.path.join(tmp, "scenario.json"), "w", encoding="utf-8") as fh:
+                json.dump(data, fh)
+            out = os.path.join(tmp, "trace.json")
+            code = cli_main(["--scenario", tmp, "--base-url", LLM["base_url"], "--model", LLM["model"],
+                             "--out", out], transport=Script([DONE], [YES]).transport())
+            with open(out, encoding="utf-8") as fh:
+                self.assertEqual((code, json.load(fh)["scenario"]), (1, "demo?"))
+        script = Script([DONE], [YES])
+        code, _, err = self.run_cli("settings_dark_mode", script, "--extra-body", "[" * 100_000 + "]" * 100_000)
+        self.assertEqual((code, script.bodies), (2, []))
+        self.assertIn("--extra-body", err)
 
     def test_a_keyed_endpoint_needs_the_billing_flag(self):
         script = Script([DONE], [YES])

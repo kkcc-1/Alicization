@@ -26,11 +26,12 @@ import re
 from dataclasses import dataclass, fields
 from typing import Any
 
-from alicization.harness.cua.actions import COORDS, Decision, describe_elements, parse_decision, tool_specs
+from alicization.harness.cua.actions import COORDS, Decision, describe_elements, one_line, parse_decision, tool_specs
 from alicization.harness.cua.types import Element, Observation
 from alicization.harness.llm import ChatClient, LLMConfig, LLMError, parse_json
 
 TOOL_CHOICES = ("required", "auto")
+CHECK_CHARS = 2000     # how much of a check's answer is read
 
 RULES = """You operate a computer for a user. You see one screenshot at a time and answer by calling exactly one \
 function. Never answer in plain text.
@@ -72,8 +73,10 @@ class Profile:
 
     @classmethod
     def from_mapping(cls, raw: dict[str, Any] | None) -> "Profile":
+        if raw is not None and not isinstance(raw, dict):
+            raise ValueError("a cua profile must be a mapping")
         d = dict(raw or {})
-        unknown = sorted(set(d) - {f.name for f in fields(cls)})
+        unknown = sorted(map(repr, set(d) - {f.name for f in fields(cls)}))
         if unknown:
             raise ValueError(f"unknown cua profile keys: {unknown}")
         p = cls(**d)
@@ -152,8 +155,8 @@ class CuaModel:
     async def decide(self, instructions: list[str], history: list[str], obs: Observation,
                      index: dict[str, Element]) -> tuple[Decision, CallInfo]:
         p = self.profile
-        where = " ".join(x for x in (f'app "{obs.app}",' if obs.app else "",
-                                     f'window "{obs.title}",' if obs.title else "") if x)
+        where = " ".join(x for x in (f'app "{one_line(obs.app, 80)}",' if obs.app else "",
+                                     f'window "{one_line(obs.title, 120)}",' if obs.title else "") if x)
         text = self._told(instructions, history) + f"\n\nScreen now: {where} {obs.width}x{obs.height} pixels.\n"
         shown = index if p.show_elements else {}
         if shown:
@@ -174,13 +177,13 @@ class CuaModel:
             [{"role": "system", "content": VERIFY_RULES},
              {"role": "user", "content": [{"type": "text", "text": text}, self._screen(obs)]}])
         info = CallInfo(res.latency_ms, res.usage)
-        try:
-            answer = parse_json(res.text)
-        except ValueError:
+        try:                                         # a short object is asked for: nothing long is read as one
+            answer = parse_json(res.text[:CHECK_CHARS]) if isinstance(res.text, str) else None
+        except (ValueError, RecursionError):
             answer = None
         if not isinstance(answer, dict) or not isinstance(answer.get("complete"), bool):
             return Check(False, "the check gave no readable answer"), info
-        return Check(answer["complete"], " ".join(str(answer.get("reason") or "").split())[:300]), info
+        return Check(answer["complete"], one_line(answer.get("reason") or "", 300)), info
 
 
 __all__ = ["CallInfo", "Check", "CuaModel", "ModelError", "Profile", "TOOL_CHOICES"]

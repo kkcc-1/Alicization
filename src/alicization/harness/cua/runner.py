@@ -45,7 +45,8 @@ What is kept out of events and of the session history: screenshots, the text tha
 provider sent back with an error. The model's own words (notes, progress, summaries, reasons) may repeat what was
 typed, so any run of ``SCRUB_RUN`` characters they share with it is cut out, as is the whole of a shorter text.
 That is a filter, not a guarantee: a paraphrase gets through, and so does a typed text of fewer than
-``SCRUB_SHORTEST`` characters, which cannot be told from ordinary words.
+``SCRUB_SHORTEST`` characters, which cannot be told from ordinary words. A session remembers the last
+``TYPED_KEPT`` typed texts for this; older ones are no longer looked for.
 
 An action the machine had in hand when the turn ended (stopped, out of time, or the machine failed) may or may not
 have happened. The terminal event says so, the session history keeps a line about it, and when it needed a yes a
@@ -59,6 +60,7 @@ is about agents that could run on a subscription and stays as it is for those.
 from __future__ import annotations
 
 import asyncio
+import bisect
 import collections
 import contextlib
 import dataclasses
@@ -67,18 +69,19 @@ import itertools
 import logging
 import secrets
 import time
+from array import array
 from dataclasses import dataclass, field
-from difflib import SequenceMatcher
 from typing import Any
 
 from alicization.harness.backends.types import (BackendCapabilities, BackendEvent, BackendSession, PermissionDetails,
                                                  PermissionOption, PreflightReport, Receipt)
 from alicization.harness.cua import NAME, RunnerSettings
-from alicization.harness.cua.actions import element_label, find_element, index_elements, target_label
+from alicization.harness.cua.actions import (action_point, element_label, elements_at, find_element, index_elements,
+                                             sendable, target_label)
 from alicization.harness.cua.model import CallInfo, CuaModel, ModelError, Profile
-from alicization.harness.cua.risk import COMMIT, REFUSED, REJECTED, Verdict, classify, target_set
+from alicization.harness.cua.risk import COMMIT, REFUSED, REJECTED, Verdict, classify
 from alicization.harness.cua.types import (STALE_FRAME, UNSUPPORTED, USER_BUSY, Action, ActionResult, Computer,
-                                           ComputerStatus, Element, Observation, Rect)
+                                           ComputerStatus, Element, Observation, Rect, frame_too_large)
 from alicization.harness.llm import LLMConfig
 from alicization.harness.permissions import PermissionBroker, ResolveResult
 
@@ -86,7 +89,7 @@ log = logging.getLogger(__name__)
 
 INSTRUCTION_CHARS = 4000
 INSTRUCTIONS_KEPT = 10
-TYPED_KEPT = 20
+TYPED_KEPT = 20        # typed texts a session keeps looking for in what the model says (the newest)
 SCRUB_RUN = 12         # a run this long shared with typed text is taken to be the typed text
 SCRUB_SHORTEST = 4     # typed text shorter than this is not looked for
 _OPTIONS = (PermissionOption("allow_once", "Allow once", "allow_once"),
@@ -107,7 +110,7 @@ class _Session:
     history: collections.deque[str]
     instructions: list[str] = field(default_factory=list)
     committed: set[tuple[Any, ...]] = field(default_factory=set)   # commit actions that were carried out
-    typed: list[str] = field(default_factory=list)   # what was typed: scrubbed from whatever is said about it
+    typed: list[_Typed] = field(default_factory=list)   # what was typed: scrubbed from whatever is said about it
     steps: int = 0                       # numbering of the history's step lines, across turns
     used: int = 0                        # order of last use: the idle session used longest ago is dropped first
 
@@ -148,33 +151,45 @@ def _fold(text: str) -> str:
     return "".join(c.lower() if len(c.lower()) == 1 else c for c in text)
 
 
-def _cut(text: str, typed: str, run: int) -> str:
-    """``text`` with every run of at least ``run`` characters that it shares with ``typed`` replaced."""
-    matcher = SequenceMatcher(None, "", typed, autojunk=False)
-    todo: list[str | None] = [text]                  # a stack of pieces still to look at; None marks a cut
-    out: list[str] = []
-    while todo:
-        piece = todo.pop()
-        if piece is None:
-            out.append("[text]")
-            continue
-        matcher.set_seq1(_fold(piece))
-        m = matcher.find_longest_match()
-        if m.size < run:
-            out.append(piece)
-        else:                                        # the longest shared run goes; both sides are looked at again
-            todo += [piece[m.a + m.size:], None, piece[:m.a]]
-    return "".join(out)
+@dataclass(frozen=True)
+class _Typed:
+    """What is kept of a text that was typed, to find it again in what a model says: not the text, but a mark for
+    every stretch of ``run`` characters of it (on one line, lower case). Eight bytes a stretch, so the longest
+    text a step may type costs some 80 kB, and a session's ``TYPED_KEPT`` of them under 2 MB."""
+
+    run: int
+    marks: array                                     # the hashes of its stretches, sorted
+
+    @classmethod
+    def of(cls, text: str) -> "_Typed | None":
+        line = _fold(" ".join(text.split()))
+        if len(line) < SCRUB_SHORTEST:
+            return None
+        run = min(len(line), SCRUB_RUN)
+        return cls(run, array("q", sorted({hash(line[i:i + run]) for i in range(len(line) - run + 1)})))
+
+    def has(self, stretch: str) -> bool:
+        mark = hash(stretch)
+        at = bisect.bisect_left(self.marks, mark)
+        return at < len(self.marks) and self.marks[at] == mark
 
 
-def _scrub(text: str, typed: list[str]) -> str:
+def _scrub(text: str, typed: list[_Typed]) -> str:
     """``text`` without what was typed. The words come from a model and have been put on one line and shortened
-    since, so the typed text is looked for on one line too, and a long enough part of it counts."""
+    since, so the typed text is looked for on one line too, and a long enough part of it counts: every stretch
+    of ``text`` that some typed text also has is cut out. One pass over ``text`` per typed text and one lookup
+    per position, so the cost is a few milliseconds at most, however long the typed texts were (this runs on the
+    event loop the voice path uses)."""
+    low, cut = _fold(text), bytearray(len(text))
     for t in typed:
-        t = _fold(" ".join(t.split()))
-        if len(t) >= SCRUB_SHORTEST:
-            text = _cut(text, t, min(len(t), SCRUB_RUN))
-    return text
+        for i in range(len(low) - t.run + 1):
+            if t.has(low[i:i + t.run]):
+                cut[i:i + t.run] = b"\x01" * t.run
+    if not any(cut):
+        return text
+    kept = ("[text]" if marked else "".join(c for c, _ in group)
+            for marked, group in itertools.groupby(zip(text, cut, strict=True), key=lambda pair: pair[1]))
+    return "".join(kept)
 
 
 def _key(action: Action, target: Element | None) -> tuple[Any, ...]:
@@ -192,62 +207,58 @@ def _key(action: Action, target: Element | None) -> tuple[Any, ...]:
 
 
 def _call_record(info: CallInfo) -> dict[str, Any]:
-    return {"latency_ms": round(info.latency_ms, 1), "usage": info.usage}
+    return {"latency_ms": round(info.latency_ms, 1), "usage": info.usage if isinstance(info.usage, dict) else {}}
 
 
-def _names(action: Action, obs: Observation) -> list[tuple[str, str, bool]]:
-    return sorted((e.role, e.name, e.secure) for e in target_set(action, obs.elements))
-
-
-def _shared(a: Rect | None, b: Rect | None) -> float:
-    """How much of two boxes is common ground: the area they share over the area they cover together."""
-    if a is None or b is None:
-        return 0.0
-    w = min(a.x + a.w, b.x + b.w) - max(a.x, b.x)
-    h = min(a.y + a.h, b.y + b.h) - max(a.y, b.y)
-    both = max(0.0, w) * max(0.0, h)
-    return both / (a.area + b.area - both) if both > 0 else 0.0
+def _names(action: Action, obs: Observation) -> list[tuple[str, str, bool, bool]]:
+    """What an action touches in a frame, by sort: the element it names and everything under its point, the
+    disabled ones too (the gate looks at those as well)."""
+    under = elements_at(action_point(action, obs.elements), obs.elements, usable_only=False)
+    named = find_element(obs.elements, action.element)
+    touched = ([named] if named is not None else []) + [e for e in under if e is not named]
+    return sorted((e.role, e.name, e.secure, e.enabled) for e in touched)
 
 
 def _twin(was: Element, old: Observation, new: Observation) -> Element | None:
     """The element of ``new`` that ``was`` (an element of ``old``) is now, or None when there is none that can be
-    used. Several elements can look alike (same role, name and password flag: two "Delete" buttons, an icon in
-    front of a picture, a node and its parent). They are told apart by their boxes: the one sharing most with the
-    old box is it. Where boxes do not decide (the old element has none, or several share as much) only the order
-    among the look-alikes is left, and that means something only while there are as many of them as before: then
-    the one at the same place is it, if it is of the same sort. Otherwise there is no telling them apart, and no
-    telling is answered with None, never with a guess."""
+    used. An element that is the only one of its sort (role, name and password flag) is found by its box: the one
+    of that sort that overlaps where it was. Several can look alike (two "Delete" buttons, an icon in front of a
+    picture, a node and its parent), and then boxes do not tell: a list that moved puts the next row's button
+    where this one was. Only the order among the look-alikes is left, and that means something only while there
+    are as many of them as before: the one at the same place is it, if it is still where the old one was. In
+    every other case there is no telling them apart, and no telling is answered with None, never with a guess
+    such as the nearest or the one that overlaps most."""
     def alike(e: Element) -> bool:
         return (e.role, e.name, e.secure) == (was.role, was.name, was.secure)
 
     def box(e: Element) -> Rect | None:              # (an empty box says as little as none)
         return e.rect if e.rect is not None and e.rect.area > 0 else None
 
+    def still_there(e: Element) -> bool:
+        return box(e) is None if box(was) is None else box(e) is not None and e.rect.overlaps(was.rect)
+
     before = [e for e in old.elements if alike(e)]
     now = [e for e in new.elements if alike(e)]
-    place = next((i for i, e in enumerate(before) if e is was), None)
-    same_place = now[place] if place is not None and len(now) == len(before) else None
-    if box(was) is None:
-        twin = same_place if same_place is not None and box(same_place) is None else None
+    if len(before) == 1:
+        fits = [e for e in now if still_there(e)] if box(was) is not None or len(now) == 1 else []
+        twin = fits[0] if len(fits) == 1 else None
     else:
-        scores = [(_shared(box(was), box(e)), e) for e in now if box(e) is not None and e.rect.overlaps(was.rect)]
-        best = max((score for score, _ in scores), default=0.0)
-        top = [e for score, e in scores if score == best]
-        if len(top) == 1:
-            twin = top[0]
-        else:                                        # none, or several that the boxes cannot tell apart
-            twin = same_place if any(e is same_place for e in top) else None
+        place = next((i for i, e in enumerate(before) if e is was), None)
+        twin = now[place] if place is not None and len(now) == len(before) and still_there(now[place]) else None
     return twin if twin is not None and twin.enabled else None   # (never the next best: that is another control)
 
 
 def _same_target(action: Action, old: Observation, new: Observation) -> Action | None:
     """The action re-aimed at ``new`` when that frame still shows what it was aimed at in ``old``, else None.
     An element is the same when role, name and being a password field are, it can still be used, and the boxes
-    overlap (``_twin`` picks among look-alikes); a point is the same when the elements under it are, and, where
-    none is known, when the screenshot is unchanged. What the gate looks at is therefore the same too, so its
-    verdict on ``old`` still holds."""
+    overlap (``_twin`` picks among look-alikes); a point is the same when the elements under it are, usable or
+    not, and, where none is known, when the screenshot is unchanged. Nothing is the same in another window: the
+    application and the window title must be the ones it was aimed in. That is everything the gate looks at;
+    ``_reaim`` asks the gate again all the same."""
     if action.kind == "wait":
         return action
+    if (old.app, old.title) != (new.app, new.title):
+        return None
     aimed = action
     if action.element is not None:
         was = find_element(old.elements, action.element)
@@ -259,6 +270,21 @@ def _same_target(action: Action, old: Observation, new: Observation) -> Action |
     if before != _names(aimed, new):
         return None
     if not before and old.image != new.image:
+        return None
+    return aimed
+
+
+def _reaim(action: Action, old: Observation, new: Observation, declared: str, verdict: Verdict) -> Action | None:
+    """``_same_target``, and the gate asked again on the new frame: the action goes ahead only when the gate says
+    of it what it said before. Whatever was approved, or was about to be retried, was an action the gate let
+    through as it then was. An approval for a bare point is for the picture the user was asked about: the elements
+    under a point (a window, a pane) do not say what is drawn there, so it holds only while the screenshot is
+    the same, byte for byte. (A real desktop redraws all the time: there this will need the region around the
+    point to be compared, and until then such an approval is asked for again.)"""
+    aimed = _same_target(action, old, new)
+    if aimed is None or classify(aimed, new.elements, declared).cls != verdict.cls:
+        return None
+    if verdict.cls == COMMIT and aimed.element is None and old.image != new.image:
         return None
     return aimed
 
@@ -344,7 +370,7 @@ class CuaRunnerBackend:
         text = (text or "").strip()
         if not text:
             return Receipt("rejected", note="empty instruction")
-        s.instructions.append(text[:INSTRUCTION_CHARS])
+        s.instructions.append(sendable(str(text)[:INSTRUCTION_CHARS]))
         del s.instructions[:-INSTRUCTIONS_KEPT]
         s.used = next(self._uses)
         job = self._job = _Job(f"{self.name}-job-{next(self._ids)}", s,
@@ -433,6 +459,22 @@ class CuaRunnerBackend:
             self._resolved(job, pending)
         if job.task is not None:                     # (asked again when ``_stop`` is: the first may have been eaten)
             job.task.cancel()                        # nothing further is sent to the machine or the model
+
+    @staticmethod
+    def _remember_typed(s: _Session, text: str | None) -> None:
+        """Keep what is needed to find a typed text again; the newest ``TYPED_KEPT`` stay."""
+        typed = _Typed.of(text) if text else None
+        if typed is not None and typed not in s.typed:
+            s.typed.append(typed)
+            del s.typed[:-TYPED_KEPT]
+
+    async def _look(self, job: _Job) -> Observation:
+        """A frame from the machine. One that is too large to be worked on from this event loop ends the turn."""
+        obs: Observation = await self._machine(job, self.computer.observe())
+        too_large = frame_too_large(obs.image, obs.elements)
+        if too_large:
+            raise _End("turn_error", error=f"the computer sent a frame that is too large to work with ({too_large})")
+        return obs
 
     def _record(self, **rec: Any) -> dict[str, Any]:
         """Add a step to the trace (when one is kept). The step is returned so that its outcome can be filled in
@@ -527,7 +569,7 @@ class CuaRunnerBackend:
             if decisions >= cfg.max_steps:
                 raise _End("turn_error", error=f"step budget exhausted ({cfg.max_steps} steps)")
             await self._wait_while_paused(job)
-            obs: Observation = await self._machine(job, self.computer.observe())
+            obs = await self._look(job)
             index = index_elements(obs, self.model.profile.max_elements)
             decisions += 1
             decision, info = await self._bounded(
@@ -550,7 +592,7 @@ class CuaRunnerBackend:
                 raise _End("turn_error", error=said)
             if decision.kind == "done":
                 rec = self._record(kind="done", note=said, verified=False, reason="not checked", calls=[call])
-                fresh = await self._machine(job, self.computer.observe())
+                fresh = await self._look(job)
                 check, vinfo = await self._bounded(
                     job, self.model.verify(list(s.instructions), list(s.history), fresh, decision.text))
                 why = _scrub(check.reason, s.typed)
@@ -567,9 +609,7 @@ class CuaRunnerBackend:
                 continue
 
             action: Action = decision.action
-            if action.text and action.text not in s.typed:
-                s.typed.append(action.text)
-                del s.typed[:-TYPED_KEPT]
+            self._remember_typed(s, action.text)
             verdict = classify(action, obs.elements, decision.risk)
             what = _what(action, verdict.target)
             note = _scrub(decision.note, s.typed)
@@ -594,8 +634,8 @@ class CuaRunnerBackend:
                 rec["result"] = "not_approved"
                 await self._approve(job, what, key, verdict)
                 rec["result"] = "unfinished"
-                fresh = await self._machine(job, self.computer.observe())
-                aimed = _same_target(action, obs, fresh)
+                fresh = await self._look(job)
+                aimed = _reaim(action, obs, fresh, decision.risk, verdict)
                 if aimed is None:
                     s.history.append(f"(approved, but the screen changed before it was done, so nothing was done: "
                                      f"{what})")
@@ -607,8 +647,8 @@ class CuaRunnerBackend:
             commit_key = key if verdict.cls == COMMIT else None
             result = await self._dispatch(job, action, obs, note, what, commit_key)
             if result.code == STALE_FRAME:           # the machine has moved on: look again, try once more
-                fresh = await self._machine(job, self.computer.observe())
-                aimed = _same_target(action, obs, fresh)
+                fresh = await self._look(job)
+                aimed = _reaim(action, obs, fresh, decision.risk, verdict)
                 if aimed is not None and not job.cancelled:
                     result = await self._dispatch(job, aimed, fresh, note, what, commit_key)
             s.steps += 1

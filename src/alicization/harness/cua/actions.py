@@ -64,8 +64,14 @@ def _given(args: dict[str, Any], key: str, default: Any) -> Any:
     return default if value is None else value
 
 
-def _one_line(text: str, limit: int) -> str:
-    return " ".join(str(text).split())[:limit]
+def sendable(text: str) -> str:
+    """``text`` fit to be passed on: half of a surrogate pair, which JSON can carry and UTF-8 cannot, becomes "?"."""
+    return text.encode("utf-8", "replace").decode("utf-8")
+
+
+def one_line(text: Any, limit: int) -> str:
+    """``text`` on one line, cut to ``limit`` and fit to be passed on."""
+    return sendable(" ".join(str(text).split())[:limit])
 
 
 def to_model_coords(x: float, y: float, obs: Observation, coords: str) -> tuple[int, int]:
@@ -79,7 +85,7 @@ def describe_elements(index: dict[str, Element], obs: Observation, coords: str) 
     control holds is never listed."""
     lines = []
     for key, el in index.items():
-        line = f'{key} {_one_line(el.role, 30) or "element"} "{_one_line(el.name, NAME_CHARS)}"'
+        line = f'{key} {one_line(el.role, 30) or "element"} "{one_line(el.name, NAME_CHARS)}"'
         if el.rect is not None:
             line += " at ({}, {})".format(*to_model_coords(*el.rect.center, obs, coords))
         if el.secure:
@@ -154,9 +160,9 @@ class Decision:
     dropped: int = 0
 
 
-def _number(value: Any) -> float | None:
-    """A finite number, or None: also for what JSON allows and nothing can be done with (an integer of hundreds
-    of digits, infinity, NaN)."""
+def number(value: Any) -> float | None:
+    """A finite number as a float, or None: also for what JSON allows and nothing can be done with (an integer
+    of hundreds of digits, infinity, NaN)."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     try:
@@ -180,7 +186,7 @@ def _target(args: dict[str, Any], obs: Observation, index: dict[str, Element],
         return el.ref, None, el, None
     if not has_xy:
         return None, None, None, "no target: give element or x and y"
-    x, y = _number(args.get("x")), _number(args.get("y"))
+    x, y = number(args.get("x")), number(args.get("y"))
     if x is None or y is None:
         return None, None, None, "x and y must both be numbers"
     if coords == "pixel":
@@ -195,8 +201,8 @@ def _target(args: dict[str, Any], obs: Observation, index: dict[str, Element],
 
 def element_label(el: Element) -> str:
     """Its name in quotes, or its role when it has no name."""
-    name = _one_line(el.name, NAME_CHARS)
-    return f'"{name}"' if name else (_one_line(el.role, 30) or "element")
+    name = one_line(el.name, NAME_CHARS)
+    return f'"{name}"' if name else (one_line(el.role, 30) or "element")
 
 
 def target_label(el: Element | None, point: tuple[float, float] | None) -> str:
@@ -220,22 +226,22 @@ def parse_decision(tool_calls: list[Any], obs: Observation, index: dict[str, Ele
     raw = fn.get("arguments")
     try:
         args = json.loads(raw) if isinstance(raw, str) else raw
-    except ValueError:
+    except (ValueError, RecursionError):             # not JSON, or brackets nested thousands deep
         args = None
     if not isinstance(args, dict):
         return invalid("the tool arguments are not a JSON object")
 
     if name == "done":
-        return Decision("done", text=_one_line(args.get("summary") or "", 400), dropped=dropped)
+        return Decision("done", text=one_line(args.get("summary") or "", 400), dropped=dropped)
     if name == "fail":
-        return Decision("fail", text=_one_line(args.get("reason") or "", 300) or "the model gave no reason",
+        return Decision("fail", text=one_line(args.get("reason") or "", 300) or "the model gave no reason",
                         dropped=dropped)
     if name == "wait":
-        seconds = _number(args.get("seconds"))
+        seconds = number(args.get("seconds"))
         if seconds is None or not (0 <= seconds <= MAX_WAIT_S):
             return invalid(f"seconds must be between 0 and {MAX_WAIT_S:g}")
         return Decision("action", Action("wait", seconds=seconds),
-                        note=_one_line(args.get("note") or "", NOTE_CHARS) or "wait", dropped=dropped)
+                        note=one_line(args.get("note") or "", NOTE_CHARS) or "wait", dropped=dropped)
     if name not in ("click", "type_text"):
         return invalid(f"unknown tool {str(name)[:30]!r}")
 
@@ -246,7 +252,7 @@ def parse_decision(tool_calls: list[Any], obs: Observation, index: dict[str, Ele
         button, count = _given(args, "button", "left"), _given(args, "count", 1)
         if button not in ("left", "right"):
             return invalid("button must be left or right")
-        if _number(count) not in (1.0, 2.0):
+        if number(count) not in (1.0, 2.0):
             return invalid("count must be 1 or 2")
         action = Action("click", element=ref, point=point, button=button, count=int(count))
         default_note = f"click {target_label(el, point)}"
@@ -256,6 +262,8 @@ def parse_decision(tool_calls: list[Any], obs: Observation, index: dict[str, Ele
             return invalid("text must be a non-empty string")
         if len(text) > TEXT_CHARS:
             return invalid(f"text is longer than {TEXT_CHARS} characters")
+        if sendable(text) != text:
+            return invalid("text holds characters that cannot be typed")
         if not isinstance(submit, bool):
             return invalid("submit must be true or false")
         action = Action("type", element=ref, point=point, text=text, submit=submit)
@@ -263,12 +271,13 @@ def parse_decision(tool_calls: list[Any], obs: Observation, index: dict[str, Ele
     risk = args.get("risk")
     return Decision(
         "action", action,
-        note=_one_line(args.get("note") or "", NOTE_CHARS) or default_note,
-        progress=_one_line(args.get("progress") or "", PROGRESS_CHARS) or None,
+        note=one_line(args.get("note") or "", NOTE_CHARS) or default_note,
+        progress=one_line(args.get("progress") or "", PROGRESS_CHARS) or None,
         # a declaration can only tighten: anything other than "normal" counts as "commit"
         risk="normal" if risk in (None, "", "normal") else "commit",
         dropped=dropped)
 
 
 __all__ = ["COORDS", "Decision", "MAX_WAIT_S", "action_point", "describe_elements", "element_label", "elements_at",
-           "find_element", "index_elements", "parse_decision", "target_label", "to_model_coords", "tool_specs"]
+           "find_element", "index_elements", "number", "one_line", "parse_decision", "sendable",
+           "target_label", "to_model_coords", "tool_specs"]

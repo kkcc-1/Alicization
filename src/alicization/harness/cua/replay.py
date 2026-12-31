@@ -27,16 +27,16 @@ fail with a given code.
 from __future__ import annotations
 
 import json
-import math
 import os
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from alicization.harness.cua.actions import action_point, elements_at, find_element
+from alicization.harness.cua.actions import action_point, elements_at, find_element, number, sendable
 from alicization.harness.cua.types import (ACTION_KINDS, NOT_FOUND, STALE_FRAME, UNSUPPORTED, USER_BUSY, Action,
-                                           ActionResult, ComputerStatus, Element, Observation, Rect)
+                                           ActionResult, ComputerStatus, Element, Observation, Rect, frame_too_large)
 
 SCENARIO_FILE = "scenario.json"
+LARGEST_SCREEN = 100_000   # pixels a side: beyond any display, and beyond what coordinates are computed for
 _MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
 
 
@@ -85,11 +85,14 @@ def load_scenario(source: str | os.PathLike[str] | dict[str, Any], base_dir: str
         if os.path.isdir(path):
             path = os.path.join(path, SCENARIO_FILE)
         base_dir = base_dir or os.path.dirname(os.path.abspath(path))
-        with open(path, encoding="utf-8") as fh:
-            data = json.load(fh)
+        try:
+            with open(path, encoding="utf-8") as fh:
+                data = json.load(fh)
+        except RecursionError:
+            raise ValueError("replay scenario: the file is nested too deeply to be read") from None
     if not isinstance(data, dict):
         raise ValueError("replay scenario: the top level must be an object")
-    name = str(data.get("name") or "scenario")
+    name = sendable(str(data.get("name") or "scenario"))
     raw_states = data.get("states")
     if not isinstance(raw_states, dict) or not raw_states:
         raise _fail(name, "needs a non-empty 'states' object")
@@ -112,6 +115,8 @@ def load_scenario(source: str | os.PathLike[str] | dict[str, Any], base_dir: str
             raise _fail(name, f"state {sname!r} needs integer 'width' and 'height'")
         if width <= 0 or height <= 0:
             raise _fail(name, f"state {sname!r} has an empty screen")
+        if width > LARGEST_SCREEN or height > LARGEST_SCREEN:
+            raise _fail(name, f"state {sname!r}: 'width' and 'height' are at most {LARGEST_SCREEN}")
         image_name = raw.get("image")
         if image_name:
             image_path = os.path.join(base_dir or ".", str(image_name))
@@ -121,25 +126,28 @@ def load_scenario(source: str | os.PathLike[str] | dict[str, Any], base_dir: str
                 image = fh.read()
             mime = _MIME.get(os.path.splitext(image_path)[1].lower(), "image/png")
         else:
-            image, mime = f"replay:{name}:{sname}".encode(), "image/png"
+            image, mime = f"replay:{name}:{sname}".encode("utf-8", "replace"), "image/png"
         elements: list[tuple[str, Element]] = []
+        ids: set[str] = set()
         if not all(isinstance(raw.get(key) or [], list) for key in ("elements", "on")):
             raise _fail(name, f"state {sname!r}: 'elements' and 'on' must be lists")
         for e in raw.get("elements") or []:
             eid = e.get("id") if isinstance(e, dict) else None
-            if not isinstance(eid, str) or not eid or any(eid == k for k, _ in elements):
+            if not isinstance(eid, str) or not eid or eid in ids:
                 raise _fail(name, f"state {sname!r}: every element needs a unique 'id'")
+            ids.add(eid)
             box = e.get("rect")
-            if not (isinstance(box, list) and len(box) == 4
-                    and all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
-                            for v in box)):
+            box = [number(v) for v in box] if isinstance(box, list) and len(box) == 4 else [None]
+            if any(v is None or abs(v) > LARGEST_SCREEN for v in box):   # (no boolean, nothing infinite or absurd)
                 raise _fail(name, f"state {sname!r}: element {eid!r} needs 'rect' as [x, y, w, h]")
             if box[2] < 0 or box[3] < 0:
                 raise _fail(name, f"state {sname!r}: element {eid!r}: the size in 'rect' cannot be negative")
             elements.append((eid, Element(ref="", role=str(e.get("role") or ""), name=str(e.get("name") or ""),
-                                          rect=Rect(*map(float, box)), enabled=bool(e.get("enabled", True)),
+                                          rect=Rect(*box), enabled=bool(e.get("enabled", True)),
                                           secure=bool(e.get("secure", False)))))
-        ids = {k for k, _ in elements}
+        too_large = frame_too_large(image, [el for _, el in elements])
+        if too_large:
+            raise _fail(name, f"state {sname!r} has {too_large}")
         rules: list[_Rule] = []
         for r in raw.get("on") or []:
             if not isinstance(r, dict) or r.get("action") not in ACTION_KINDS:

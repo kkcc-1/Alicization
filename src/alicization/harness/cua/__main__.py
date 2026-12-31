@@ -29,11 +29,12 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from alicization.harness.cua import RunnerSettings
-from alicization.harness.cua.actions import COORDS
+from alicization.harness.cua.actions import COORDS, sendable
 from alicization.harness.cua.model import TOOL_CHOICES, Profile
 from alicization.harness.cua.replay import ReplayComputer
 from alicization.harness.cua.runner import CuaRunnerBackend
 from alicization.harness.llm import PRESETS, LLMConfig, aclose_pooled_clients
+from alicization.net_utils import provider_key
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -69,8 +70,13 @@ def _llm(args: argparse.Namespace) -> LLMConfig:
     if args.timeout_s is not None and not (math.isfinite(args.timeout_s) and args.timeout_s > 0):
         raise ValueError("--timeout-s must be a positive number")
     cfg = LLMConfig.from_dict(d)
+    if not cfg.model:                                # (a preset for a local server leaves the name to the caller)
+        raise ValueError("no model name: give --model")
     if args.extra_body:
-        more = json.loads(args.extra_body)
+        try:
+            more = json.loads(args.extra_body)
+        except RecursionError:
+            more = None
         if not isinstance(more, dict):
             raise ValueError("--extra-body must be a JSON object")
         cfg.extra_body = {**(cfg.extra_body or {}), **more}
@@ -118,6 +124,8 @@ async def run(args: argparse.Namespace, transport: Any = None) -> tuple[int, dic
                                             "settle_s": 0})
     backend = CuaRunnerBackend(computer, cfg, profile=profile, settings=settings,
                                allow_api_key_billing=args.allow_api_key_billing, transport=transport)
+    if cfg.api_key_env and not provider_key(cfg.api_key_env):    # now, not as the first model call's failure
+        raise ValueError(f"the environment variable {cfg.api_key_env} is not set")
     backend.trace = []
     started = time.monotonic()
     confirmations: list[dict[str, Any]] = []
@@ -176,7 +184,7 @@ def main(argv: list[str] | None = None, *, transport: Any = None) -> int:
     except (ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    text = json.dumps(trace, ensure_ascii=False, indent=1) + "\n"
+    text = sendable(json.dumps(trace, ensure_ascii=False, indent=1)) + "\n"
     if not args.out:
         sys.stdout.write(text)
         return code

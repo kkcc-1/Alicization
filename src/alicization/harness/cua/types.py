@@ -19,7 +19,7 @@ may ask for), ``risk.py`` (what needs the user's yes) and ``runner.py`` (the loo
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 ACTION_KINDS = ("click", "type", "wait")
 
@@ -111,9 +111,29 @@ class ComputerStatus:
     connected: bool = True
 
 
+# How large a frame may be. A frame is looked through and sent on from the event loop that speech runs on, so a
+# machine hands over frames within these bounds (a screenshot scaled for a model is far below them); a larger one
+# ends the turn instead of being worked on.
+MAX_IMAGE_BYTES = 2_000_000
+MAX_ELEMENTS = 5_000
+MAX_FRAME_TEXT = 200_000   # characters, roles and names of all elements together
+
+
+def frame_too_large(image: bytes, elements: Any) -> str | None:
+    """What is too large about a frame, in words, or None."""
+    if len(image) > MAX_IMAGE_BYTES:
+        return f"a screenshot of more than {MAX_IMAGE_BYTES} bytes"
+    if len(elements) > MAX_ELEMENTS:
+        return f"more than {MAX_ELEMENTS} elements"
+    if sum(len(e.role) + len(e.name) for e in elements) > MAX_FRAME_TEXT:
+        return f"element names of more than {MAX_FRAME_TEXT} characters together"
+    return None
+
+
 @runtime_checkable
 class Computer(Protocol):
-    """The seam between the executor and a machine (a scripted one here, a real desktop later)."""
+    """The seam between the executor and a machine (a scripted one here, a real desktop later). ``observe``
+    returns frames within the bounds above."""
 
     async def observe(self) -> Observation: ...
 
@@ -124,5 +144,6 @@ class Computer(Protocol):
     async def close(self) -> None: ...
 
 
-__all__ = ["ACTION_KINDS", "Action", "ActionResult", "Computer", "ComputerStatus", "Element", "NOT_FOUND",
-           "Observation", "Rect", "STALE_FRAME", "UNSUPPORTED", "USER_BUSY"]
+__all__ = ["ACTION_KINDS", "Action", "ActionResult", "Computer", "ComputerStatus", "Element", "MAX_ELEMENTS",
+           "MAX_FRAME_TEXT", "MAX_IMAGE_BYTES", "NOT_FOUND", "Observation", "Rect", "STALE_FRAME", "UNSUPPORTED",
+           "USER_BUSY", "frame_too_large"]

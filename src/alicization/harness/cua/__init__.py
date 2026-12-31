@@ -22,6 +22,7 @@ from dataclasses import dataclass, fields
 from typing import Any
 
 NAME = "cua_runner"
+LARGEST = 1_000_000_000    # no count and no number of seconds here is ever meant to be larger
 
 
 @dataclass(frozen=True)
@@ -45,17 +46,23 @@ class RunnerSettings:
 
     @classmethod
     def from_mapping(cls, raw: dict[str, Any] | None) -> "RunnerSettings":
+        if raw is not None and not isinstance(raw, dict):
+            raise ValueError("cua settings must be a mapping")
         d = dict(raw or {})
         known = {f.name: f.type for f in fields(cls)}
-        unknown = sorted(set(d) - set(known))
+        unknown = sorted(map(repr, set(d) - set(known)))
         if unknown:
             raise ValueError(f"unknown cua settings keys: {unknown}")
         for key, value in d.items():
             whole = known[key] == "int"
             if isinstance(value, bool) or not isinstance(value, int if whole else (int, float)):
                 raise ValueError(f"cua settings {key} must be {'an integer' if whole else 'a number'}")
-            if not math.isfinite(value):             # "inf" would switch a limit off, "nan" passes every comparison
+            # "inf" would switch a limit off and "nan" passes every comparison; a number beyond ``LARGEST`` is a
+            # mistake that would overflow somewhere later (integers are compared as they are, never as floats)
+            if isinstance(value, float) and not math.isfinite(value):
                 raise ValueError(f"cua settings {key} must be a finite number")
+            if value > LARGEST:
+                raise ValueError(f"cua settings {key} is out of range: larger than {LARGEST}")
             # counts start at 1; durations are positive, except the settle pause, which may be switched off
             if whole:
                 too_small = value < 1
