@@ -79,6 +79,8 @@ const DIAGNOSTIC_EVENTS = new Set([
   'resume.decision', 'resume.decision_wait', 'resume.discarded',
   // agent harness diagnostics (servers with controller.harness.enabled)
   'harness.action', 'harness.tool_calls', 'harness.tool_result', 'harness.ack_suppressed',
+  // the canvas panel's own actions, answered (servers with controller.harness.canvas.enabled)
+  'canvas.action',
   // addressee gate diagnostics (servers with controller.addressee.enabled)
   'addressee.decision', 'addressee.timeout', 'addressee.wait', 'addressee.too_late', 'addressee.t0_check', 'turn.answer',
 ]);

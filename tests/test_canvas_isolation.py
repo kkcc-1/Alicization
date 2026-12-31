@@ -165,3 +165,18 @@ def test_a_bad_canvas_block_stops_the_start():
             validate_harness_config(harness)
     validate_harness_config({"enabled": True, "canvas": {"enabled": False}})      # off needs nothing
     assert os.environ.get("ALICIZATION_BENCH", "") in ("", "0")                   # (these tests are no benchmark run)
+
+
+def test_the_page_knows_every_canvas_event_the_server_sends():
+    import re
+
+    hooks = (REPO / "src" / "alicization" / "core" / "canvas_hooks.py").read_text(encoding="utf-8")
+    engine = (REPO / "web" / "js" / "engine.js").read_text(encoding="utf-8")
+    sent = set(re.findall(r'_emit\(\s*"(canvas\.[a-z_]+)"', hooks))
+    sent |= set(re.findall(r'"type":\s*"(canvas\.[a-z_]+)"', hooks))
+    assert {"canvas.boards", "canvas.page", "canvas.view", "canvas.action"} <= sent
+    known = engine[engine.index("const DIAGNOSTIC_EVENTS"):engine.index("]);", engine.index("const DIAGNOSTIC_EVENTS"))]
+    # handled, or known and only looked at for diagnosis: anything else counts as an event the page does not know
+    lost = sorted(t for t in sent if f"case '{t}'" not in engine and f"'{t}'" not in known)
+    assert not lost, lost
+
