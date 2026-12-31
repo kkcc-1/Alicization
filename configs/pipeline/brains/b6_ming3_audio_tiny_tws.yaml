@@ -35,7 +35,7 @@ tws:
   think_template_style: compact
   think_mode: always
   first_segment: think_first
-  first_think_tokens: 240
+  first_think_tokens: 240        # Think-First 240 tier: first_think_tokens 240 / think_first_tokens 320
   think_first_tokens: 320
   pace_tokens: 80
   pace_max_tokens: 128

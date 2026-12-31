@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1140 584" width="1140" height="584" role="img" aria-label="Training-Free Think-While-Speaking timeline comparing Native, Think-First, and Speak-First modes">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1140 584" width="1140" height="584" role="img" aria-label="Training-Free Think-While-Speaking timeline comparing Serial-Think, Think-First 240, and Speak-First 120 modes">
   <defs>
     <style>
       .bg { fill: #FCFBF8; }
@@ -43,8 +43,8 @@
 
   <!-- ==================== ROW 1: NATIVE ==================== -->
   <rect class="panel" x="24" y="106" width="1092" height="100"/>
-  <text class="row-title" x="42" y="136">1. Native</text>
-  <text class="row-sub" x="42" y="155">Think-Then-Speak</text>
+  <text class="row-title" x="42" y="136">1. Serial-Think</text>
+  <text class="row-sub" x="42" y="155">Think-Then-Speak · TWS off</text>
   <rect x="42" y="166" width="122" height="22" rx="11" fill="#F1F5F9" stroke="#CBD5E1"/>
   <text class="badge-txt" x="103" y="181" text-anchor="middle" fill="#475569">Baseline · Serial</text>
 
@@ -57,7 +57,7 @@
 
   <!-- Native silent wait -->
   <rect x="272" y="163" width="490" height="28" rx="7" fill="#FEF2F2" stroke="#FCA5A5" stroke-dasharray="5 3"/>
-  <text class="annot" x="517" y="181" text-anchor="middle" fill="#B91C1C">Silent wait until &lt;/think&gt; finishes (3–10s on multi-step queries)</text>
+  <text class="annot" x="517" y="181" text-anchor="middle" fill="#B91C1C">Silent wait until &lt;/think&gt; finishes (seconds on multi-step queries)</text>
 
   <!-- Native A bar -->
   <rect x="770" y="163" width="320" height="28" rx="7" fill="#0F766E"/>
@@ -67,9 +67,9 @@
   <!-- ==================== ROW 2: THINK-FIRST ==================== -->
   <rect class="panel" x="24" y="220" width="1092" height="114"/>
   <text class="row-title" x="42" y="250">2. Think-First</text>
-  <text class="row-sub" x="42" y="269">TWS · Recommended</text>
+  <text class="row-sub" x="42" y="269">TWS · Think-First 240</text>
   <rect x="42" y="280" width="132" height="22" rx="11" fill="#EFF6FF" stroke="#93C5FD"/>
-  <text class="badge-txt" x="108" y="295" text-anchor="middle" fill="#1D4ED8">High Acc · Zero Stub</text>
+  <text class="badge-txt" x="108" y="295" text-anchor="middle" fill="#1D4ED8">Settled clauses only</text>
 
   <text class="lane-lbl" x="258" y="252" text-anchor="end">F (Think)</text>
   <text class="lane-lbl" x="258" y="302" text-anchor="end">A (Speak)</text>
@@ -80,7 +80,7 @@
 
   <!-- Think-First F bar -->
   <rect x="272" y="235" width="490" height="28" rx="7" fill="#3B5FB8"/>
-  <text class="bar-txt" x="385" y="253" text-anchor="middle">120 / 240 tok gate</text>
+  <text class="bar-txt" x="385" y="253" text-anchor="middle">240-tok gate</text>
   <line x1="498" y1="235" x2="498" y2="263" stroke="#DBEAFE" stroke-width="2" stroke-dasharray="3 2"/>
   <text class="bar-txt" x="630" y="253" text-anchor="middle">Continues reasoning to &lt;/think&gt;</text>
 
@@ -106,7 +106,7 @@
   <!-- ==================== ROW 3: SPEAK-FIRST ==================== -->
   <rect class="panel" x="24" y="348" width="1092" height="114"/>
   <text class="row-title" x="42" y="378">3. Speak-First</text>
-  <text class="row-sub" x="42" y="397">TWS · MPS v2 + A2</text>
+  <text class="row-sub" x="42" y="397">Default TWS · 120-tok gate</text>
   <rect x="42" y="408" width="132" height="22" rx="11" fill="#F5F3FF" stroke="#C4B5FD"/>
   <text class="badge-txt" x="108" y="423" text-anchor="middle" fill="#6D28D9">Ultra-Low TTFA</text>
 

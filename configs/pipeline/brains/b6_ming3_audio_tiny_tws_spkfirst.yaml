@@ -38,8 +38,8 @@ tws:
   first_segment: speak_first
   opener_max_tokens: 20
   opener_grace_tokens: 12
-  first_think_tokens: 240
-  think_first_tokens: 320
+  first_think_tokens: 120        # Speak-First 120 tier (default TWS tier): 120 / 160
+  think_first_tokens: 160
   pace_tokens: 80
   pace_max_tokens: 128
   max_think_tokens: 2048
