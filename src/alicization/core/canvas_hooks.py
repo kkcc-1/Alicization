@@ -197,7 +197,8 @@ class CanvasHooks:
             return None
         st = resp.harness
         cs = getattr(self.harness, "canvas_session", None)
-        if cs is None or st.get("brain_no_tools") or st.get("promised_call") or getattr(result, "cancelled", False):
+        if not isinstance(st, dict) or cs is None or st.get("brain_no_tools") or st.get("promised_call") \
+                or getattr(result, "cancelled", False):
             return None
         state, heard = self._harness_user_transcript_state(resp.turn_id)
         if state != "done":
