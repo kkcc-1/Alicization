@@ -81,6 +81,7 @@ class Steer:
     instruction: str = ""           # the whole request as the agent gets it ("" on an older board: ``text`` is it)
     turn: str | None = None         # the user turn that asked for it and that turn's session, when known: a stop
     session: str | None = None      # said right after the turn takes back what the turn asked for
+    screen: Any = None              # what the user was looking at when they asked (not kept beyond this process)
 
 
 @dataclass
@@ -224,13 +225,13 @@ class Board:
         return p
 
     def add_steer(self, text: str, at: float, asked: str | None = None, turn: str | None = None,
-                  session: str | None = None) -> Steer:
+                  session: str | None = None, screen: Any = None) -> Steer:
         """``text``: the request as the agent is to get it, kept whole (the caller may have put earlier turns in
         front of it and the user's own words behind it). ``asked``: what was asked alone, when the caller has
         it; the short form is made of that, else of the beginning of ``text``."""
         seq = (self.steers[-1].seq + 1) if self.steers else 1
         s = Steer(seq, _short(asked or text, 400), at, instruction=str(text or "").strip()[:STEER_CHARS],
-                  turn=turn, session=session)
+                  turn=turn, session=session, screen=screen)
         self.steers.append(s)
         del self.steers[:-MAX_STEERS]
         self._bump(at)
@@ -248,6 +249,13 @@ class Board:
         if out:
             self._bump(at)
         return out
+
+    def pass_on_steers(self, seqs: list[int], task_id: str | None) -> None:
+        """The turn that was to carry these out was replaced before its agent was given it: ``task_id``, the turn
+        that took its place, carries them out."""
+        for s in self.steers:
+            if s.seq in seqs and s.state == "applied":
+                s.task_id = task_id
 
     def take_back_steers(self, seqs: list[int], at: float) -> list[Steer]:
         """Requests the user took back before anything came of them: ones that still wait, and ones handed to an
@@ -286,7 +294,10 @@ class Board:
         }
 
     def to_json(self) -> str:
-        return json.dumps(asdict(self), ensure_ascii=False, separators=(",", ":"))
+        d = asdict(self)
+        for s in d["steers"]:
+            s.pop("screen", None)                    # (of this process: whatever a client sent is not written down)
+        return json.dumps(d, ensure_ascii=False, separators=(",", ":"))
 
     @classmethod
     def from_json(cls, text: str) -> "Board":

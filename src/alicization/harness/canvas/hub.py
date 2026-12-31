@@ -155,7 +155,8 @@ class CanvasHub:
         except ValueError:
             return False
         rel = os.path.relpath(full, self.root).split(os.sep)
-        return len(rel) == 2 and all(p not in ("", ".", "..") for p in rel)
+        # (a name with a dot in front, right under the root, is no owner's: ``directory``)
+        return len(rel) == 2 and all(p not in ("", ".", "..") for p in rel) and not rel[0].startswith(".")
 
     def permission_policy(self, session: Any, details: Any) -> str | None:
         """``AcpBackend.permission_policy``: "allow" for a file write inside the session's own canvas directory
@@ -251,11 +252,10 @@ class CanvasHub:
             self.save(b)
         return gone
 
-    def steer_instruction(self, owner: str, canvas_id: str, steers: list[Any],
-                          screens: dict[int, Any] | None = None) -> str:
+    def steer_instruction(self, owner: str, canvas_id: str, steers: list[Any]) -> str:
         """The instruction of the turn that carries out the user's change requests (see ``steer``)."""
         from alicization.harness.canvas.steer import wrap_instruction
-        return wrap_instruction(self.get(owner, canvas_id), steers, screens)
+        return wrap_instruction(self.get(owner, canvas_id), steers)
 
     def close(self) -> None:
         with contextlib.suppress(Exception):

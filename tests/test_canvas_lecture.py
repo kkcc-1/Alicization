@@ -1169,3 +1169,37 @@ def test_a_stop_whose_words_come_late_holds_nothing_that_a_later_turn_began(tmp_
             await host.shutdown()
 
     asyncio.run(run())
+
+
+def test_a_point_that_waits_unsaid_is_taken_back_when_the_user_speaks_or_a_crisis_begins(tmp_path):
+    async def run():
+        rt, host, hub, be, floor, cid = await _deck(tmp_path)
+        cs, q = rt.canvas_session, rt.notifications
+        cs.control("present", 1)
+        n = cs.lecture_tick()                                            # the first point is queued, not begun
+        assert n.state == "queued"
+        cs.drain_views()
+        # the reply that was to carry it never began, and the user speaks. Left in the queue it would be said as
+        # it is the moment the floor is free again, whatever has become of the page and however short the quiet
+        floor.user_speaks()
+        assert cs.lecture_tick() is None
+        assert not q.pending() and cs._beat is None and cs.lecture.state == "playing" and cs.lecture.cur.cut
+        _answered(floor, 0.5)
+        assert cs.lecture_tick() is None                                 # (not right after the answer)
+        _answered(floor, 10.0)
+        n = cs.lecture_tick()
+        assert _at(n) == (1, 1) and n.state == "queued"
+        # a crisis begins while it waits: nothing of the walkthrough is said into that
+        floor.is_crisis = True
+        assert cs.lecture_tick() is None and not q.pending() and cs._beat is None
+        floor.is_crisis = False
+        _answered(floor, 10.0)
+        n = cs.lecture_tick()
+        assert _at(n) == (1, 1)
+        # one she has begun to say is hers to finish or to be cut off in: that is settled by what was heard of it
+        q.mark_speaking(n.notification_id, "r1")
+        floor.user_speaks()
+        assert cs.lecture_tick() is None and cs._beat == n.notification_id and n.state == "speaking"
+        await host.shutdown()
+
+    asyncio.run(run())

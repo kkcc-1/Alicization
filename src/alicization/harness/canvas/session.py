@@ -410,10 +410,11 @@ class CanvasSession:
         """The floor is free and the next notification is about to be picked: maybe the walkthrough's next beat.
         Queues it as a notification of its own kind, moves the page view to what it is about, returns it."""
         lec, q = self.lecture, self.rt.notifications
-        if self._beat and (lec.state != "speaking" or (self.floor is not None and self.floor.stopped())):
+        if self._beat and (lec.state != "speaking" or self._beat_overtaken()):
             # a backstop: whatever holds, moves or ends the walkthrough takes its unspoken beat back itself. And
-            # "stop the reply": a point that was queued and has not begun would be said the moment the user
-            # speaks again. Taken back, it counts as cut short (below), to be taken up when it is quiet again.
+            # a point that was queued and has not begun when no point would be begun any more (below): it would
+            # be said, as it is, the moment the floor is free. Taken back, it counts as cut short, to be taken up
+            # when it is quiet again. (One she has begun to say is not taken back by this: ``_drop_beat``.)
             self._drop_beat(detach=lec.cur is None)
         if self.floor is None or lec.cur is None:
             return None
@@ -441,6 +442,15 @@ class CanvasSession:
         n = q.push(env, canvas_id=cid, beat=beat.kind, page=beat.index, step=beat.step)
         self._beat = n.notification_id
         return n
+
+    def _beat_overtaken(self) -> bool:
+        """Since the beat that is out was made: "stop the reply" was pressed, a crisis began, or the user spoke
+        (a new turn of theirs, which the reply that was to carry the beat did not live to see)."""
+        f, cur = self.floor, self.lecture.cur
+        if f is None:
+            return False
+        return bool(f.stopped() or f.crisis()
+                    or (cur is not None and cur.speech is not None and f.speech_seq() != cur.speech))
 
     def lecture_settled(self, n: Any, *, completed: bool, heard: bool, spoken: str, faulty: bool = False) -> None:
         """The reply that carried the beat ``n`` is over (only the beat that is out counts)."""

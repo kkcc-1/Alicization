@@ -803,3 +803,15 @@ def test_no_users_directory_is_where_the_snapshots_are_kept(tmp_path):
         await shutdown()
 
     asyncio.run(run())
+
+
+def test_a_directory_under_a_dot_name_is_no_canvas_directory(tmp_path):
+    root = str(tmp_path / "ws" / "canvas")
+    hub = CanvasHub({"enabled": True}, root=root, store_dir=str(tmp_path / "store"))
+    _b, d = hub.create("u1", "c1", "Deck")
+    assert hub.owns_directory(d)
+    # right under the root a name that begins with a dot is nobody's directory: nothing two levels down is a canvas
+    for rel in (".git/hooks", ".store/u1", ".cache/c1"):
+        os.makedirs(os.path.join(root, rel), exist_ok=True)
+        assert not hub.owns_directory(os.path.join(root, rel)), rel
+    hub.close()

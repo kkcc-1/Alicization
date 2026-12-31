@@ -938,3 +938,76 @@ def test_a_stop_by_the_users_words_stops_what_it_picked_and_not_what_took_its_pl
         await host.shutdown()
 
     asyncio.run(run())
+
+
+def _asked_in(text, *wishes):
+    """The lines of the instruction ``text`` each of ``wishes`` is on, and the line under each."""
+    lines = text.split("\n")
+    at = [next(n for n, x in enumerate(lines) if w in x) for w in wishes]
+    return at, [lines[n + 1] if n + 1 < len(lines) else "" for n in at]
+
+
+def test_a_change_whose_turn_never_began_goes_with_the_one_that_takes_its_place(tmp_path):
+    async def run():
+        rt, host, hub, be, _ = canvas_stack(tmp_path, backend=QueueingBackend())
+        cid = await make_canvas(rt, host, be, TITLES, ready=2)
+        b, sid, first = host.canvas_board(rt.user_id, cid), be.prompts[0]["session"], be.prompts[0]["job"]
+        task = lambda tid: host.get_task(rt.user_id, tid)                           # noqa: E731
+        # "bigger titles", said looking at page 1, at once: the turn that is on is asked to stop and the change
+        # waits at the head of the queue
+        big = host.submit_handoff(rt.user_id, "标题大一点", task_id=cid, replace=True,
+                                  screen=_looking(cid, 0, "标题"))["task_id"]
+        await until(lambda: task(big).meta.get("job_ref"))
+        assert task(big).status == "queued" and be.active[sid] == first
+        # "and leave the history out", said looking at page 2, before the first turn has gone. Its turn takes the
+        # place of one the agent has never read: what that one was to do is nowhere but in it
+        less = host.submit_handoff(rt.user_id, "历史那段不要", task_id=cid, replace=True,
+                                   screen=_looking(cid, 1, "历史"))["task_id"]
+        await until(lambda: task(less).meta.get("job_ref") and task(big).done)
+        at, under = _asked_in(be.prompts[2]["text"], "标题大一点", "历史那段不要")
+        assert at[0] < at[1] and "page 1 of" in under[0] and "page 2 of" in under[1]
+        # the board says of each who carries it out
+        assert [(s.state, s.task_id) for s in b.steers] == [("applied", less)] * 2
+        be.ended(sid)
+        await until(lambda: task(cid).done and task(less).status == "running")
+        assert be.started == [first, be.prompts[2]["job"]]                          # (the one between never ran)
+        # a turn the agent did begin has been read: the change that replaces it says only what is new
+        more = host.submit_handoff(rt.user_id, "再加一页总结", task_id=cid, replace=True)["task_id"]
+        await until(lambda: task(more).meta.get("job_ref"))
+        assert "标题大一点" not in be.prompts[3]["text"] and "历史那段不要" not in be.prompts[3]["text"]
+        assert [s.task_id for s in b.steers] == [less, less, more]
+        await host.shutdown()
+
+    asyncio.run(run())
+
+
+def test_a_change_that_came_while_the_one_before_it_was_being_sent_does_not_push_that_one_out(tmp_path):
+    async def run():
+        rt, host, hub, be, _ = canvas_stack(tmp_path, backend=QueueingBackend())
+        cid = await make_canvas(rt, host, be, TITLES, ready=1)
+        b = host.canvas_board(rt.user_id, cid)
+        gate, prompt = asyncio.Event(), be.prompt
+
+        async def slow(session, text, *, replace=False):                           # the way to the agent is long
+            await gate.wait()
+            return await prompt(session, text, replace=replace)
+
+        be.prompt = slow
+        # as things are set by default: the change waits for the page being written, and then its turn is sent
+        host.submit_handoff(rt.user_id, "标题大一点", task_id=cid)
+        _page(be, 2, "光反应")
+        await until(lambda: b.steers[0].state == "applied")
+        one = b.steers[0].task_id
+        # the next change comes while that is on its way: the user is told it goes in with the task
+        r = host.submit_handoff(rt.user_id, "历史那段不要", task_id=cid)
+        assert r["task_id"] == one and "has not started yet" in r["note"]
+        gate.set()
+        await until(lambda: len(be.prompts) == 3 and host.get_task(rt.user_id, one).done)
+        at, _under = _asked_in(be.prompts[2]["text"], "标题大一点", "历史那段不要")
+        assert at[0] < at[1]
+        two = {s.task_id for s in b.steers}
+        assert len(two) == 1 and one not in two and [s.state for s in b.steers] == ["applied", "applied"]
+        assert host.get_task(rt.user_id, two.pop()).meta["job_ref"] == be.prompts[2]["job"]
+        await host.shutdown()
+
+    asyncio.run(run())
