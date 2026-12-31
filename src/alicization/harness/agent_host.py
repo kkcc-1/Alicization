@@ -708,7 +708,8 @@ class AgentTaskHost:
                 # Suppress spurious "cancelled" voice notification on the superseded turn of the same session.
                 ex_sid = existing.meta.get("session_id")
                 for active_t in st.ledger.tasks(active_only=True):
-                    if active_t.meta.get("session_id") == ex_sid:
+                    # (one that somebody stopped stays that: harness/canvas reads who took a turn off)
+                    if active_t.meta.get("session_id") == ex_sid and not active_t.meta.get("stop_requested"):
                         st.ledger.update(active_t.task_id, stop_requested="replace")
             st.ledger._tasks[follow_tid] = Task(
                 task_id=follow_tid,
@@ -1381,8 +1382,9 @@ class AgentTaskHost:
         st = self._owners.get(owner_id)
         if not cid or st is None:
             return []
+        # (replaced, or stopped by the user with a stop that did not get through: neither is to run)
         return [x for x in st.ledger.tasks(active_only=True)
-                if x.meta.get("canvas_id") == cid and x.meta.get("stop_requested") == "replace" and x.meta.get("job_ref")
+                if x.meta.get("canvas_id") == cid and x.meta.get("stop_requested") and x.meta.get("job_ref")
                 and (x.status == "queued" or not queued_only)]
 
     def _canvas_clear_replaced(self, owner_id: str, t: Task, queued_only: bool = False) -> None:
@@ -1395,8 +1397,8 @@ class AgentTaskHost:
                 pass
 
     async def _canvas_stop_replaced(self, owner_id: str, t: Task, queued_only: bool = False) -> None:
-        """The turns of ``t``'s canvas that were replaced and still hold a job on their backend are stopped by
-        name. A turn is replaced by the prompt of the next one, and that prompt stops one turn only, the one that
+        """The turns of ``t``'s canvas that were replaced (or stopped) and still hold a job on their backend are
+        stopped by name. A turn is replaced by the prompt of the next one, and that prompt stops one turn only, the one that
         is running: so this is needed (1) when ``t``, the turn that carries out a change, was stopped or failed
         before its prompt was sent, with the turn it was to replace still at work, and (2) with ``queued_only``,
         once ``t``'s prompt is out, for a replaced turn that waits in the backend's queue behind it."""
@@ -1536,15 +1538,23 @@ class AgentTaskHost:
 
     def _canvas_started(self, owner_id: str, task: Task, backend: Any) -> None:
         """The task's agent has its instruction now. A change request that came while it was being sent could not
-        go in with it: it is carried out at once (the turn has only just begun, nothing is lost)."""
+        go in with it. If ``task`` is a turn that carries out changes, it is replaced at once by one that carries
+        out those and the new one (it has only just begun). If it is the task that was given what the canvas is to
+        be, it is not: the turn that replaces it says the changes and nothing of that, so the request waits as one
+        does that comes while a task is at work."""
         cid = task.meta["canvas_id"]
         # its prompt stopped the turn that was running. A replaced turn that only waits in the backend's queue
         # (a change that was itself replaced before it began) is not touched by that, and would run afterwards
         self._canvas_clear_replaced(owner_id, task, queued_only=True)
         b = self.canvas.get(owner_id, cid)
-        if b is not None and b.pending_steers() and not self._canvas_hand_steers(owner_id, cid, task, backend):
+        if b is None or not b.pending_steers() or self._canvas_hand_steers(owner_id, cid, task, backend):
+            return
+        if task.meta.get("parent_task_id"):
             # (``task`` is replaced before it has done anything: what it was to carry out goes along)
             self._canvas_apply_steers(owner_id, cid, fresh=task)
+            return
+        w = self._canvas_steers.note((owner_id, cid))
+        w.timers.append(self._spawn(self._canvas_steer_wait(owner_id, cid, b.pending_steers()[-1].seq)))
 
     async def _canvas_steer_wait(self, owner_id: str, canvas_id: str, seq: int) -> None:
         """No page boundary came in time: the change is not kept waiting any longer."""
@@ -1588,8 +1598,12 @@ class AgentTaskHost:
         anchor = next((t for t in known if t.meta.get("session_id")), None) or st.ledger.get(w.anchor) \
             or (known[0] if known else None)
         text = self.canvas.steer_instruction(owner_id, canvas_id, unread + pend)
-        if anchor is not None and not anchor.meta.get("session_id"):
-            text = f"{text}\n\n{self.canvas.contract()}"   # a new session: it never heard how pages are to be written
+        # a new session never heard how pages are to be written; and a turn that said so and is replaced before it
+        # has done anything (``fresh``) may not have been taken in: the turn in its place says it again
+        rules = (anchor is not None and not anchor.meta.get("session_id")) \
+            or (fresh is not None and bool(fresh.meta.get("canvas_rules")))
+        if rules:
+            text = f"{text}\n\n{self.canvas.contract()}"
         r = self.submit_handoff(
             owner_id, text, title=w.title, task_id=anchor.task_id if anchor is not None else canvas_id,
             replace=replace, origin_turn=w.origin_turn,
@@ -1598,6 +1612,8 @@ class AgentTaskHost:
         b.mark_steers([s.seq for s in pend], "applied" if ok else "dropped", self.clock(), task_id=r.get("task_id"))
         if ok:
             b.pass_on_steers([s.seq for s in unread], r.get("task_id"))
+            if rules:
+                st.ledger.update(r["task_id"], canvas_rules=True)
         self.canvas.save(b)
         self._notify_canvas(owner_id, canvas_id)
         return r

@@ -395,6 +395,21 @@ async function runSelftest() {
       && panel.snapshot().frames === 0;
     panel.onEvent('boards', boards(45, [2, 1]));
 
+    // the socket came back and the new session has not spoken of the canvas yet: it is asked for nothing, no page
+    // and no action of the panel's own buttons (a server with the canvas off would answer each with an error)
+    await until(() => panel.snapshot().frame && panel.snapshot().frame.ready, 5000).catch(() => null);
+    const n0 = sent.length;
+    panel.resendState();
+    $('.cv-retry').click();                                       // the page is wanted once more
+    $('.cv-close').click();                                       // and then the panel is closed
+    await sleep(300);
+    const early = sent.slice(n0).filter((m) => m.type === 'canvas.fetch' || m.type === 'canvas.action').map((m) => m.type);
+    panel.onEvent('boards', boards(46, [2, 1]));
+    panel.open(CID);
+    const then = await until(() => sent.slice(n0).find((m) => m.type === 'canvas.fetch'), 3000).then((m) => m, () => null);
+    info.beforeTheBoards = early;
+    R.aSessionThatHasNotSpokenIsAskedNothing = early.length === 0 && !!then && !root.hidden;
+
     panel.reset();
     R.resetClears = root.hidden && panel.snapshot().frames === 0 && getComputedStyle($('.cv-caption')).display === 'none'
       && $('.cv-caption').textContent === '';

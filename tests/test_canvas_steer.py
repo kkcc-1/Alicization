@@ -265,16 +265,21 @@ def test_a_change_before_the_task_started_goes_in_with_its_instruction(tmp_path,
         assert host.get_task(rt.user_id, cid).status == "running" and b.active_task == cid
         await host.shutdown()
 
-        # it comes while the instruction is on its way: too late to go in with it, carried out right after
+        # it comes while the instruction is on its way: too late to go in with it. The turn that was told what the
+        # canvas is to be is left at work, and the change waits for its page (or for the wait to run out)
         rt, host, hub, be, _ = canvas_stack(tmp_path / "sending")
+        hub.cfg["steer"]["boundary_wait_s"] = 0.4
         be.accepting.clear()
         cid = _begin(rt, host)
         b = host.canvas_board(rt.user_id, cid)
         await until(lambda: be.sessions_)
         await asyncio.sleep(0.05)
-        r = host.submit_handoff(rt.user_id, "做成深色的", task_id=cid)
+        r = host.submit_handoff(rt.user_id, "做成深色的", task_id=cid, replace=True)
         assert r["task_id"] == cid and b.steers[0].state == "pending" and not be.prompts
         be.accepting.set()
+        await until(lambda: be.prompts)
+        await asyncio.sleep(0.15)
+        assert len(be.prompts) == 1 and not be.cancels and b.steers[0].state == "pending"
         await until(lambda: len(be.prompts) == 2)
         assert "Before you began" not in be.prompts[0]["text"] and "做成深色的" in be.prompts[1]["text"]
         assert be.prompts[1]["replace"] is True and be.prompts[1]["session"] == be.prompts[0]["session"]
@@ -1046,3 +1051,78 @@ def test_a_change_whose_turn_is_replaced_the_moment_it_begins_goes_with_the_one_
 
     asyncio.run(run())
 
+
+def test_a_change_that_came_while_the_canvas_was_being_asked_for_does_not_take_the_place_of_that(tmp_path):
+    import json
+
+    async def run():
+        rt, host, hub, be, _ = canvas_stack(tmp_path)
+        gate, prompt, sent = asyncio.Event(), be.prompt, []
+
+        async def slow(session, text, *, replace=False):                           # the way to the agent is long
+            sent.append(text)
+            await gate.wait()
+            return await prompt(session, text, replace=replace)
+
+        be.prompt = slow
+        cid = host.submit_handoff(rt.user_id, "做一个讲光合作用的讲解", title="Deck", deliverable="canvas")["canvas_id"]
+        await until(lambda: sent)                                                   # what it is to be is on its way
+        r = host.submit_handoff(rt.user_id, "标题大一点", task_id=cid)
+        assert "has not started yet" in r["note"]
+        b = host.canvas_board(rt.user_id, cid)
+        gate.set()
+        await until(lambda: host.get_task(rt.user_id, cid).meta.get("job_ref"))
+        await asyncio.sleep(0.3)
+        # the agent has only just been told what the canvas is to be, and how pages are written: a turn that says
+        # the change and nothing else does not take that turn's place
+        t = host.get_task(rt.user_id, cid)
+        assert len(be.prompts) == 1 and t.status == "running" and not t.meta.get("stop_requested")
+        assert "做一个讲光合作用的讲解" in be.prompts[0]["text"] and [s.state for s in b.steers] == ["pending"]
+        # the change waits as one does that comes while a task is at work: for the page being written
+        d = be.cwd_of(be.prompts[0]["session"])
+        write(os.path.join(d, "manifest.json"), json.dumps({"title": "光合作用", "pages": [
+            {"file": f"page-{i + 1}.html", "title": x} for i, x in enumerate(TITLES)]}))
+        _page(be, 1, TITLES[0])
+        await until(lambda: len(be.prompts) == 2)
+        assert "标题大一点" in be.prompts[1]["text"] and be.prompts[1]["replace"]
+        assert [s.state for s in b.steers] == ["applied"]
+        await host.shutdown()
+
+    asyncio.run(run())
+
+
+def test_a_change_the_user_stopped_is_not_brought_back_by_the_changes_after_it(tmp_path):
+    async def run():
+        rt, host, hub, be, _ = canvas_stack(tmp_path, backend=QueueingBackend())
+        cid = await make_canvas(rt, host, be, TITLES, ready=1)
+        sid = be.prompts[0]["session"]
+        task = lambda tid: host.get_task(rt.user_id, tid)                           # noqa: E731
+        blue = host.submit_handoff(rt.user_id, "标题改成蓝色", task_id=cid, replace=True)["task_id"]
+        await until(lambda: task(blue).meta.get("job_ref"))
+        gone, cancel, tried = task(blue).meta["job_ref"], be.cancel, []
+
+        async def deaf(session, job_ref=None):                                      # the agent does not hear of this one
+            if job_ref == gone:
+                tried.append(job_ref)
+                raise RuntimeError("agent not reachable")
+            return await cancel(session, job_ref)
+
+        be.cancel = deaf
+        # the user stops that change by its row; the turn stays in the agent's queue, told to stop
+        r = await host.stop_task(rt.user_id, blue, "panel")
+        assert r["status"] == "error" and task(blue).meta["stop_requested"] == "panel" and not task(blue).done
+        # two more changes, the second before the turn of the first has begun
+        big = host.submit_handoff(rt.user_id, "字大一点", task_id=cid, replace=True)["task_id"]
+        await until(lambda: task(big).meta.get("job_ref"))
+        assert task(blue).meta["stop_requested"] == "panel"                         # (stopped stays stopped)
+        less = host.submit_handoff(rt.user_id, "历史那段不要", task_id=cid, replace=True)["task_id"]
+        await until(lambda: task(less).meta.get("job_ref") and task(big).done)
+        text = be.prompts[-1]["text"]
+        assert "字大一点" in text and "历史那段不要" in text and "标题改成蓝色" not in text
+        assert len(tried) >= 2                                                      # (and it is stopped by name again)
+        b = host.canvas_board(rt.user_id, cid)
+        # (the canvas is the newest change's: it waits behind the turn that could not be told to stop)
+        assert sid in be.active and b.active_task == less and b.public()["status"] in ("queued", "running")
+        await host.shutdown()
+
+    asyncio.run(run())

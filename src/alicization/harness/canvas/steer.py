@@ -9,7 +9,9 @@ What the host does with it (``AgentTaskHost``; this module holds the wording and
 
 * no task is working on the canvas: one more turn in its session, right away;
 * a task was accepted but its agent has not been given the instruction yet (the session is still being set up):
-  the request goes in with that instruction (``fold_instruction``). There is no turn to replace yet;
+  the request goes in with that instruction (``fold_instruction``). There is no turn to replace yet. One that
+  comes while the instruction is on its way waits as below: the turn that is told what the canvas is to be is
+  not replaced in the moment it begins, by a turn that says the change and nothing else;
 * a task is working: the request goes onto the board as ``pending`` (the panel shows it); at the next finished
   page, after ``steer.boundary_wait_s`` at the latest, or at once when the user asked to replace, every pending
   request is put into one instruction and the turn is replaced with it. The replaced turn announces nothing. If

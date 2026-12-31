@@ -284,6 +284,9 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
     render();
   }
   function request(cid, p) {
+    // (a session that has not spoken of the canvas yet is asked for nothing, as it is told nothing: reportState.
+    // Its boards bring the page up again)
+    if (!S.live) return;
     const pk = `${key(cid, p.id)}:${p.rev}`;
     if (S.pending.has(pk)) return;
     if (send({ type: 'canvas.fetch', canvas_id: cid, page: p.index, rev: p.rev, id: p.id })) {
@@ -547,7 +550,7 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
   function close(byUser) {
     if (S.current && byUser) {
       S.dismissed.add(S.current);
-      send({ type: 'canvas.action', action: 'close', canvas_id: S.current, page: S.page });
+      if (S.live) send({ type: 'canvas.action', action: 'close', canvas_id: S.current, page: S.page });
     }
     S.current = null;
     S.hidden = false;
