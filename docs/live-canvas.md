@@ -114,6 +114,12 @@ the written ones only those the wish is about are written again.
 the builder is not offered. Where `background_agents.require_subscription` is on, an endpoint that needs an API
 key (`llm.api_key_env`) is not offered either.
 
+`configs/pipeline/deploy_v28_proactive_companion_canvas_deepseek.yaml` is the canvas overlay with this builder
+on and `deepseek-flash` behind it; the key is read from `CANVAS_LLM_API_KEY`. In one spoken test of the same
+request (three pages about photosynthesis), a coding agent behind ACP showed its first page 86 seconds after
+the request and the third after 193, with six permission prompts. The builder showed the first page about 15
+seconds after the task was accepted and all three after about 17, with no prompt. One run each.
+
 ## Configuration
 
 All keys live under `controller.harness.canvas`. The values shown are the defaults.
@@ -195,10 +201,15 @@ Pages are written by a model, so the browser treats them as untrusted.
   directory itself, once and as a full path. The tool's input has to be that of one file: one file
   name, its text or replacements, and nothing else. A patch, a list of files or changes, or a key that is not
   known is asked about even when a file in the canvas directory is named beside it, because such an input can
-  write elsewhere. Shell commands, network access, paths elsewhere and requests whose details are incomplete
-  still ask. A write whose input is larger than about 16,000 characters counts as incomplete, so a long page
-  is asked about either way. With it off, each page write is asked about by voice, which is slow for a deck of
-  pages; whether to turn it on is your call, and the overlay ships with it off.
+  write elsewhere. Shell commands, network access and paths elsewhere still ask. A page is usually longer than
+  the 16,000 characters the permission record keeps of a tool's input, so this check reads the request as the
+  agent sent it, every key and every path. With it off, each page write is asked about by voice: in one real
+  session that was six prompts in about three minutes for a deck of three pages. The overlay ships with it on;
+  set it to `false` to be asked about every write.
+- A permission answered by voice needs the user's own words. The reply model decides when to call
+  `respond_permission`, and the call is refused unless the transcript of what the user just said has a clause
+  that begins with a matching yes or no (`harness/consent.py`). A question, or a complaint about being asked,
+  answers nothing: the request stays pending and the panel's buttons are still there.
 - The built-in page builder runs no tools. It writes only `manifest.json` and page files into the canvas
   directory it was given.
 

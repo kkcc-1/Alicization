@@ -768,7 +768,7 @@ class AcpBackend:
         policy = self.permission_policy
         if policy is not None:
             try:
-                auto = policy(state.info, details)
+                auto = policy(state.info, details, params.get("toolCall"))
             except Exception:  # noqa: BLE001 - a broken policy never approves anything
                 auto = None
             if auto == "allow":

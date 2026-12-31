@@ -158,13 +158,14 @@ class CanvasHub:
         # (a name with a dot in front, right under the root, is no owner's: ``directory``)
         return len(rel) == 2 and all(p not in ("", ".", "..") for p in rel) and not rel[0].startswith(".")
 
-    def permission_policy(self, session: Any, details: Any) -> str | None:
+    def permission_policy(self, session: Any, details: Any, tool_call: Any = None) -> str | None:
         """``AcpBackend.permission_policy``: "allow" for a file write inside the session's own canvas directory
-        (only with ``auto_allow_scoped_writes``), else None = ask the user as always."""
+        (only with ``auto_allow_scoped_writes``), else None = ask the user as always. ``tool_call`` is the
+        request as the agent sent it: a page is longer than what ``details`` keeps of an input."""
         if not self.cfg["auto_allow_scoped_writes"]:
             return None
         cwd = getattr(session, "cwd", None)
-        if self.owns_directory(cwd) and scoped_write(details, cwd):
+        if self.owns_directory(cwd) and scoped_write(details, cwd, tool_call):
             return "allow"
         return None
 

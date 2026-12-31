@@ -39,6 +39,7 @@ from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from alicization.harness.consent import spoken_decision
 from alicization.harness.ledger import TaskLedger
 from alicization.harness.notifications import (DEDUPE_NOTE_FOUND, DEDUPE_NOTE_NOT_FOUND, DEDUPE_NOTE_NOT_FOUND_NEUTRAL, OFFER, RESULT_KINDS,
                                                  PREAMBLES, ROUTING_L2_RULE, Notification, NotificationQueue,
@@ -2701,6 +2702,13 @@ class HarnessRuntime:
             if ctx.turn_started_at < pp.received_at:
                 return {"status": "rejected", "request_id": request_id,
                         "error": "the user has not heard this request yet; ask first"}
+            # the decision is the reply model's reading; where the transcript is known it has to say so too
+            # (harness/consent.py: a complaint about being asked is not a yes)
+            words = (ctx.user_text or ctx.turn_text or "").strip()
+            if words and spoken_decision(words) != decision:
+                return {"status": "rejected", "request_id": request_id,
+                        "error": "the user did not say yes or no to this request just now; do not answer for "
+                                 "them: ask in one short sentence and wait"}
         if self.agent_host is not None:
             owner_st = self.agent_host._owner(self.user_id)
             if request_id in owner_st.permissions:

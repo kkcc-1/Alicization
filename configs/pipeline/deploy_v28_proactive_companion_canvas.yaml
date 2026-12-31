@@ -19,10 +19,11 @@ controller:
       # Canvas working directories default to <background_agents.default_cwd>/canvas, the snapshots of finished
       # pages to a directory next to background_agents.state_path. Set `root` / `store` to move them.
 
-      # false: every page a background agent writes is asked about by voice, like any other write of an agent.
       # true: a write whose every path is inside the task's own canvas directory is allowed without asking
-      # (shell, network and paths elsewhere still ask). See "Safety" in docs/live-canvas.md before turning it on.
-      auto_allow_scoped_writes: false
+      # (shell, network and paths elsewhere still ask). See "Safety" in docs/live-canvas.md.
+      # false: every page a background agent writes is asked about by voice, like any other write of an agent
+      # (six prompts in three minutes for a deck of three pages, in a real session).
+      auto_allow_scoped_writes: true
 
       max_pages: 30
       max_page_bytes: 1500000

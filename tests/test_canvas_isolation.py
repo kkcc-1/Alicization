@@ -132,9 +132,9 @@ def test_the_overlay_adds_the_canvas_block_to_its_parent_and_nothing_else(monkey
     harness = cfg["controller"]["harness"]
     validate_harness_config(harness)
     cv = canvas_config(harness["canvas"])
-    assert cv["enabled"] is True and cv["auto_allow_scoped_writes"] is False and cv["runner"]["enabled"] is False
+    assert cv["enabled"] is True and cv["auto_allow_scoped_writes"] is True and cv["runner"]["enabled"] is False
     # what the file spells out is what the code does anyway: only ``enabled`` differs from the defaults
-    assert cv == canvas_config({"enabled": True})
+    assert cv == canvas_config({"enabled": True, "auto_allow_scoped_writes": True})
     for block in ("progress", "commands", "steer", "lecture"):
         assert set(harness["canvas"][block]) == set(cv[block]), block             # every setting is shown
     # the reply workers are the parent's, none of which thinks while it speaks

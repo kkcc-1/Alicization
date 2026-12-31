@@ -28,6 +28,7 @@ import os
 import re
 import stat
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any
 
 PAGE_EXTS = (".html", ".htm", ".svg")
@@ -68,6 +69,11 @@ CONTRACT = """\
   data-alice-id="slug". The page is 16:9 and is not scrolled while it is presented.
 - When asked to change something, edit only the pages it affects and keep every other file byte-identical.
   To add, remove or reorder pages, change manifest.json first.
+- The user is waiting and watching. Keep every page light: a headline, a few short blocks and at most one
+  simple diagram, about 8 KB of HTML and never more than 12 KB. Three light pages soon are worth more than one
+  rich page late.
+- Only write files. Run no command, script or check of any kind (no python, node, shell, linters): each one
+  stops the work until the user has answered a prompt.
 - End with one or two spoken-style sentences saying what you made. No paths, no code."""
 
 
@@ -294,7 +300,44 @@ def _one_file(raw: Any) -> bool:
     return True
 
 
-def scoped_write(details: Any, directory: str) -> bool:
+# where ``describe`` looks for the places an input names (all of them are looked at; ``_one_file`` keeps the first four)
+_PLACE_KEYS = _FILE_KEYS + ("directory", "source", "destination")
+
+
+def _whole(details: Any, tool_call: Any) -> Any:
+    """The facts ``scoped_write`` goes by, read from the request as it came. ``details`` keeps a bounded copy of
+    the input and says it is incomplete past that bound, which a page always is; the question is the same, and
+    here it is asked of the whole input: every key, every place, every location. None when the request is not
+    one that can be read that way."""
+    if details is None or not isinstance(tool_call, dict):
+        return None
+    raw = tool_call.get("rawInput")
+    if raw is None:
+        raw = tool_call.get("input", tool_call.get("arguments"))
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return None
+    if not isinstance(raw, dict):
+        return None
+    paths = [raw[k] for k in _PLACE_KEYS if k in raw]
+    locations = tool_call.get("locations")
+    if locations is not None:
+        if not isinstance(locations, list) or not all(isinstance(x, dict) for x in locations):
+            return None
+        paths += [x.get("path") for x in locations]
+    seen: list[Any] = []
+    for x in paths:
+        if x not in seen:
+            seen.append(x)
+    command = next((c for c in (tool_call.get("command"), raw.get("command"), raw.get("cmd")) if c is not None), None)
+    return SimpleNamespace(incomplete=False, tool_kind=tool_call.get("kind"), command=command, raw_input=raw,
+                           paths=tuple(seen), cwd=getattr(details, "cwd", None),
+                           cwd_verified=getattr(details, "cwd_verified", False))
+
+
+def scoped_write(details: Any, directory: str, tool_call: Any = None) -> bool:
     """True when an ACP permission request is a plain file write / edit entirely inside ``directory``.
 
     Deliberately narrow: the tool kind must be ``edit``, there is no command, nothing about the request was
@@ -307,7 +350,10 @@ def scoped_write(details: Any, directory: str) -> bool:
     the tool that writes it. A call that names a working directory of its own is asked about, whatever its
     path, unless it names this very directory: once, and in full. That is read from the input itself here
     (several such keys, an empty one, a relative one: which the tool goes by is not ours to know). Anything
-    else keeps asking the user."""
+    else keeps asking the user. With the request itself at hand (``tool_call``) all of this is read from it
+    instead of from the bounded copy in ``details``: see ``_whole``."""
+    if tool_call is not None:
+        details = _whole(details, tool_call)
     if details is None or getattr(details, "incomplete", True):
         return False
     if getattr(details, "tool_kind", None) != "edit" or getattr(details, "command", None):

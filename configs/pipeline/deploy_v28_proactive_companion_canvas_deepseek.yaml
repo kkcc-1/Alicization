@@ -1,0 +1,26 @@
+# Portable Standalone Deployment: the live canvas, with its pages written by DeepSeek instead of a coding agent.
+#
+# Extends deploy_v28_proactive_companion_canvas.yaml. A new canvas goes to the page builder inside the server
+# (backend "canvas_runner", docs/live-canvas.md), which asks deepseek-flash for the pages directly: one call for
+# the list of pages, then one call per page, three at a time. There is no agent process, no planning turn and no
+# permission prompt (the builder runs no tools; it only writes the canvas's own files). Background work that is
+# not a canvas still goes to the ACP agent of the parent config.
+#
+# The key is read from CANVAS_LLM_API_KEY, not DEEPSEEK_API_KEY: the latter also switches on the Flash reply
+# worker and the memory notes of the parent configs, which this file does not ask for.
+# background_agents.require_subscription is off here because this endpoint is billed by key; with it on the
+# builder would not be offered. That also lets an ACP agent that is billed by key take work.
+#
+# Benchmark isolation: NEVER reference this file in benchmark runs. ALICIZATION_BENCH=1 refuses this config at startup.
+extends: deploy_v28_proactive_companion_canvas.yaml
+name: deploy_v28_proactive_companion_canvas_deepseek
+
+controller:
+  harness:
+    background_agents:
+      require_subscription: false
+    canvas:
+      runner:
+        enabled: true
+        llm: {preset: deepseek-flash, api_key_env: CANVAS_LLM_API_KEY}
+        concurrency: 3
