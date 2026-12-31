@@ -1,0 +1,13 @@
+# Realtime1-Mini-Thinker on vLLM-Omni: live FDB v1.0/v1.5 (locked tables), P5 controls, FDB v3.0. One stream per GPU.
+# Deploy config = configs/vllm_omni_realtime1_tws.yaml with every stage overridden to
+#   gpu_memory_utilization: 0.45, max_num_seqs: 8, max_model_len: 16384
+#   FDB v3.0 additionally sets mm_processor_cache_gb: 0 (v1/v1.5 keep the file's value, 2).
+# The deploy file also carries default_sampling_params (temperature 0.6, top_p 0.9, top_k 30) and the checkpoint's
+# generation_config.json has top_k 20; requests send temperature/top_p/seed only, so which top_k applied is unverified.
+vllm serve ${RT1_MODEL} --omni --deploy-config ${RT1_OMNI_DEPLOY_CFG} \
+  --served-model-name realtime1-mini-thinker --host 127.0.0.1 --port ${RT1_PORT} \
+  --stage-init-timeout 900 --init-timeout 1200 \
+  --enable-prefix-caching --enable-prompt-tokens-details \
+  --reasoning-parser qwen3 --enable-auto-tool-choice --tool-call-parser qwen3_coder \
+  --disable-uvicorn-access-log \
+  --speculative-config '{"method": "mtp", "num_speculative_tokens": 3}'

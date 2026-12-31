@@ -1,6 +1,8 @@
 # B2-TWS: ASR text -> Qwen3.8-27B on local vLLM with Training-Free Think-While-Speaking.
 # Reuses the existing local vLLM server on :18882 (--enable-prefix-caching) with zero extra VRAM.
-# Uses /v1/completions with deterministic ChatML so F (<think>) and A forks share 95%+ KV prefix cache.
+# Uses /v1/completions with deterministic ChatML so F (<think>) and A forks share one KV prefix (vLLM APC).
+# The server-side hit rate depends on prompt length vs. the KV block size: cold-cache audits measured about
+# 14-17% on short ASR-text turns. Evaluated settings differ from this product default: see configs/eval/.
 name: b2_local_qwen38_tws
 mode: cascade
 server:

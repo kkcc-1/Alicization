@@ -2073,9 +2073,14 @@ class TwsTurnEngine:
                 cancelled_model_calls += 1
 
         try:
-            # Optional speak_first opener before waiting on F (suppressed only when tool_choice is mandatory;
-            # way-A in-place continuation no longer needs legacy after_cut suppression after barge-in).
-            if self.cfg.first_segment == "speak_first" and requires_tool:
+            # A tool result resumes the same user turn. Do not inject another OPEN_NOTE or
+            # force the continuation off the direct path by speaking a second opener.
+            if self.cfg.first_segment == "speak_first" and (
+                ctx.is_tool_continuation or (ctx.messages and ctx.messages[-1].get("role") == "tool")
+            ):
+                opener_status = "suppressed_tool_continuation"
+                pace.open(0)
+            elif self.cfg.first_segment == "speak_first" and requires_tool:
                 opener_status = "suppressed_required_tool"
                 pace.open(0)
             elif self.cfg.first_segment == "speak_first" and not pace.opened and not cancelled.is_set():

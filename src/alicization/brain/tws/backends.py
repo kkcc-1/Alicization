@@ -168,6 +168,7 @@ class TurnContext:
     sampling: dict[str, Any] = field(default_factory=dict)
     stop: tuple[str, ...] = ()
     after_cut: bool = False
+    is_tool_continuation: bool = False
 
 
 @dataclass

@@ -1,0 +1,61 @@
+# Live FDB v1/v1.5 Think-First-120 brain, family=q38 (as run).
+# max_continuation_tokens: 256 is what the locked jobs ran with (the runner did not override it then;
+# the brain YAML of that date had 256). Earlier drafts said 512; see README, as-run deviations.
+# sampling_keys: the current runner restricts it to [temperature, top_p, seed]; whether the locked jobs did the same is not recorded (see README, unverified items)
+# generated from the evaluation runners in the authors' eval harness; do not edit by hand
+name: b2_local_qwen38_tws
+mode: cascade
+backend:
+  base_url: http://127.0.0.1:18882/v1
+  model: qwen3.8-27b
+  api_key_env: null
+  supports_audio: false
+  connect_timeout_s: 3
+  read_timeout_s: 60
+  extra_body: {}
+sampling_keys:
+- temperature
+- top_p
+- seed
+reminder_role: user
+language_enforcement:
+  regex: false
+asr:
+  socket: null
+normalize: true
+max_concurrency: 8
+max_tokens_floor: 2048
+stop:
+- |2+
+
+
+
+warmup: false
+tws:
+  enabled: true
+  protocol: vllm_completions
+  mid_style: inline_think
+  tool_format: qwen3_coder
+  think_mode: always
+  first_segment: think_first
+  first_think_tokens: 120
+  think_first_tokens: 160
+  pace_tokens: 80
+  pace_max_tokens: 128
+  max_think_tokens: 2048
+  tau_seconds: 1.2
+  tau_auto: true
+  tau_margin: 0.3
+  max_pending_segments: 2
+  first_min_segment_tokens: 8
+  min_segment_tokens: 16
+  max_segment_tokens: 28
+  max_continuation_tokens: 256
+  emit_min_chars: 8
+  comma_min_chars: 16
+  spoken_v2: true
+  math_speech: true
+  f_temperature: 0.0
+  a_temperature: 0.0
+  content_gate: false
+  relax_brevity_prompt: false

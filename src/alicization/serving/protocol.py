@@ -59,7 +59,7 @@ FINAL_ACK_TIMEOUT_S = 2.0      # server gives up waiting for the final ack after
 
 ACK_REASONS = frozenset({"progress", "cancel", "ended", "error"})
 RESPONSE_STATUSES = frozenset({"completed", "cancelled", "failed", "truncated"})
-TRANSCRIPT_STATUSES = frozenset({"pending", "done", "failed"})
+TRANSCRIPT_STATUSES = frozenset({"pending", "done", "failed", "unclear", "empty"})
 
 U8_MAX = 0xFF
 U16_MAX = 0xFFFF

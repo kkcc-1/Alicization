@@ -1,0 +1,7 @@
+# Ming-3.0-audio-tiny on vLLM-Omni (thinker only): offline Suite v2 (locked rows) and P2.
+# Deploy config = the model repo's thinker-only deploy file with every stage set to
+#   max_num_seqs: 16, max_model_len: 32768, gpu_memory_utilization: 0.85, async_scheduling: true
+vllm serve ${MING_MODEL} --omni --deploy-config ${MING_THINKER_ONLY_DEPLOY_CFG} \
+  --served-model-name ming-3.0-audio-tiny --host 127.0.0.1 --port ${MING_PORT} \
+  --stage-init-timeout 1800 --init-timeout 1800 \
+  --enable-prefix-caching --enable-prompt-tokens-details --disable-uvicorn-access-log

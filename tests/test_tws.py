@@ -683,6 +683,57 @@ class TestTwsUdsLoopbackBargeInAndWatermark(unittest.IsolatedAsyncioTestCase):
 class TestTwsSpeakFirst(unittest.IsolatedAsyncioTestCase):
     """Tests for MPS-style dynamic speak_first opener, fast-F race abort, final_rescue, and way-A after_cut."""
 
+    async def test_speak_first_opens_only_on_user_turn_across_three_tool_results(self) -> None:
+        from alicization.brain.chat_messages import build_messages
+        from alicization.brain.openai_worker import _is_tool_continuation
+        from alicization.brain.tws.backends import StreamPiece
+
+        class Backend:
+            async def stream_think(self, ctx, **kwargs):
+                await asyncio.sleep(0.02)
+                yield StreamPiece(reasoning="Checked.", tokens=2)
+                yield StreamPiece(text="Result confirmed.", think_closed=True, tokens=3, finish_reason="stop")
+
+            async def stream_speak(self, ctx, *, kind, **kwargs):
+                calls.append((ctx.messages[-1]["role"], kind))
+                text = "Let me check that." if kind == "opener" else "Result confirmed."
+                yield StreamPiece(text=text, tokens=4, finish_reason="stop")
+
+        for protocol in ("vllm_completions", "vllm_omni_chat"):
+            calls = []
+            cfg = TwsConfig(enabled=True, protocol=protocol, first_segment="speak_first",
+                            think_mode="always", first_think_tokens=240, think_first_tokens=240).validate()
+            engine = TwsTurnEngine(Backend(), cfg)
+            items = [{"type": "user", "text": "Check all three orders."}]
+            for i in range(5):
+                if i in (1, 2, 3):
+                    items.extend([{"type": "tool_call", "id": str(i), "name": "lookup", "arguments": {}},
+                                  {"type": "tool_result", "tool_call_id": str(i), "content": "ok"}])
+                elif i == 4:
+                    items.append({"type": "user", "text": "Now check another order."})
+                req = {"items": items, "reminder": "Answer in English" if i == 2 else ""}
+                messages = build_messages(req, user_text=None, audio16k=None, reminder_role="user")
+                is_user = i in (0, 4)
+                self.assertEqual(messages[-1]["role"], "user" if is_user or i == 2 else "tool")
+                self.assertEqual(_is_tool_continuation(req, None, None), not is_user)
+                self.assertFalse(_is_tool_continuation(req, "new question", None))
+                self.assertFalse(_is_tool_continuation(req, None, np.zeros(160)))
+                result = await engine.run(
+                    TurnContext(messages=messages, lang="en",
+                                is_tool_continuation=(i == 2 and _is_tool_continuation(req, None, None))),
+                    user_text="check" if is_user else "",
+                    monitor=PlaybackMonitor(), cancelled=asyncio.Event(),
+                    on_clause=lambda *_: asyncio.sleep(0), on_tool_call=lambda *_: asyncio.sleep(0),
+                    on_event=lambda *_: asyncio.sleep(0))
+                self.assertEqual(result.metrics["opener_attempted"], is_user)
+                if not is_user:
+                    self.assertFalse(result.metrics["opener_emitted"])
+                    self.assertEqual(result.metrics["opener_status"], "suppressed_tool_continuation")
+                    self.assertEqual(result.metrics["calls"][0]["reason"], "zero_rtt_passthrough")
+                    self.assertEqual(result.text, "Result confirmed.")
+            self.assertEqual(calls.count(("user", "opener")), 2)
+            self.assertFalse(any(role == "tool" for role, _ in calls))
+
     async def test_dynamic_opener_trims_batched_tail_joins_ascii_space_and_respects_after_cut(self) -> None:
         from alicization.brain.tws.pace import OPEN_NOTE
         opener_calls = 0

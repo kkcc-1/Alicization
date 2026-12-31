@@ -1,0 +1,7 @@
+# Qwen3.8-27B-FP8 on vLLM (/v1/completions with ChatML): offline Suite v2 (locked rows) and P2.
+# Input text comes from a precomputed Qwen3-ASR-1.7B transcript cache of the oracle-boundary utterances.
+python -m vllm.entrypoints.openai.api_server \
+  --model ${QWEN38_FP8_MODEL} --served-model-name qwen3.8-27b --host 127.0.0.1 --port ${QWEN38_PORT} \
+  --language-model-only --max-model-len 32768 --max-num-seqs 16 \
+  --gpu-memory-utilization 0.82 --enable-prefix-caching --enable-prompt-tokens-details \
+  --speculative-config '{"method": "mtp", "num_speculative_tokens": 3}'

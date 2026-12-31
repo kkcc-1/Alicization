@@ -21,6 +21,7 @@
 > **2026-12-17 · What's New · Training-Free Think-While-Speaking (TWS)**
 > ALICE now supports **pure training-free Think-While-Speaking** on local open-source inference engines (single model, zero extra VRAM, shared KV prefix cache — no fine-tuning or custom engine patches). Both dialogue architectures are supported — **Native Audio LLM** (`fishaudio/realtime1-mini-thinker` on `vLLM-Omni`, now also available as a native single-stream brain `realtime1`) and **ASR + Text LLM Cascade** (`Qwen3-ASR-1.7B` → `Qwen3.8-27B` on `vLLM`) — and each provides two live-switchable TWS modes alongside its native single-stream baseline: **`Think-First`** (reason to a settled thought gate, then stream in parallel) and **`Speak-First`** (parallel dynamic opener with soft-cap/grace-window punctuation control for ultra-low TTFA).
 > 👉 **[Read the full Think-While-Speaking design & 779-item benchmark results →](docs/THINK_WHILE_SPEAKING.md)**
+> The 779-item numbers are an early preview measured with the product default configuration. The controlled zero-weight-training evaluation settings, with the exact values that ran, are in [`configs/eval/`](configs/eval/README.md).
 
 ## <a name="full-duplex-voice-system"></a><picture><img src="docs/assets/readme/navigation/section-voice.svg" width="36" align="top" alt=""></picture>Full-Duplex Voice
 

@@ -2,8 +2,12 @@
 #
 # Uses exclusively off-the-shelf public pretrained open-source weights (zero fine-tuning, zero LoRA,
 # zero self-trained classifiers, zero custom engine patches):
-#   - VAD & EOT     : Silero VAD (ONNX) + Pipecat Smart Turn v3 (ONNX) + deterministic PausePolicy floor
-#   - Overlap       : deterministic OverlapJudge rules + English closed-class backchannel rule + stop_intent
+#   - VAD & EOT     : Silero VAD (ONNX) + Pipecat Smart Turn v3.2 (smart-turn-v3.2-cpu.onnx) + deterministic PausePolicy floor
+#   - Overlap       : deterministic OverlapJudge rules + English closed-class backchannel rule + stop_intent;
+#                     controller.overlap2 stays enabled from the inherited chain (its second look prompts the
+#                     backbone LLM, no trained weights)
+#   - Note          : this file alone does not switch off the chain's VoxTurn, EarFix, repair, harness, proactive
+#                     outreach or fillers; the evaluated runs add the overlays recorded in configs/eval/
 #   - ASR           : Qwen/Qwen3-ASR-1.7B (for cascade LLM)
 #   - LLM / AudioLLM: fishaudio/realtime1-mini-thinker (vLLM-Omni) and Qwen/Qwen3.8-27B-FP8 (vLLM)
 #   - TTS           : official un-finetuned Fish Audio S2-Pro (`alicization_worker --base-only`, mode="base")
@@ -14,7 +18,7 @@ name: deploy_v28_tws_zero_train
 zero_train: true
 
 # Zero-training endpoint timeout settings (no self-trained EOU classifier):
-# Keeps Pipecat Smart Turn v3.1 default threshold (0.50) and 400 ms recheck, while bounding
+# Keeps Pipecat Smart Turn v3.2 default threshold (0.50) and 400 ms recheck, while bounding
 # incomplete wait to 1000 ms (200 ms candidate + 1000 ms wait = 1200 ms ceiling).
 endpoint:
   complete_threshold: 0.5

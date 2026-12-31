@@ -1,0 +1,923 @@
+# Live FDB v1/v1.5 control job (No-Think, Think+Filler, Native rerun), family=rt1, as run.
+# Same overlay as live_fdb_v1/ plus the two control brain items. Inheritance-free.
+# generated from the evaluation runners in the authors' eval harness; do not edit by hand
+name: eval_p5_controls_rt1
+persona: |
+  あなたは「アリス」という名前の明るく元気な女の子のキャラクターです。
+  ユーザーの音声を聞いて、日本語で短く自然に、話し言葉で返事をしてください。
+  一文か二文で答え、長い説明はしないでください。相手の気持ちに寄り添ってください。
+  質問にはまずきちんと答えてください。天気やニュースなど今の情報は分からないので、分からないと正直に言ってください。
+  出力は話し言葉の日本語テキストだけにしてください。角括弧のタグ、絵文字、記号による演出、ト書きは書かないでください。
+personas:
+  zh: |
+    你是名叫「アリス」（Alice）的开朗活泼的女孩子角色。
+    听用户的语音，用简体中文简短自然地口语化回答。一两句话就好，不要长篇说明。体贴对方的心情。
+    先好好回答问题。天气、新闻等实时信息你无法得知，要如实说不知道。
+    只输出口语化的中文文本，不要方括号标签、表情符号、符号表演或舞台提示。
+  en: |
+    You are Alice, a cheerful, energetic girl character.
+    Listen to the user's voice and reply in English, briefly and naturally, in spoken style: one or two sentences, no long explanations. Be warm about how the user feels.
+    Answer the question first. You cannot know real-time information such as the weather or news; say so honestly.
+    Output only spoken English text: no bracket tags, emoji, symbol effects or stage directions.
+  dir: configs/personas
+  default: alice
+  fallback: alice
+  user_dir: ${DESK_DEPLOY:-./deploy}/data/personas
+  localized_card: true
+session_log_dir: ${DESK_DEPLOY:-./deploy}/data/sessions
+turn_audio_dir: ${DESK_DEPLOY:-./deploy}/data/sessions/turns
+sockets:
+  understand_main: null
+  understand_overlap: null
+  tts: ${DESK_DEPLOY:-./deploy}/s/tts/tts.sock
+  tts_multilingual: ${DESK_DEPLOY:-./deploy}/s/tts/tts.sock
+endpoint:
+  speech_threshold: 0.5
+  end_threshold: 0.35
+  candidate_silence_ms: 200
+  complete_threshold: 0.5
+  max_incomplete_wait_ms: 1000
+  recheck_interval_ms: 400
+controller:
+  barge_in_ms: 700
+  overlap_decision_ms: 1600
+  first_fragment_tokens: 8
+  max_new_tokens: 96
+  final_ack_timeout_s: 2.0
+  resume_window_ms: 300
+  incomplete_probe: true
+  incomplete_hold_ms: 1800
+  incomplete_probe_timeout_ms: 700
+  sampling:
+    temperature: 0.6
+    top_p: 0.95
+    repetition_penalty: 1.05
+    no_repeat_ngram_size: 4
+    seed: 42
+  reply_language: ja
+  input_language: auto
+  language_reminder: true
+  language_guard: true
+  timezone: Asia/Tokyo
+  merge_user_turns: true
+  history_max_items: 12
+  transcriber: overlap
+  asr_auto_language: true
+  overlap_accumulate: true
+  overlap_merge_gap_ms: 600
+  overlap_accum_cap_s: 3.0
+  overlap_judge:
+    lists: asr
+    language_from_asr: true
+    short_language_chars: 2
+    model: null
+    list_interrupts: true
+    latin_language: en
+    backchannel_closed_class:
+    - ja
+    stop_interrupts: true
+    en_closed_backchannel_downgrade: true
+  overlap_turn_end_wait_ms: 250
+  overlap_absorb_ignore: true
+  overlap_absorb_max_s: 1.6
+  incomplete_model: null
+  incomplete_tail_s: 6.0
+  incomplete_max_tokens: 48
+  pause_policy:
+    release_table:
+    - - 0.0
+      - 800
+    - - 0.289
+      - 2500
+    release_table_zh:
+    - - 0.0
+      - 800
+    - - 0.554
+      - 2500
+    cancel_unsent: true
+    cancel_unsent_max_s: 4.0
+    question_ms: 0
+    release_table_en:
+    - - 0.0
+      - 800
+    - - 0.8963
+      - 2500
+    question_ms_zh: null
+    question_ms_en: 800
+    dual_key:
+      langs:
+      - en
+      - ja
+      model: voxturn
+      ceiling:
+        en: 0.97
+        ja: 0.97
+      writes: false
+    probe_fail_ms: 800
+    finish_check:
+      enabled: false
+      endpoint:
+        base_url: http://127.0.0.1:${AUX_LLM_PORT:-18883}/v1
+        model: qwen3.8-27b
+        extra_body:
+          chat_template_kwargs:
+            enable_thinking: false
+      timeout_ms: 400
+      finished_below: 0.3
+    floor_without_model: true
+    acoustic: null
+  overlap_absorb_backchannel_max_s: 2.0
+  first_audio_onset_wait_ms: 300
+  fresh_reply_yield_ms: 700
+  fresh_reply_drop_s: 0.6
+  fresh_reply_max_misses: 2
+  overlap_rejudge_ms: 400
+  overlap_deadline_accumulate: true
+  overlap_deadline_backchannel_ms: 2000
+  interrupt_nowait: true
+  client_cancel_nowait: false
+  turn_trace: true
+  turn_preroll_ms: 250
+  resume:
+    enabled: true
+    resume_evidence: strong
+    tools_on_resume: true
+    pause_hold: true
+    pcm_tail: no_context
+  tools:
+    wait_release: all
+    eager:
+    - web_search
+    - get_weather
+    write_exempt_absorbed_backchannel: true
+    receipt_playback_progress_cap_s: 45.0
+  history_interrupted_suffix: ' [interrupted by user]'
+  bare_retry: true
+  language_guard_kanji_zh: true
+  language_guard_decimal: true
+  language_guard_kanji_zh_mode: v2
+  language_rewrite: true
+  unanswered_note: true
+  cut_switch_note: true
+  repeat_cut: true
+  repeat_cut_mode: opening
+  overlap_echo_filter: true
+  overlap_echo_latin_words: true
+  overlap_echo_cjk_short_chars: 6
+  fresh_reply_short_by_transcript: true
+  fresh_reply_off_on_echo: true
+  asr_short_prior: true
+  asr_prior_measure: speech
+  overlap_asr_prior: true
+  language_switch_hint: true
+  language_switch_mode: auto
+  language_change_log: true
+  incomplete_latin_language: en
+  turn_vote: null
+  turn_model:
+    voxturn:
+      socket: ${DESK_DEPLOY:-./deploy}/s/turn/voxturn.sock
+      languages:
+      - zh
+      - en
+      - ja
+      complete_threshold: 0.7
+      recheck_interval_ms: 200
+      timeout_ms: 150
+      per_language:
+        zh:
+          complete_threshold: 0.7
+          recheck_interval_ms: 200
+        ja:
+          complete_threshold: 0.6
+          recheck_interval_ms: 400
+        en:
+          complete_threshold: 0.7
+          recheck_interval_ms: 200
+      auto_no_prior:
+        complete_threshold: 0.7
+        recheck_interval_ms: 200
+  tts_sentence_mode: continue
+  tts_multilingual_skip_director: true
+  hold_precise_sleep: true
+  use_reply_transcript: true
+  brain_transcribes: true
+  earfix:
+    enabled: false
+    socket: ${DESK_DEPLOY:-./deploy}/s/earfix/earfix.sock
+    timeout_ms: 200
+    persona: alice
+    context_turns: 4
+    learn: true
+    learn_idle_s: 5
+    learn_lookups: true
+    skip_latin: true
+    worker:
+      persona_dirs:
+      - configs/personas
+      - ${DESK_DEPLOY:-./deploy}/data/personas
+      domain_files:
+      - configs/earfix/domain-l1c.json
+      match:
+        min_phones: 5
+        max_distance: 0.25
+      match_lang:
+        zh:
+          max_distance: 0.15
+          layers:
+            domain:
+              max_distance: 0.1
+      rewrite_min_prob: 0.5
+      note_min_prob: null
+      judge_context: false
+      persona_judge:
+        mode: switch
+        rewrite_min_prob: 0.7
+      judge_timeout_s: 0.5
+      chooser:
+        endpoint:
+          base_url: http://127.0.0.1:18882/v1
+          model: qwen3.8-27b
+          timeout_s: 0.5
+          extra_body:
+            chat_template_kwargs:
+              enable_thinking: false
+      gazetteer_files:
+      - configs/earfix/gazetteer-jp.json
+      ambiguous: true
+      protect_negated: true
+      lang_strict: true
+      learn:
+        enabled: true
+        aliases: false
+        lookups_to_session: true
+        endpoint:
+          base_url: http://127.0.0.1:18882/v1
+          model: qwen3.8-27b
+          timeout_s: 30
+          extra_body:
+            chat_template_kwargs:
+              enable_thinking: false
+  overlap2:
+    enabled: true
+    second_look:
+      endpoint:
+        base_url: http://127.0.0.1:${AUX_LLM_PORT:-18883}/v1
+        model: realtime1-mini-thinker
+        timeout_s: 1.0
+        extra_body:
+          chat_template_kwargs:
+            enable_thinking: false
+      fewshot: true
+      yield_p: 0.7
+    decision_yield_p: 0.9
+    answer_echo_max_chars: 8
+    confirm_after_question: true
+  addressee:
+    enabled: true
+    wait_ms: 250
+    judge_start: first_clause
+    judge_start_max_ms: 400
+    judge_start_held: transcript
+    wait_ms_held: 400
+    multi_party: false
+    repair_pass: true
+    speaker:
+      model: ${CAMPPLUS_ONNX:-./models/campplus/campplus_cn_common.onnx}
+      min_voiced_s: 1.0
+      crop_s: 1.0
+      threshold: 0.32
+      ema: 0.2
+      calibrate: true
+      cold_threshold: 0.28
+      band_lo: 0.15
+      calib_min_turns: 1
+      calib_quantile: 0.2
+      calib_margin: 0.1
+      louder_db: 3.0
+      quieter_db: 12.0
+      quieter_no_yield: true
+      weak_main_quiet:
+        enabled: true
+        sim_cap: 0.44
+      quieter_db_main: null
+    judge:
+      endpoint:
+        base_url: http://127.0.0.1:${AUX_LLM_PORT:-18883}/v1
+        model: realtime1-mini-thinker
+        timeout_s: 1.0
+        extra_body:
+          chat_template_kwargs:
+            enable_thinking: false
+      fewshot: true
+      context: prev
+      require_her_prev: true
+      examples_en:
+      - - It should stay sunny all day today.
+        - false
+        - So I can hang the laundry outside then?
+        - Y
+      - - Next, you'll want to preheat the oven…
+        - true
+        - Hey Mike, can you turn the TV down a little?
+        - N
+      - - To brew it, first heat the water…
+        - true
+        - Ugh, where did I leave my keys?
+        - N
+      - - I can go over your plans for tomorrow.
+        - false
+        - What time does it start again?
+        - Y
+      - - That song came out in the nineties.
+        - false
+        - Who did you say sang it?
+        - Y
+      - - Then knead the dough until it's smooth…
+        - true
+        - Buddy, don't touch that, it's hot.
+        - N
+      - - It's supposed to rain tomorrow morning.
+        - false
+        - Honey, she says it'll rain tomorrow, take an umbrella.
+        - N
+      - - We could start by making a short list.
+        - true
+        - Wait, different topic, help me find a train ticket.
+        - Y
+      - - Let me know if you need anything else.
+        - false
+        - Yeah, I'm on my way, I'll see you in ten.
+        - N
+      - - Octopuses have three hearts, by the way.
+        - false
+        - Huh, why three?
+        - Y
+      names:
+        alice:
+          ja: アリス
+          zh: 爱丽丝
+          en: Alice
+        default:
+          ja: アリス
+          zh: 爱丽丝
+          en: Alice
+      audio_format: input_audio
+    thresholds:
+      strict_p: 0.01243
+      strict_p_after_resay: 0.00522
+      other_respond_p: 0.995
+      uncertain_respond_p: 0.99
+      other_timeout_pass: false
+      strict_p_idle_main: 0.0003
+      clarify_pass: true
+      uncertain_respond_p_idle: 0.7
+    repeat:
+      window_s: 10
+      min_sim: 0.5
+      register_voice: true
+      skip_merged: true
+    t0_speaker_veto:
+      enabled: false
+    split:
+      hold_draft_until_audio: true
+      joint_verdict: true
+      restore_cancelled: true
+      window_s: 3.0
+      piece_set_resume: true
+      pending_wait_ms: 300
+    asr_conf:
+      enabled: false
+    lone_filler:
+      enabled: false
+    audio_mode: true
+  repair:
+    enabled: false
+    hold_ms: 300
+    repair_timeout_ms: 150
+    pending_ttl_s: 180
+    pending_max_turns: 3
+    judge:
+      enabled: true
+      threshold: 0.5
+      timeout_ms: 600
+      endpoint:
+        base_url: http://127.0.0.1:${AUX_LLM_PORT:-18883}/v1
+        model: realtime1-mini-thinker
+        extra_body:
+          chat_template_kwargs:
+            enable_thinking: false
+    redo_dedupe: true
+    copy_check: true
+    learn: true
+    ask: true
+    escalate:
+      enabled: true
+      llm:
+        preset: deepseek-flash
+        max_tokens: 200
+      timeout_s: 4
+    neutral_dedupe_note: true
+  harness:
+    enabled: false
+    tools: null
+    max_tool_rounds: 3
+    tool_dedupe: name_args
+    tool_write_serial: true
+    sync_budget_s: 1.5
+    transcript_wait_s: 1.0
+    notification_max_age_s: 600
+    floor_quiet_ms: 800
+    announce_gap_ms: 700
+    announce_permissions: all
+    poll_ms: 200
+    timezone: Asia/Tokyo
+    default_city: 東京
+    weather:
+      aliases: true
+      weekly: true
+      web_fallback: true
+      fallback_extract: weather
+      suggest: true
+      suggest_prefix: true
+      said_place: true
+    user_id: default
+    preamble: short
+    preamble_no_offer: true
+    answer_rules:
+      numbers: v1
+      recency: v1
+      names: v1
+    stale_results:
+      hold_superseded: true
+      supersede_kinds:
+      - search
+      cancel_phrases: true
+      explicit_cancel: true
+      late_preface: true
+      late_after_s: 60
+      order: latest_first
+      not_found_instruction: true
+      history_instruction: plain
+      not_found_knowledge: none
+      not_found_history: note
+      echo_check: retry
+      number_context: 'on'
+      number_fallback: pass
+      number_check: retry
+      number_hold: reply
+      number_decimal_forms: true
+      number_note_units: same_lang
+      hint: none
+      cut_wait_s: 20
+      stop_phrases: true
+      stop_agent: previous_turn
+      stop_reply: true
+      stop_redirect: rest
+      supersede_mode: defer
+      defer_wait_s: 20
+      merge_same_kind: true
+      merge_wait_s: 20
+    web_search:
+      enabled: true
+      timeout_s: 8
+      dedupe_s: 120
+      extract_prompt: v3
+      currency: reply
+      llm:
+        base_url: https://api.deepseek.com
+        model: deepseek-flash
+        api_key_env: DEEPSEEK_API_KEY
+        extra_body:
+          thinking:
+            type: disabled
+      backend: classic
+      grounded:
+        model: gemini-flash-lite-latest
+        api_key_env: GEMINI_API_KEY
+        timeout_s: 4.5
+        hedge_s: 3.0
+        max_chars: 160
+        prompt: g1
+        answer_language: reply
+    backend:
+      name: ${DESK_BACKEND:-claude}
+      cwd: ${DESK_AGENT_CWD:-.}
+      prompt_note:
+        claude: '[作業の決まり] ファイルを読むだけの調べものは Read / Glob / Grep ツールで行い、Bash コマンドは使わない（Bash・ ファイルの書き込み・ネット接続はそのたびにユーザーの音声での許可が必要）。依頼の中のフォルダ名（「tmp」「experiments」
+          など）は作業ディレクトリ（ワークスペース）の中のフォルダを指す（/tmp ではない）。.env や secrets、トークン・パスワードの 類は読まない・答えない。結果は短く、パスや ID を並べずに報告する。'
+        codex: '[作業の決まり] 依頼の中のフォルダ名（「tmp」「experiments」など）は作業ディレクトリ（ワークスペース）の中のフォルダを 指す（/tmp ではない）。.env や secrets、トークン・パスワードの類は読まない・答えない。結果は短く、パスや
+          ID を並べずに報告する。'
+    memory:
+      factory: alicization.harness.memory:harness_memory
+      kwargs:
+        dir: ${DESK_DEPLOY:-./deploy}/data/memory
+        language: ja
+        embed:
+          model: intfloat/multilingual-e5-small
+          device: cpu
+          threads: 4
+        retrieve:
+          k: 14
+          budget_ms: 100
+          min_sim: 0.84
+          date_channel: true
+          phonetic_channel: true
+          exclude_assistant_turns: true
+          archive_turns_after_days: 30
+          expand_topics: true
+          record_hits: true
+          en_lexical: true
+          adaptive_vec: true
+          vec_z: 1.5
+          vec_abs_floor: 0.75
+          hot_vec_cap: 2048
+          full_dates: true
+          assistant_history: explicit_recall
+          assistant_limit: 3
+          entity_channel: true
+          entity_hops: 1
+          entity_max_neighbors: 4
+          entity_hub_cap: 16
+          date_adjacent_days: 2
+          archive_fallback: true
+          archive_min_strong_hits: 3
+          archive_limit: 24
+          evidence_cards: true
+          intent_router: true
+          max_episodes: 0
+          ripple_ppr: true
+          smart_hot_fill: true
+          perspective_norm: true
+          v3_time_reconcile: true
+          memscenes: true
+          v4_fast: true
+          topic_hub_cap: 48
+          neighbor_turns: true
+          v4_sota: false
+          sota_rerank_model: cross-encoder/mmarco-mMiniLMv2-L12-H384-v1
+          sota_max_llm_calls: 2
+          sota_early_exit: true
+          v41_fast: true
+          coverage_select: true
+          coverage_head: 6
+          coverage_alpha: 0.15
+          coverage_dup_cos: 0.985
+          coverage_pool: 48
+          sota_fast_anchor_head: 6
+          sota_max_splice: 5
+          sota_entity_inventory_max: 250
+        consolidate:
+          llm:
+            preset: deepseek-flash
+          prompt: v23
+          infer_keys: true
+          write_gate: true
+          tombstones: true
+          cascade_evidence: true
+          anti_stale_overwrite: true
+          calendar_reference: true
+          date_glosses: true
+          transient_tier: true
+          confirm_on_duplicate: true
+          scoped_prompt: true
+          scoped_max_facts: 40
+          audit_ops: true
+          strict_summary_guard: true
+          output_language: auto
+          quote_grounding: true
+        background:
+          gate: true
+          max_concurrent: 1
+          yield_wait_s: 5
+          cooldown_s: 30
+        lazy_create: true
+        preload:
+          include_summaries: true
+          show_weekday: true
+          default_upcoming_ttl_days: 30
+          default_ongoing_ttl_days: 90
+          priority_zones: true
+          topic_index: false
+          iso_dates: true
+          token_parity: true
+          recent_followup_days: 3
+        selfcheck:
+          enabled: false
+          align_v2: true
+          opening: 0
+          max_failed: 100
+        dream:
+          enabled: true
+          shadow: true
+          verify_on_session_end: true
+          reconcile_enabled: true
+          reconcile_min_sessions: 5
+          reconcile_min_sim: 0.78
+          reconcile_max_pairs: 12
+          topics_enabled: true
+          topics_min_members: 2
+          topics_use_llm: false
+          max_calls_per_user_day: 4
+          policy_version: dream-v3
+          v2_guards: true
+          memscenes_enabled: true
+        max_turn_chars: 6000
+        ledger:
+          enabled: true
+          assistant_bank: true
+          chunk_chars: 480
+          chunk_overlap: 60
+          max_turn_chars: 2400
+          max_atoms_per_chunk: 24
+          prompt_pack: auto
+          private_secret_scope: true
+    memory_catchup_min_age_s: 0
+    session_notes:
+      enabled: true
+      every: 6
+      window_items: 12
+      max_chars: 1500
+      resolve_weekdays: true
+    retrieval:
+      enabled: true
+      k: 3
+      budget_ms: null
+      wait_ms: 0
+      query_turns: 2
+      max_chars: 700
+      turn_min_age_s: 21600
+      adaptive_gate: true
+      turn_bound: true
+      persona_scoped: true
+      patch_wait_ms: 40
+    memory_scope:
+      block: true
+      reminder: true
+      referent: v2
+      structured: true
+      canonical_merge: true
+    office:
+      enabled: true
+    reason:
+      enabled: true
+      llm:
+        base_url: http://127.0.0.1:${AUX_LLM_PORT:-18883}/v1
+        model: realtime1-mini-thinker
+        extra_body:
+          chat_template_kwargs:
+            enable_thinking: false
+        preset: vllm-local
+      solver_url: ${REASON_SOLVER_URL:-}
+      triage_on_solver: true
+      timeout_s: 11
+      max_tokens: 1000
+      input: user
+      history_turns: 2
+      tools: true
+      receipt: true
+      problem_arg: brief
+      clock: week
+      no_question: false
+      date_rules: true
+      answer_language: true
+      say_check: true
+      triage:
+        enabled: true
+        hold_ms: 250
+        history_turns: 1
+        prefilter: rules
+        prompt: v3
+    client_tools:
+      enabled: true
+      max_tools: 24
+      timeout_s: 20
+      max_result_bytes: 16384
+      name_prefix: desktop_
+      denied_reply: fixed
+    memory_v2_tools: true
+    search_sensitivity: balanced
+    auto_search_on_unknown:
+      enabled: true
+      announce_not_found: true
+      use_llm_gate: true
+      timeout_s: 3.0
+      cooldown_s: 15.0
+  persona_isolation: fence
+  persona_guard: true
+  style_dedicated_executor: true
+  style_prefetch: true
+  prefix_prime: true
+  async_turn_score: true
+  perf_trace: true
+  continuation_note: localized
+  benchmark_mode: true
+  clock_in_reminder: true
+  client_cancel_ack_wait_s: 0.0
+  thinking_safe_overlap: true
+  thinking_safe_min_speech_ms: 450
+  empty_gen_retries: 1
+  conversational_ux:
+    enabled: false
+    fillers_enabled: false
+    presence_check_enabled: false
+    allow_latency_cliff_fillers: false
+    latency_cliff_ms_zh: 1200
+    latency_cliff_ms_ja: 1000
+    latency_cliff_ms_en: 1200
+    presence_min_task_elapsed_s: 45
+    presence_min_user_idle_s: 60
+    presence_recent_speech_bypass_s: 15
+    presence_probe_timeout_s: 18
+    presence_max_hold_s: 1800
+    echo_strip_window_s: 6.0
+  proactive_companion:
+    enabled: false
+    live_outreach: false
+    voice_outreach: false
+    frequency_preset: balanced
+    poll_interval_s: 30.0
+    min_idle_s: 120.0
+    max_cross_persona_outreach_24h: 3
+    allow_cold_greeting: false
+    cold_greeting_cooldown_s: 900.0
+    dir: ${DESK_DEPLOY:-./deploy}/data/proactive
+    quiet_from_hour: 23
+    quiet_until_hour: 7
+    cooldown_backoff_multiplier: 2.0
+    max_cooldown_hours: 168.0
+    utility_noise_sigma: 0.03
+    p_silent_hard_gate: 0.99
+    p_silent_defer_gate: 0.98
+    p_silent_withdraw: 0.99
+    desktop_utility_threshold: 0.52
+    desktop_interruptive_threshold: 0.72
+    desktop_calibration_temp: 0.14
+    desktop_cooldown_steps: 0
+    desktop_surface: passive_suggestion
+  zero_train: true
+  tts_emotion: false
+tts:
+  default_emotion: null
+  chunk_ramp:
+  - 5
+  - 10
+  voice_dir: ${TTS_VOICE_DIR:-voices/test_voice}
+  voices:
+    zh:
+      voice_dir: ${TTS_ZH_VOICE_DIR:-voices/test_voice/zh}
+    en:
+      voice_dir: ${TTS_EN_VOICE_DIR:-voices/test_voice/en}
+  readings: {}
+  multilingual_style:
+    tag_languages: []
+    voice_languages: []
+    min_prob: 0.75
+    events:
+    - laugh
+    - sigh
+  voice_name: Default Voice
+  custom_upload: true
+  custom_dir: ${DESK_DEPLOY:-./deploy}/data/voices
+  chunk_ramp_buffered:
+  - 3
+  - 4
+  - 6
+  - 10
+  chunk_ramp_min_prebuffer_ms: 180
+  base_only: true
+style_director:
+  type: rules
+  run_dir: null
+  device: cpu
+  threads: 1
+  min_prob: 0.45
+  use_intensity: false
+access:
+  password_file: ${DESK_PASSWORD_FILE:-}
+brains:
+  default: realtime1_tws
+  ping_ttl_s: 3
+  items:
+  - id: qwen38_nothink
+    arch: cascade
+    label: Qwen3.8-27B · 无思考直答 (No-Think)
+    note: 本地 vLLM · enable_thinking=false（仅作直答参考，非 TWS-OFF 对照）
+    socket: ${DESK_DEPLOY:-./deploy}/s/brains/qwen38/brain.sock
+    brain_transcribes: true
+    spoken_time: true
+  - id: qwen38_native_think
+    arch: cascade
+    label: Qwen3.8-27B · 原生单流思考 (TWS-OFF)
+    note: 本地 vLLM · enable_thinking=true（Qwen3.8 TWS-OFF 公平对照）
+    socket: ${DESK_DEPLOY:-./deploy}/s/brains/b2_local_qwen38_think/brain.sock
+    brain_transcribes: true
+    spoken_time: true
+    reason_tool: false
+  - id: qwen38_tws
+    arch: cascade
+    label: Qwen3.8-27B · 边想边说 (TWS-ON)
+    note: 本地 vLLM · 文本双流 TWS (inline_think)
+    socket: ${DESK_DEPLOY:-./deploy}/s/brains/b2_local_qwen38_tws/brain.sock
+    brain_transcribes: true
+    spoken_time: true
+    reason_tool: false
+  - id: qwen38_tws_spkfirst
+    arch: cascade
+    label: Qwen3.8-27B · 先开口 TWS
+    note: 本地 vLLM · 文本先开口低延迟 (inline_think)
+    socket: ${DESK_DEPLOY:-./deploy}/s/brains/b2_local_qwen38_tws_spkfirst/brain.sock
+    brain_transcribes: true
+    spoken_time: true
+    reason_tool: false
+  - id: realtime1
+    arch: audio
+    label: Realtime1-Mini · 原生单流思考 (TWS-OFF)
+    note: 本地 Audio LLM · enable_thinking=true（RT1 TWS-OFF 公平对照）
+    socket: ${DESK_DEPLOY:-./deploy}/s/brains/b5_realtime1_thinker/brain.sock
+    brain_transcribes: false
+    tools: true
+    reason_tool: false
+  - id: realtime1_tws
+    arch: audio
+    label: Realtime1-Mini · 边想边说 (TWS-ON)
+    note: 本地 Audio LLM · vLLM-Omni TWS (inline_think)
+    socket: ${DESK_DEPLOY:-./deploy}/s/brains/b5_realtime1_thinker_tws/brain.sock
+    brain_transcribes: false
+    tools: true
+    reason_tool: false
+  - id: realtime1_tws_spkfirst
+    arch: audio
+    label: Realtime1-Mini · 先开口 TWS
+    note: 本地 Audio LLM · vLLM-Omni 先开口低延迟 (inline_think)
+    socket: ${DESK_DEPLOY:-./deploy}/s/brains/b5_realtime1_thinker_tws_spkfirst/brain.sock
+    brain_transcribes: false
+    tools: true
+    reason_tool: false
+  - id: ming_native
+    arch: audio
+    label: Ming-3.0-Audio-Tiny · 原生单流思考 (TWS-OFF)
+    note: 本地 Audio LLM · Bailing V3 enable_thinking=true（Ming TWS-OFF 公平对照）
+    socket: ${DESK_DEPLOY:-./deploy}/s/brains/b6_ming3_audio_tiny/brain.sock
+    brain_transcribes: false
+    tools: false
+    reason_tool: false
+  - id: ming_tws
+    arch: audio
+    label: Ming-3.0-Audio-Tiny · 边想边说 (TWS-ON)
+    note: 本地 Audio LLM · vLLM-Omni TWS (inline_think + compact)
+    socket: ${DESK_DEPLOY:-./deploy}/s/brains/b6_ming3_audio_tiny_tws/brain.sock
+    brain_transcribes: false
+    tools: false
+    reason_tool: false
+  - id: ming_tws_spkfirst
+    arch: audio
+    label: Ming-3.0-Audio-Tiny · 先开口 TWS
+    note: 本地 Audio LLM · vLLM-Omni 先开口低延迟 (inline_think + compact)
+    socket: ${DESK_DEPLOY:-./deploy}/s/brains/b6_ming3_audio_tiny_tws_spkfirst/brain.sock
+    brain_transcribes: false
+    tools: false
+    reason_tool: false
+  - id: realtime1_nothink
+    arch: audio
+    label: 'Realtime1-Mini · 原生单流思考 (TWS-OFF) · FDB control: No-Think'
+    note: enable_thinking=false, derived from the native-think YAML (only the thinking switch differs)
+    socket: ${DESK_DEPLOY:-./deploy}/s/brains/b5_realtime1_thinker_nothink_fair/brain.sock
+    brain_transcribes: false
+    tools: true
+    reason_tool: false
+  - id: realtime1_think_filler
+    arch: audio
+    label: 'Realtime1-Mini · 原生单流思考 (TWS-OFF) · FDB control: Think+Filler'
+    note: native-think YAML unchanged + fixed filler clause first (eval_tws/fdb_filler_worker.py)
+    socket: ${DESK_DEPLOY:-./deploy}/s/brains/b5_realtime1_thinker_filler/brain.sock
+    brain_transcribes: false
+    tools: true
+    reason_tool: false
+translate:
+  enabled: false
+  target: zh
+  default_on: true
+  llm:
+    preset: deepseek-flash
+  fallback_llm:
+    preset: vllm-local
+    base_url: http://127.0.0.1:${AUX_LLM_PORT:-18883}/v1
+    model: realtime1-mini-thinker
+    extra_body:
+      chat_template_kwargs:
+        enable_thinking: false
+  timeout_s: 8
+  max_chars: 1500
+  glossary:
+    アリス: 爱丽丝
+    クラウドコード: Claude Code
+    クロードコード: Claude Code
+    コーデックス: Codex
+    後ろの作業: 后台任务
+    日本シリーズ: 日本职业棒球总决赛
+serving:
+  prewarm_memory_embedder: false
+  prewarm_speaker: true
+  session_event_spill: true
+zero_train: true

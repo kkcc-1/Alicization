@@ -1,0 +1,5 @@
+# Stock Fish Audio S2-Pro, base model only (no LoRA, no emotion adapters): every live run. FISH_S2PRO_DIR=${S2PRO_MODEL}.
+python -m alicization.tts.alicization_worker --socket ${DESK_DEPLOY}/s/tts/tts.sock \
+  --base-only --no-extra-loras --ar-dtype bf16 --offload-codec-encoder --max-seq-len 2048 \
+  --fast-ar --codec-stream --no-precapture-steered --prefix-slots 2 \
+  --warm-ref voices/test_voice/en/ref.wav --warm-ref-text voices/test_voice/en/ref.txt

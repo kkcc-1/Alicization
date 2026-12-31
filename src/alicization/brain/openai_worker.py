@@ -458,6 +458,14 @@ _BREVITY_RELAX_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 
+def _is_tool_continuation(req: dict[str, Any], user_text: str | None, audio: np.ndarray | None) -> bool:
+    """Check the real input before build_messages appends a synthetic reminder."""
+    items = req.get("items") or []
+    if user_text or (audio is not None and len(audio)) or not items:
+        return False
+    return (items[-1].get("type") or items[-1].get("role")) in ("tool_result", "tool")
+
+
 def _relax_brevity_for_tws(text: str) -> str:
     """Relax length-compression cues in persona/reminder prompts for thinking TWS brains.
 
@@ -927,6 +935,7 @@ class OpenAIBrainWorker:
             sampling=sampling,
             stop=self.cfg.stop,
             after_cut=bool(req.get("after_cut")),
+            is_tool_continuation=_is_tool_continuation(req, user_text, send_audio),
         )
         monitor = PlaybackMonitor(seconds_per_char=self.cfg.tws.seconds_per_char)
         ctx.set_playback_callback(monitor.update_from_controller)
