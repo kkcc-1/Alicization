@@ -120,6 +120,21 @@ thinking off. New canvases go to this builder unless the reply model names anoth
 only. A change request is read before the next page is begun: pages not written yet follow the new wish, and of
 the written ones only those the wish is about are written again.
 
+How many pages a request gets is decided before anything is written. A request that names a number gets
+that number. One that asks in so many words for a deck, slides or a presentation and names none gets 3 to 5.
+Anything else ("tell me about X", "show me how X works") gets one page that shows the whole thing; you see it
+at once and ask for the next page when you want one.
+
+#### Drafts
+
+A page nobody has seen yet is shown while the model writes it (`runner.stream`, on by default). The builder
+reads the answer as a stream and sends what there is of the page as `canvas.draft`, at most every 0.25
+seconds. A draft is a document that can do nothing: its scripts are taken out, and it is laid out with the
+stylesheet like the page will be. The panel shows it until the page itself is there. A page that is already on
+the screen is not drafted when it is changed: it stays as it is until the new one is whole. If the stream
+breaks off, the page is asked for once more in one piece. In one spoken session the first draft came 1.7
+seconds after the task was accepted and the page 1.9 to 3.0 seconds after it; one run.
+
 A change to a deck is answered with what changes and nothing else: `add` (new pages, each with the file it
 comes after), `change` (pages to write again), `remove`, `order`, and a new `title` or `style`. A page the
 request is not about is not in the answer and cannot be touched by it. "Two more points on page 2" is a change
@@ -213,13 +228,36 @@ All keys live under `controller.harness.canvas`. The values shown are the defaul
 | `lecture.resume_quiet_ms` | `2500` | Quiet after an interruption was answered, before the walkthrough goes on. |
 | `lecture.auto_resume` | `true` | `false`: ask once whether to go on. |
 | `lecture.revision_wait_s` | `20` | After a change request, how long the page being told is waited for. |
+| `theme_css` | not set | `default` (the built-in stylesheet), the absolute path of a `.css` file, or not set: pages bring their own look. See [The look of pages](#the-look-of-pages). |
+| `theme_guide` | not set | The absolute path of a text file that tells the page writer the stylesheet's class names (at most 6000 characters). The built-in stylesheet has its own. |
+| `theme_palette` | `anime/nilou` with `theme_css: default` | The colours pages come in, `category/id`. Only with the built-in stylesheet. |
 | `runner.enabled` | `false` | The built-in page builder. |
+| `runner.stream` | `true` | A page nobody has seen yet is shown while it is written. See [Drafts](#drafts). |
 | `runner.llm` | none | Preset name or `{base_url, model, api_key_env, ...}`. An inline `api_key` is rejected. |
 | `runner.concurrency` | `3` | Pages requested at the same time. |
 | `runner.extra_body` | not set | Sent with every request, on top of the `extra_body` of `llm`. When it is not set and `llm` has no `extra_body` of its own, `{chat_template_kwargs: {enable_thinking: false}}` is sent, which is how a local vLLM endpoint is told not to think. Set it for an endpoint that wants something else; `{}` sends nothing extra. |
 
 A chart library can be offered to pages by putting `NAME.min.js` into `web/vendor/canvas-libs/`. A page asks
 for it with `<script data-alice-lib="NAME"></script>` and the server inlines it. None ships with the repository.
+
+### The look of pages
+
+Without `theme_css` every page brings its own styles, as the writer saw fit. With `theme_css: default` the
+built-in stylesheet (`harness/canvas/themes/default.css`) is put into every page in front of the page's own
+styles: one 1280x720 sheet that is never scrolled, nothing animated, and no colour named but through
+variables. The writer is told the stylesheet's parts (`themes/default.txt`) and writes no colours of its own.
+A page whose blocks are higher than the sheet is scaled down by the page bridge, to 0.7 at most.
+
+The variables come from a palette. There are 20 in four categories: anime (8, the default `anime/nilou`),
+museum paintings (5), journals (4) and traditional colours (3); each has a rating out of 5 that the panel
+shows. `theme_palette` picks the one pages come in. In the panel you pick a category, then a palette: the pages
+already shown change colour at once without being loaded again, and the choice is kept in the browser. The
+server sends the list once per session as `canvas.themes`.
+
+A stylesheet of your own (`theme_css: /abs/path/x.css`, with `theme_guide` naming its classes for the writer)
+is used the same way, without palettes and without the content-sheet layouts. `ALICIZATION_CANVAS_THEME_CSS`,
+`ALICIZATION_CANVAS_THEME_GUIDE` and `ALICIZATION_CANVAS_THEME_PALETTE` set the three keys in the canvas
+configs of the repository; `off` turns the theme off.
 
 ### Session options of a background agent
 
@@ -294,6 +332,10 @@ Pages are written by a model, so the browser treats them as untrusted.
   `respond_permission`, and the call is refused unless the transcript of what the user just said has a clause
   that begins with a matching yes or no (`harness/consent.py`). A question, or a complaint about being asked,
   answers nothing: the request stays pending and the panel's buttons are still there.
+- A permission answered with the panel's buttons is not something the reply model hears, so it used to go on
+  asking for an answer you had already given. With `background_agents.tell_panel_answers: true` the answer is
+  kept for the reply model: `respond_permission` for that request returns `already_answered` with the
+  decision, and the reminder of your next turn says once that it was answered on the page. Off by default.
 - The built-in page builder runs no tools. It writes only `manifest.json` and page files into the canvas
   directory it was given.
 
