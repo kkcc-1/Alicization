@@ -32,8 +32,15 @@ request, and says so when an action was already under way. Budgets: model decisi
 for everything a turn waits for (``max_seconds``), failed actions in a row, and the same action on a screen that
 does not change.
 
-What is kept out of events and of the session history: screenshots, the text that was typed (a model note that
-repeats it is scrubbed), and whatever a model provider sent back with an error.
+What is kept out of events and of the session history: screenshots, the text that was typed, and whatever a model
+provider sent back with an error. The model's own words (notes, progress, summaries, reasons) may repeat what was
+typed, so any run of ``SCRUB_RUN`` characters they share with it is cut out, as is the whole of a shorter text.
+That is a filter, not a guarantee: a paraphrase gets through, and so does a typed text of fewer than
+``SCRUB_SHORTEST`` characters, which cannot be told from ordinary words.
+
+An action the machine had in hand when the turn ended (stopped, out of time, or the machine failed) may or may not
+have happened. The terminal event says so, the session history keeps a line about it, and when it needed a yes a
+later repeat is announced as a repeat.
 
 Billing: an endpoint called with an API key is billed by use, so the backend refuses to be built for one unless
 ``allow_api_key_billing`` is given. It reports no ``is_api_key_billing`` of its own: the host's subscription rule
@@ -49,17 +56,17 @@ import dataclasses
 import hashlib
 import itertools
 import logging
-import re
 import secrets
 import time
 from dataclasses import dataclass, field
+from difflib import SequenceMatcher
 from typing import Any
 
 from alicization.harness.backends.types import (BackendCapabilities, BackendEvent, BackendSession, PermissionDetails,
                                                  PermissionOption, PreflightReport, Receipt)
 from alicization.harness.cua import NAME, RunnerSettings
-from alicization.harness.cua.actions import find_element, index_elements
-from alicization.harness.cua.model import CuaModel, ModelError, Profile
+from alicization.harness.cua.actions import element_label, find_element, index_elements, target_label
+from alicization.harness.cua.model import CallInfo, CuaModel, ModelError, Profile
 from alicization.harness.cua.risk import COMMIT, REFUSED, REJECTED, Verdict, classify, target_set
 from alicization.harness.cua.types import (STALE_FRAME, UNSUPPORTED, USER_BUSY, Action, ActionResult, Computer,
                                            Element, Observation)
@@ -70,6 +77,9 @@ log = logging.getLogger(__name__)
 
 INSTRUCTION_CHARS = 4000
 INSTRUCTIONS_KEPT = 10
+TYPED_KEPT = 20
+SCRUB_RUN = 12         # a run this long shared with typed text is taken to be the typed text
+SCRUB_SHORTEST = 4     # typed text shorter than this is not looked for
 _OPTIONS = (PermissionOption("allow_once", "Allow once", "allow_once"),
             PermissionOption("reject_once", "Deny", "reject_once"))
 
@@ -107,18 +117,15 @@ class _Job:
     announced: set[str] = field(default_factory=set)   # requests whose end has been said
 
 
-def _label(el: Element | None) -> str | None:
-    if el is None:
-        return None
-    name = " ".join(el.name.split())[:60]
-    return f'"{name}"' if name else (" ".join(el.role.split())[:30] or "element")
-
-
 def _what(action: Action, target: Element | None) -> str:
     """What an action does, in words that hold neither pixels nor the text typed."""
-    where = _label(target) or ("at ({:.0f}, {:.0f})".format(*action.point) if action.point else "the screen")
+    where = target_label(target, action.point)
     if action.kind == "click":
-        verb = "right-click" if action.button == "right" else "double-click" if action.count == 2 else "click"
+        verb = "click"
+        if action.button == "right":
+            verb = "right-click"
+        elif action.count == 2:
+            verb = "double-click"
         return f"{verb} {where}"
     if action.kind == "type":
         return f"type {len(action.text or '')} characters into {where}" + (" and press Enter" if action.submit else "")
@@ -127,34 +134,64 @@ def _what(action: Action, target: Element | None) -> str:
     return action.kind
 
 
-TYPED_KEPT = 20
+def _fold(text: str) -> str:
+    """Lower case, character for character (so positions in the result are positions in ``text``)."""
+    return "".join(c.lower() if len(c.lower()) == 1 else c for c in text)
+
+
+def _cut(text: str, typed: str, run: int) -> str:
+    """``text`` with every run of at least ``run`` characters that it shares with ``typed`` replaced."""
+    matcher = SequenceMatcher(None, "", typed, autojunk=False)
+    todo: list[str | None] = [text]                  # a stack of pieces still to look at; None marks a cut
+    out: list[str] = []
+    while todo:
+        piece = todo.pop()
+        if piece is None:
+            out.append("[text]")
+            continue
+        matcher.set_seq1(_fold(piece))
+        m = matcher.find_longest_match()
+        if m.size < run:
+            out.append(piece)
+        else:                                        # the longest shared run goes; both sides are looked at again
+            todo += [piece[m.a + m.size:], None, piece[:m.a]]
+    return "".join(out)
 
 
 def _scrub(text: str, typed: list[str]) -> str:
-    """``text`` without anything that was typed (a model's note or summary may repeat it)."""
+    """``text`` without what was typed. The words come from a model and have been put on one line and shortened
+    since, so the typed text is looked for on one line too, and a long enough part of it counts."""
     for t in typed:
-        if len(t) >= 4:
-            text = re.sub(re.escape(t), "[text]", text, flags=re.I)
+        t = _fold(" ".join(t.split()))
+        if len(t) >= SCRUB_SHORTEST:
+            text = _cut(text, t, min(len(t), SCRUB_RUN))
     return text
 
 
 def _key(action: Action, target: Element | None) -> tuple[Any, ...]:
     """What makes two actions "the same": kind, target (by role and name, else by a coarse position), how."""
-    point = action.point
-    where: Any = (target.role, target.name) if target is not None else (
-        (round(point[0] / 10), round(point[1] / 10)) if point else None)
-    return (action.kind, where, action.button, action.count, action.submit,
-            hashlib.sha1((action.text or "").encode()).hexdigest() if action.text else None)
+    where: tuple[Any, ...] | None = None
+    if target is not None:
+        where = (target.role, target.name)
+    elif action.point is not None:
+        where = (round(action.point[0] / 10), round(action.point[1] / 10))
+    text_hash = hashlib.sha1(action.text.encode()).hexdigest() if action.text else None
+    return (action.kind, where, action.button, action.count, action.submit, text_hash)
 
 
-def _names(action: Action, obs: Observation) -> list[tuple[str, str]]:
-    return sorted((e.role, e.name) for e in target_set(action, obs.elements))
+def _call_record(info: CallInfo) -> dict[str, Any]:
+    return {"latency_ms": round(info.latency_ms, 1), "usage": info.usage}
+
+
+def _names(action: Action, obs: Observation) -> list[tuple[str, str, bool]]:
+    return sorted((e.role, e.name, e.secure) for e in target_set(action, obs.elements))
 
 
 def _same_target(action: Action, old: Observation, new: Observation) -> Action | None:
     """The action re-aimed at ``new`` when that frame still shows what it was aimed at in ``old``, else None.
-    An element is the same when role and name are and the boxes overlap; a point is the same when the elements
-    under it are, and, where none is known, when the screenshot is unchanged."""
+    An element is the same when role, name and being a password field are, it can still be used, and the boxes
+    overlap; a point is the same when the elements under it are, and, where none is known, when the screenshot
+    is unchanged. What the gate looks at is therefore the same too, so its verdict on ``old`` still holds."""
     if action.kind == "wait":
         return action
     aimed = action
@@ -162,7 +199,8 @@ def _same_target(action: Action, old: Observation, new: Observation) -> Action |
         was = find_element(old.elements, action.element)
         if was is None:
             return None
-        now = next((e for e in new.elements if e.role == was.role and e.name == was.name
+        now = next((e for e in new.elements
+                    if (e.role, e.name, e.secure) == (was.role, was.name, was.secure) and e.enabled
                     and (was.rect is None or (e.rect is not None and e.rect.overlaps(was.rect)))), None)
         if now is None:
             return None
@@ -255,8 +293,9 @@ class CuaRunnerBackend:
         s.used = next(self._uses)
         job = self._job = _Job(f"{self.name}-job-{next(self._ids)}", s,
                                deadline=time.monotonic() + self.settings.max_seconds)
-        self._emit(job, "turn_started")            # here, not in the task: a turn stopped before its first step
-        job.task = asyncio.get_running_loop().create_task(self._run(job))   # still starts before it ends
+        # said here, not in the task: a turn that is stopped before its first step still starts before it ends
+        self._emit(job, "turn_started")
+        job.task = asyncio.get_running_loop().create_task(self._run(job))
         return Receipt("accepted", job_ref=job.ref, session_id=s.info.id)
 
     async def cancel(self, session: Any, job_ref: str | None = None) -> str:
@@ -314,22 +353,40 @@ class CuaRunnerBackend:
             job.task.cancel()                        # nothing further is sent to the machine or the model
         self._finish(job, "turn_error", error="cancelled", stop_reason="cancelled", detail=detail)
 
-    def _record(self, **rec: Any) -> None:
+    def _record(self, **rec: Any) -> dict[str, Any]:
+        """Add a step to the trace (when one is kept). The step is returned so that its outcome can be filled in
+        later: a step that the turn's end cut short is then in the trace all the same, with its model call."""
         if self.trace is not None:
             self.trace.append(rec)
+        return rec
 
     async def _bounded(self, job: _Job, aw: Any) -> Any:
         """Await something a turn waits for, but never past the turn's deadline."""
         left = job.deadline - time.monotonic()
-        try:
-            if left <= 0:
-                raise TimeoutError
-            return await asyncio.wait_for(aw, left)
-        except TimeoutError:
+        if left <= 0:
             if asyncio.iscoroutine(aw):
                 aw.close()
-            raise _End("turn_error",
-                       error=f"time budget exhausted ({self.settings.max_seconds:g} s)") from None
+            raise self._out_of_time()
+        try:
+            async with asyncio.timeout(left) as scope:
+                return await aw
+        except TimeoutError:
+            if not scope.expired():
+                raise                                # a timeout of what was awaited, not the turn's deadline
+            raise self._out_of_time() from None
+
+    def _out_of_time(self) -> _End:
+        return _End("turn_error", error=f"time budget exhausted ({self.settings.max_seconds:g} s)")
+
+    async def _machine(self, job: _Job, aw: Any) -> Any:
+        """Await the machine. Whatever it raises ends the turn, said as the machine's failure."""
+        try:
+            return await self._bounded(job, aw)
+        except (_End, asyncio.CancelledError):
+            raise
+        except Exception as exc:  # noqa: BLE001 - a machine is somebody else's code
+            log.exception("%s: the computer failed", self.name)
+            raise _End("turn_error", error=f"the computer failed ({type(exc).__name__})") from None
 
     # ------------------------------------------------------------------ one turn
     async def _run(self, job: _Job) -> None:
@@ -354,7 +411,7 @@ class CuaRunnerBackend:
 
     async def _wait_while_paused(self, job: _Job) -> None:
         cfg = self.settings
-        status = await self._bounded(job, self.computer.status())
+        status = await self._machine(job, self.computer.status())
         if not status.connected:
             raise _End("turn_error", error="the computer is not connected")
         if not status.paused:
@@ -366,7 +423,8 @@ class CuaRunnerBackend:
                 raise _End("turn_error", error=f"the user kept using the computer for more than "
                                                f"{cfg.pause_timeout_s:g} s; stopped")
             await self._bounded(job, asyncio.sleep(cfg.pause_poll_s))
-            status = await self._bounded(job, self.computer.status())
+            status = await self._machine(job, self.computer.status())
+        job.pause_said = False                       # this pause is over: the next one is said again
         job.session.history.append("(paused while the user was using the computer; the screen may have changed)")
 
     async def _turn(self, job: _Job) -> None:
@@ -377,35 +435,35 @@ class CuaRunnerBackend:
             if decisions >= cfg.max_steps:
                 raise _End("turn_error", error=f"step budget exhausted ({cfg.max_steps} steps)")
             await self._wait_while_paused(job)
-            obs: Observation = await self._bounded(job, self.computer.observe())
+            obs: Observation = await self._machine(job, self.computer.observe())
             index = index_elements(obs, self.model.profile.max_elements)
             decisions += 1
             decision, info = await self._bounded(
                 job, self.model.decide(list(s.instructions), list(s.history), obs, index))
-            call = {"latency_ms": round(info.latency_ms, 1), "usage": info.usage}
+            call = _call_record(info)
             if decision.dropped:
                 s.history.append(f"({decision.dropped} more function calls in the same answer were ignored: "
                                  "one step at a time)")
+            said = _scrub(decision.text, s.typed)   # the model's own words, without what was typed
             if decision.kind == "invalid":
                 invalid_run += 1
-                s.history.append(f"(unusable answer, nothing was done: {decision.text})")
-                self._record(kind="invalid", note=decision.text, calls=[call])
+                s.history.append(f"(unusable answer, nothing was done: {said})")
+                self._record(kind="invalid", note=said, calls=[call])
                 if invalid_run >= cfg.invalid_decisions:
-                    raise _End("turn_error", error=f"the model gave {invalid_run} unusable answers in a row "
-                                                   f"({decision.text})")
+                    raise _End("turn_error", error=f"the model gave {invalid_run} unusable answers in a row ({said})")
                 continue
             invalid_run = 0
-            said = _scrub(decision.text, s.typed)   # the model's own words, without what was typed
             if decision.kind == "fail":
                 self._record(kind="fail", note=said, calls=[call])
                 raise _End("turn_error", error=said)
             if decision.kind == "done":
-                fresh = await self._bounded(job, self.computer.observe())
+                rec = self._record(kind="done", note=said, verified=False, reason="not checked", calls=[call])
+                fresh = await self._machine(job, self.computer.observe())
                 check, vinfo = await self._bounded(
                     job, self.model.verify(list(s.instructions), list(s.history), fresh, decision.text))
                 why = _scrub(check.reason, s.typed)
-                self._record(kind="done", note=said, verified=check.complete, reason=why,
-                             calls=[call, {"latency_ms": round(vinfo.latency_ms, 1), "usage": vinfo.usage}])
+                rec.update(verified=check.complete, reason=why)
+                rec["calls"].append(_call_record(vinfo))
                 if check.complete:
                     s.history.append(f"(finished: {said})")
                     raise _End("turn_complete", stop_reason="end_turn", summary=said or "done")
@@ -427,37 +485,42 @@ class CuaRunnerBackend:
             seen = (key, hashlib.sha1(obs.image).hexdigest())
             same = same + 1 if seen == last else 1
             last = seen
-            rec: dict[str, Any] = {"kind": action.kind, "target": _label(verdict.target), "note": note,
-                                   "risk": verdict.cls, "calls": [call]}
+            rec = self._record(kind=action.kind,
+                               target=element_label(verdict.target) if verdict.target is not None else None,
+                               note=note, risk=verdict.cls, calls=[call], result="unfinished")
             if action.text:
                 rec["text_len"] = len(action.text)
             if same >= cfg.stuck_fail:
-                self._record(**rec, result="stuck")
+                rec["result"] = "stuck"
                 raise _End("turn_error", error=f"stuck: the same step was tried {same} times and the screen did "
                                                f"not change ({what})")
             if verdict.cls in (REFUSED, REJECTED):
                 s.history.append(f"(not done: {what}: {verdict.reason})")
-                self._record(**rec, result=verdict.cls)
+                rec["result"] = verdict.cls
                 continue
             if verdict.cls == COMMIT:
+                rec["result"] = "not_approved"
                 await self._approve(job, what, key, verdict)
-                fresh = await self._bounded(job, self.computer.observe())
+                rec["result"] = "unfinished"
+                fresh = await self._machine(job, self.computer.observe())
                 aimed = _same_target(action, obs, fresh)
                 if aimed is None:
                     s.history.append(f"(approved, but the screen changed before it was done, so nothing was done: "
                                      f"{what})")
-                    self._record(**rec, result="approval_stale")
+                    rec["result"] = "approval_stale"
                     continue
                 action, obs = aimed, fresh
             if job.cancelled:
                 return                               # decided, not handed over: dropped
-            result = await self._dispatch(job, action, obs, note)
+            commit_key = key if verdict.cls == COMMIT else None
+            result = await self._dispatch(job, action, obs, note, what, commit_key)
             if result.code == STALE_FRAME:           # the machine has moved on: look again, try once more
-                fresh = await self._bounded(job, self.computer.observe())
+                fresh = await self._machine(job, self.computer.observe())
                 aimed = _same_target(action, obs, fresh)
                 if aimed is not None and not job.cancelled:
-                    result = await self._dispatch(job, aimed, fresh, note)
+                    result = await self._dispatch(job, aimed, fresh, note, what, commit_key)
             s.steps += 1
+            outcome = rec["result"] = "ok" if result.ok else result.code or "error"
             if result.ok:
                 error_run = 0
                 job.pause_said = False
@@ -469,24 +532,36 @@ class CuaRunnerBackend:
                     self._emit(job, "progress", summary=_scrub(decision.progress, s.typed))
             else:
                 error_run += 1
-                code = result.code or "error"
-                if code == USER_BUSY:                # not carried out: the top of the loop waits for the user
+                if outcome == USER_BUSY:             # not carried out: the top of the loop waits for the user
                     self._say_paused(job)
-                s.history.append(f"{s.steps}. {what} ({note}) -> failed: {code}")
+                s.history.append(f"{s.steps}. {what} ({note}) -> failed: {outcome}")
                 self._emit(job, "activity", kind="tool", text=note, tool_status="failed")
                 if error_run >= cfg.action_errors:
-                    self._record(**rec, result=code)
-                    raise _End("turn_error", error=f"the last {error_run} actions failed ({code})")
-            self._record(**rec, result="ok" if result.ok else result.code or "error")
+                    raise _End("turn_error", error=f"the last {error_run} actions failed ({outcome})")
             if same == cfg.stuck_hint:
                 s.history.append("(the screen has not changed after this step; do not repeat it, try another way)")
             if cfg.settle_s > 0:
                 await self._bounded(job, asyncio.sleep(cfg.settle_s))
 
-    async def _dispatch(self, job: _Job, action: Action, obs: Observation, note: str) -> ActionResult:
+    async def _dispatch(self, job: _Job, action: Action, obs: Observation, note: str, what: str,
+                        commit_key: tuple[Any, ...] | None) -> ActionResult:
+        """Hand one action to the machine. When the turn ends while the machine has it, nobody knows whether it
+        was carried out: the session keeps that, and a commit action counts as done for the repeat mark."""
+        s = job.session
+        if job.deadline <= time.monotonic():
+            raise self._out_of_time()                # before it is handed over: it did not happen
         job.in_flight = note
         try:
-            results = await self._bounded(job, self.computer.act([action], obs.frame_id))
+            results = await self._machine(job, self.computer.act([action], obs.frame_id))
+        except BaseException as exc:
+            s.history.append(f"(the task ended while this was being carried out, so it may or may not have "
+                             f"happened: {what})")
+            if commit_key is not None:
+                s.committed.add(commit_key)
+            if isinstance(exc, _End):
+                exc.kw.setdefault("detail", f"an action was being carried out and may or may not have happened: "
+                                            f"{note}")
+            raise
         finally:
             job.in_flight = None
         return results[0] if results else ActionResult(False, UNSUPPORTED, "the machine gave no result")

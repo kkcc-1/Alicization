@@ -155,11 +155,11 @@ class CuaModel:
         where = " ".join(x for x in (f'app "{obs.app}",' if obs.app else "",
                                      f'window "{obs.title}",' if obs.title else "") if x)
         text = self._told(instructions, history) + f"\n\nScreen now: {where} {obs.width}x{obs.height} pixels.\n"
-        if p.show_elements and index:
-            text += "Elements on it:\n" + describe_elements(index, obs, p.coords)
+        shown = index if p.show_elements else {}
+        if shown:
+            text += "Elements on it:\n" + describe_elements(shown, obs, p.coords)
         else:
             text += "No element list is shown for this screen: point with x and y."
-        shown = index if p.show_elements else {}
         res = await self._ask(
             [{"role": "system", "content": RULES.format(coords=COORD_RULES[p.coords])},
              {"role": "user", "content": [{"type": "text", "text": text}, self._screen(obs)]}],

@@ -176,9 +176,15 @@ def _target(args: dict[str, Any], obs: Observation, index: dict[str, Element],
     return None, (px, py), None, None
 
 
-def _where(el: Element | None, point: tuple[float, float] | None) -> str:
+def element_label(el: Element) -> str:
+    """Its name in quotes, or its role when it has no name."""
+    name = _one_line(el.name, NAME_CHARS)
+    return f'"{name}"' if name else (_one_line(el.role, 30) or "element")
+
+
+def target_label(el: Element | None, point: tuple[float, float] | None) -> str:
     if el is not None:
-        return f'"{_one_line(el.name, NAME_CHARS)}"' if el.name.strip() else (_one_line(el.role, 30) or "element")
+        return element_label(el)
     return "at ({:.0f}, {:.0f})".format(*point) if point is not None else "the screen"
 
 
@@ -188,6 +194,10 @@ def parse_decision(tool_calls: list[Any], obs: Observation, index: dict[str, Ele
     if not calls:
         return Decision("invalid", text="no tool call in the answer")
     dropped = len(calls) - 1
+
+    def invalid(why: str) -> Decision:
+        return Decision("invalid", text=why, dropped=dropped)
+
     fn = calls[0].get("function") if isinstance(calls[0].get("function"), dict) else {}
     name = fn.get("name")
     raw = fn.get("arguments")
@@ -196,10 +206,7 @@ def parse_decision(tool_calls: list[Any], obs: Observation, index: dict[str, Ele
     except ValueError:
         args = None
     if not isinstance(args, dict):
-        return Decision("invalid", text="the tool arguments are not a JSON object", dropped=dropped)
-
-    def invalid(why: str) -> Decision:
-        return Decision("invalid", text=why, dropped=dropped)
+        return invalid("the tool arguments are not a JSON object")
 
     if name == "done":
         return Decision("done", text=_one_line(args.get("summary") or "", 400), dropped=dropped)
@@ -225,7 +232,7 @@ def parse_decision(tool_calls: list[Any], obs: Observation, index: dict[str, Ele
         if _number(count) not in (1.0, 2.0):
             return invalid("count must be 1 or 2")
         action = Action("click", element=ref, point=point, button=button, count=int(count))
-        default_note = f"click {_where(el, point)}"
+        default_note = f"click {target_label(el, point)}"
     else:
         text, submit = args.get("text"), args.get("submit", False)
         if not isinstance(text, str) or not text:
@@ -233,7 +240,7 @@ def parse_decision(tool_calls: list[Any], obs: Observation, index: dict[str, Ele
         if not isinstance(submit, bool):
             return invalid("submit must be true or false")
         action = Action("type", element=ref, point=point, text=text, submit=submit)
-        default_note = f"type into {_where(el, point)}"
+        default_note = f"type into {target_label(el, point)}"
     risk = args.get("risk")
     return Decision(
         "action", action,
@@ -244,5 +251,5 @@ def parse_decision(tool_calls: list[Any], obs: Observation, index: dict[str, Ele
         dropped=dropped)
 
 
-__all__ = ["COORDS", "Decision", "MAX_WAIT_S", "action_point", "describe_elements", "elements_at", "find_element",
-           "index_elements", "parse_decision", "to_model_coords", "tool_specs"]
+__all__ = ["COORDS", "Decision", "MAX_WAIT_S", "action_point", "describe_elements", "element_label", "elements_at",
+           "find_element", "index_elements", "parse_decision", "target_label", "to_model_coords", "tool_specs"]

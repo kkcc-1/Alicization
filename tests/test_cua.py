@@ -143,6 +143,8 @@ async def turn(backend: CuaRunnerBackend, session: Any = None, text: str = "Send
                 return
 
     await asyncio.wait_for(collect(), 10)
+    await asyncio.sleep(0.01)
+    assert backend._sessions[session.id].events.empty(), "something came after the terminal event"
     return session, events
 
 
@@ -426,16 +428,25 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("provider-secret-body", json.dumps([e.to_dict() for e in events]))
 
     async def test_a_follow_up_goes_on_from_what_the_session_did(self):
-        script = Script([OPEN, call("fail", reason="I need the wording."), WRITE, SEND, DONE], [YES])
+        opened = call("done", summary="The form is open.")
+        script = Script([OPEN, opened, WRITE, call("fail", reason="I need the wording."), WRITE, SEND, DONE],
+                        [YES, YES])
         backend, machine = make(script)
-        session, events = await turn(backend)
+        session, events = await turn(backend, text="Open the form.")
+        self.assertEqual((events[-1].type, events[-1].summary), ("turn_complete", "The form is open."))
+        _, events = await turn(backend, session, "Now write something.")            # after a finished turn
         self.assertEqual((events[-1].type, events[-1].error), ("turn_error", "I need the wording."))
-        _, events = await turn(backend, session, "Write hello world and send it.", answer="allow")
+        _, events = await turn(backend, session, "Write hello and send it.", answer="allow")   # after a failed one
         self.assertEqual((events[-1].type, machine.goal_reached), ("turn_complete", True))
-        shown = script.text_of(2)
-        self.assertIn("1. Send hello.", shown)
-        self.assertIn("2. Write hello world and send it.", shown)
-        self.assertIn('1. click "Open form" (open the form) -> ok', shown)
+        after_done, after_fail = script.text_of(3), script.text_of(5)       # (request 2 was the check of the claim)
+        for shown in (after_done, after_fail):
+            self.assertIn("1. Open the form.", shown)
+            self.assertIn("2. Now write something.", shown)
+            self.assertIn('1. click "Open form" (open the form) -> ok', shown)
+            self.assertIn("(finished: The form is open.)", shown)
+        self.assertNotIn("3. Write hello and send it.", after_done)
+        self.assertIn("3. Write hello and send it.", after_fail)
+        self.assertIn('2. type 11 characters into "Message" (write the message) -> ok', after_fail)
 
     async def test_a_password_field_is_never_typed_into(self):
         script = Script([OPEN, call("type_text", element="e4", text="hunter2!", note="enter hunter2! there"),
@@ -455,6 +466,30 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
         said = json.dumps([e.to_dict() for e in events])
         self.assertNotIn("hello world", said)
         self.assertIn("wrote [text] into the box", said)
+
+    async def test_typed_text_is_found_when_the_note_has_reshaped_or_shortened_it(self):
+        letter = "hello Dr. Okafor,\nthe biopsy result came back on the ninth and " + "it needs a second look. " * 8
+        script = Script([OPEN, call("type_text", element="e1", text=letter, note="type: " + letter,
+                                    progress="Wrote to Dr. Okafor that the biopsy result came back."),
+                         [],                                                # an unusable answer is said too
+                         call("fail", reason="Could not send 'the biopsy result came back on the ninth'.")])
+        backend, _ = make(script)
+        backend.trace = []
+        session, events = await turn(backend)
+        told = json.dumps([e.to_dict() for e in events]) + json.dumps(backend.trace) \
+            + " ".join(backend._sessions[session.id].history)
+        for part in ("Okafor", "biopsy", "ninth", "second look"):
+            self.assertNotIn(part, told)
+        self.assertIn("type: [text]", told)
+        self.assertEqual(backend.trace[1]["text_len"], len(letter))
+
+    async def test_scrubbing_leaves_ordinary_words_alone(self):
+        script = Script([OPEN, call("type_text", element="e1", text="ok", note="write ok into the message box"),
+                         call("fail", reason="The message box took the text but nothing else is on the page.")])
+        backend, _ = make(script)
+        _, events = await turn(backend)
+        self.assertEqual([e.text for e in events if e.type == "activity"][-1], "write ok into the message box")
+        self.assertEqual(events[-1].error, "The message box took the text but nothing else is on the page.")
 
 
 class ConfirmationTests(unittest.IsolatedAsyncioTestCase):
@@ -509,6 +544,41 @@ class ConfirmationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((events[-1].error, machine.state), ("The form is gone.", "home"))
         self.assertEqual([e["target"] for e in machine.executed], ["open", "msg"])
         self.assertIn("the screen changed before it was done", script.text_of(3))
+
+    async def test_an_approval_for_a_bare_point_needs_an_unchanged_screen(self):
+        point = call("click", x=900, y=900, note="click the empty corner")
+        for changes, carried_out in ((False, 1), (True, 0)):
+            script = Script([point, call("fail", reason="enough")])
+            backend, machine = make(script)
+
+            def answer(ev: Any, changes: bool = changes, machine: ReplayComputer = machine) -> str:
+                if changes:
+                    machine.goto("form")
+                return "allow"
+
+            _, events = await turn(backend, answer=answer)
+            self.assertEqual(len(machine.executed), carried_out, changes)
+            self.assertEqual("the screen changed before it was done" in script.text_of(1), changes)
+
+    async def test_an_approval_does_not_carry_over_to_a_field_that_became_a_password_field(self):
+        def code(secure: bool) -> dict[str, Any]:
+            return {"id": "code", "role": "text field", "name": "Code", "rect": [10, 10, 200, 30], "secure": secure}
+
+        data = {"name": "morph", "start": "a", "goal_states": ["c"], "states": {
+            "a": {**SCREEN, "elements": [code(False)], "on": [{"action": "type", "target": "code", "goto": "c"}]},
+            "b": {**SCREEN, "elements": [code(True)], "on": [{"action": "type", "target": "code", "goto": "c"}]},
+            "c": {**SCREEN, "elements": []}}}
+        script = Script([call("type_text", element="e1", text="4711", submit=True, note="enter the code"),
+                         call("fail", reason="enough")])
+        backend, machine = make(script, ReplayComputer(data))
+
+        def becomes_secret_then_yes(ev: Any) -> str:
+            machine.goto("b")
+            return "allow"
+
+        _, events = await turn(backend, answer=becomes_secret_then_yes)
+        self.assertEqual((machine.executed, machine.state), ([], "b"))
+        self.assertIn("the screen changed before it was done", script.text_of(1))
 
     async def test_an_answer_that_is_not_a_one_time_approval_lets_nothing_through(self):
         _, backend, machine = self.start()
@@ -624,6 +694,55 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0.01)
         self.assertEqual(await backend.cancel(session, receipt.job_ref), "not_found")
         self.assertTrue(session and backend._sessions[session.id].events.empty())   # one terminal event, no more
+        self.assertIn('may or may not have happened: click "Open form"', backend._sessions[session.id].history[-1])
+
+    async def test_a_commit_action_cut_off_under_way_counts_as_done_once(self):
+        class SlowOnce(ReplayComputer):
+            slow = True
+
+            async def act(self, actions: Any, frame_id: str) -> Any:
+                if self.slow:
+                    self.slow = False
+                    await asyncio.sleep(30)
+                return await super().act(actions, frame_id)
+
+        machine = SlowOnce(scenario())
+        machine.goto("typed")
+        send = call("click", element="e2", note="send it")
+        backend, _ = make(Script([send, send, DONE], [YES]), machine, settings={"max_seconds": 0.3})
+        session, events = await turn(backend, answer="allow")
+        self.assertIn("time budget exhausted", events[-1].error)
+        self.assertIn("may or may not have happened: send it", events[-1].detail)
+        _, events = await turn(backend, session, "Try once more.", answer="allow")
+        titles = [e.title for e in events if e.type == "permission_request"]
+        self.assertEqual((len(titles), "again" in titles[0], events[-1].type), (1, True, "turn_complete"))
+
+    async def test_a_failure_of_the_machine_is_not_taken_for_the_deadline(self):
+        class Broken(ReplayComputer):
+            async def act(self, actions: Any, frame_id: str) -> Any:
+                raise TimeoutError("the driver did not answer; internal detail")
+
+        backend, _ = make(Script([OPEN]), Broken(scenario()))
+        with self.assertLogs("alicization.harness.cua.runner", level="ERROR"):
+            _, events = await turn(backend)
+        self.assertEqual(events[-1].error, "the computer failed (TimeoutError)")
+        self.assertIn("may or may not have happened: open the form", events[-1].detail)
+        self.assertNotIn("internal detail", json.dumps([e.to_dict() for e in events]))
+
+    async def test_every_pause_is_said_once(self):
+        machine = ReplayComputer(scenario())
+        machine.paused = True
+
+        async def unusable_and_the_user_is_back() -> Any:
+            machine.paused = True
+            asyncio.get_running_loop().call_later(0.05, setattr, machine, "paused", False)
+            return []
+
+        backend, _ = make(Script([unusable_and_the_user_is_back, call("fail", reason="enough")]), machine)
+        asyncio.get_running_loop().call_later(0.05, setattr, machine, "paused", False)
+        _, events = await turn(backend)
+        self.assertEqual([e.summary for e in events if e.type == "progress"],
+                         ["paused: the user is using the computer"] * 2)
 
     async def test_a_session_keeps_a_bounded_history_and_notes_dropped_calls(self):
         nothing = call("wait", seconds=0, note="wait a moment")
@@ -837,6 +956,8 @@ class CommandTests(unittest.TestCase):
         self.assertEqual((code, trace["actions_carried_out"], trace["final_state"], trace["verified"]),
                          (1, 2, "typed", False))
         self.assertEqual(trace["confirmations"][0]["answer"], "deny")
+        self.assertEqual([s["result"] for s in trace["steps"]], ["ok", "ok", "not_approved"])
+        self.assertEqual((trace["model_calls"], trace["prompt_tokens"]), (3, 30))     # the refused step counts too
 
     def test_a_keyed_endpoint_needs_the_billing_flag(self):
         script = Script([DONE], [YES])

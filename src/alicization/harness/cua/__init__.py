@@ -53,7 +53,12 @@ class RunnerSettings:
             if isinstance(value, bool) or not isinstance(value, int if whole else (int, float)):
                 raise ValueError(f"cua settings {key} must be {'an integer' if whole else 'a number'}")
             # counts start at 1; durations are positive, except the settle pause, which may be switched off
-            too_small = value < 1 if whole else value < 0 if key == "settle_s" else value <= 0
+            if whole:
+                too_small = value < 1
+            elif key == "settle_s":
+                too_small = value < 0
+            else:
+                too_small = value <= 0
             if too_small:
                 raise ValueError(f"cua settings {key} is out of range: {value!r}")
         s = cls(**d)

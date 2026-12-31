@@ -28,10 +28,10 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
-from alicization.harness.cua.actions import action_point, find_element
+from alicization.harness.cua.actions import action_point, elements_at, find_element
 from alicization.harness.cua.types import (ACTION_KINDS, NOT_FOUND, STALE_FRAME, UNSUPPORTED, USER_BUSY, Action,
                                            ActionResult, ComputerStatus, Element, Observation, Rect)
 
@@ -190,8 +190,7 @@ class ReplayComputer:
         self._frames += 1
         frame_id = f"{self.scenario.name}-{self._frames}"
         self._frame_ids = {f"{frame_id}:{eid}": eid for eid, _ in st.elements}
-        elements = tuple(Element(f"{frame_id}:{eid}", el.role, el.name, el.rect, el.enabled, el.secure)
-                         for eid, el in st.elements)
+        elements = tuple(replace(el, ref=f"{frame_id}:{eid}") for eid, el in st.elements)
         self._frame_state = self.state
         self._frame = Observation(frame_id, st.image, st.mime, st.width, st.height, elements, st.app, st.title)
         return self._frame
@@ -220,10 +219,11 @@ class ReplayComputer:
             rule = min(fits, key=lambda r: boxes[r.target].area if r.target else float("inf"))
             self.state = rule.goto
             self.visited.append(self.state)
-        hit = self._frame_ids.get(action.element or "") or next(
-            (eid for eid, box in sorted(boxes.items(), key=lambda kv: kv[1].area)
-             if point is not None and box.contains(*point)), None)
-        self.executed.append({"kind": action.kind, "target": hit, "from": before, "to": self.state})
+        ref = action.element
+        if ref is None:
+            ref = next((e.ref for e in elements_at(point, frame.elements)), None)
+        target = self._frame_ids[ref] if ref is not None else None
+        self.executed.append({"kind": action.kind, "target": target, "from": before, "to": self.state})
         return ActionResult(True)
 
     @staticmethod
