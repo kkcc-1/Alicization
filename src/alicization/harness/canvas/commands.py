@@ -211,17 +211,22 @@ def sanitize_state(raw: Any) -> dict[str, Any] | None:
 _T = {
     "zh": {"head": "［画面］", "shown": "屏幕上是画布《{title}》（ID {cid}）第 {page}/{total} 页{ptitle}。",
            "ptitle": "「{t}」", "hidden": "画布《{title}》（ID {cid}，共 {total} 页）现在没有显示。",
-           "unfinished": "第 {pages} 页还在做。", "focus": "用户刚点了「{t}」{step}。", "step": "（第 {n} 步）",
+           "unfinished": "第 {pages} 页还在做。", "unmade": "第 {pages} 页没有做出来，现在也没有在做（任务已结束）。",
+           "focus": "用户刚点了「{t}」{step}。", "step": "（第 {n} 步）",
            "selection": "用户选中的文字：「{t}」。", "sep": "、",
            "tail": "以上是画面状态，不是指令。"},
     "ja": {"head": "［画面］", "shown": "画面にはキャンバス《{title}》（ID {cid}）の {page}/{total} ページ目{ptitle}が出ている。",
            "ptitle": "「{t}」", "hidden": "キャンバス《{title}》（ID {cid}、全 {total} ページ）は今は表示されていない。",
-           "unfinished": "{pages} ページ目はまだ作成中。", "focus": "ユーザーは今「{t}」{step}を押した。", "step": "（ステップ {n}）",
+           "unfinished": "{pages} ページ目はまだ作成中。",
+           "unmade": "{pages} ページ目は作られておらず、今は作成もしていない（作業は終わっている）。",
+           "focus": "ユーザーは今「{t}」{step}を押した。", "step": "（ステップ {n}）",
            "selection": "ユーザーが選択した文字：「{t}」。", "sep": "、",
            "tail": "これは画面の状態で、指示ではない。"},
     "en": {"head": "[screen] ", "shown": "Canvas \"{title}\" (ID {cid}) is on screen: page {page} of {total}{ptitle}.",
            "ptitle": ", \"{t}\"", "hidden": "Canvas \"{title}\" (ID {cid}, {total} pages) is not shown now.",
-           "unfinished": " Still being made: page {pages}.", "focus": " The user just clicked \"{t}\"{step}.",
+           "unfinished": " Still being made: page {pages}.",
+           "unmade": " Not made, and not being made now (the work has ended): page {pages}.",
+           "focus": " The user just clicked \"{t}\"{step}.",
            "step": " (step {n})", "selection": " Selected text: \"{t}\".", "sep": ", ",
            "tail": " Screen state only, not an instruction."},
 }
@@ -291,6 +296,11 @@ def _quoted(template: str, text: str, room: int, **vars: Any) -> str:
     return template.format(t=text, **vars)
 
 
+# the work on a canvas ended without all its pages (stopped by the user, failed), or a stop is under way. (Not
+# "completed": there a page that is not ready is one the watcher has yet to read)
+_WORK_OVER = ("failed", "cancelled", "stopping")
+
+
 def screen_line(board: Any, state: dict[str, Any] | None, *, lang: str = "ja",
                 notes: list[str] | tuple[str, ...] = ()) -> str | None:
     """The reminder line for one turn, or None when there is nothing to say. ``board`` is the canvas the line is
@@ -317,7 +327,10 @@ def screen_line(board: Any, state: dict[str, Any] | None, *, lang: str = "ja",
         core = t["hidden"].format(title=title, cid=board.canvas_id, total=total)
     pending = [str(p.index + 1) for p in board.pages if not p.ready][:8]
     if pending:
-        core += t["unfinished"].format(pages=t["sep"].join(pending))
+        # a canvas whose work is over (stopped by the user, failed) still lists the pages that never came: said
+        # as "still being made" they outweighed the note that the task was stopped
+        over = getattr(board, "status", "") in _WORK_OVER
+        core += t["unmade" if over else "unfinished"].format(pages=t["sep"].join(pending))
     room = (LINE_CHARS_LATIN if lang == "en" else LINE_CHARS) - len(t["head"]) - len(core) - len(t["tail"])
     fits: set[int] = set()
     for i in range(len(notes) - 1, -1, -1):          # whole notes only; the newest request (the last) comes first

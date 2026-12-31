@@ -94,6 +94,15 @@ def test_screen_line_says_what_the_user_sees():
                  "用户选中的文字：「类囊体膜」", "不是指令"):
         assert part in line, part
     assert "2/3" in screen_line(b, _state(), lang="ja") and "page 2 of 3" in screen_line(b, _state(), lang="en")
+    # the work was stopped (or failed) before the last page came: it is not "still being made" any more
+    for status in ("cancelled", "stopping", "failed"):
+        b.status = status
+        line = screen_line(b, _state(), lang="zh")
+        assert "第 3 页没有做出来" in line and "还在做" not in line, status
+    assert "Not made, and not being made now" in screen_line(b, _state(), lang="en")
+    assert "作られておらず" in screen_line(b, _state(), lang="ja")
+    b.status = "running"
+    assert "第 3 页还在做" in screen_line(b, _state(), lang="zh")
     # nothing on screen and nothing just done: no line at all
     assert screen_line(b, _state(visible=False), lang="zh") is None and screen_line(None, _state(), lang="zh") is None
     assert screen_line(b, _state(canvas_id="other"), lang="zh") is None
