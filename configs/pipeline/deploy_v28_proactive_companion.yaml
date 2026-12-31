@@ -34,6 +34,7 @@ style_director:
   threads: 4
   min_prob: 0.45
   use_intensity: false
+  events: [sigh, cry]           # vocal events kept; [laugh] is off by default (sounded grating), add laugh to turn it on
 
 serving:
   prewarm_memory_embedder: true      # E5 load at start-up; hybrid retrieval ready from turn 1

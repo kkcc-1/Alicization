@@ -132,7 +132,10 @@ def apply_zero_train_overrides(cfg: dict[str, Any]) -> dict[str, Any]:
         pp.setdefault("floor_without_model", True)
         ctrl["pause_policy"] = pp
     out["controller"] = ctrl
+    sd_in = cfg.get("style_director") if isinstance(cfg.get("style_director"), dict) else {}
     out["style_director"] = {"type": "rules", "run_dir": None, "device": "cpu", "threads": 1, "min_prob": 0.45, "use_intensity": False}
+    if "events" in sd_in:                   # the event whitelist is a deployment choice, not a trained component
+        out["style_director"]["events"] = sd_in["events"]
     tts = dict(out.get("tts") or {}) if isinstance(out.get("tts"), dict) else {}
     ms = dict(tts.get("multilingual_style") or {}) if isinstance(tts.get("multilingual_style"), dict) else {}
     ms["tag_languages"] = []

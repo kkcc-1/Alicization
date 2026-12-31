@@ -119,7 +119,7 @@ tts:
     tag_languages: []
     voice_languages: []
     min_prob: 0.75
-    events: [laugh, sigh]
+    events: [sigh]
 # rule-based style director by default (set type: model and run_dir: <path> when using a trained style tagger)
 style_director:
   type: rules
