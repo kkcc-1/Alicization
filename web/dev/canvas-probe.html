@@ -63,6 +63,7 @@ const attacks = [];
 window.addEventListener('message', (ev) => { if (ev.data && ev.data.type === 'alice-probe:attack') attacks.push(ev.data.results); });
 
 const selftest = Q.get('selftest') === '1';
+const saved = { palette: '' };           // what the panel asked to have kept
 const panel = createCanvasPanel({
   root,
   layout: Q.get('layout') || 'main',
@@ -80,6 +81,9 @@ const panel = createCanvasPanel({
     return true;
   },
   label: null,
+  palette: Q.get('palette') || '',
+  onPalette(ref) { saved.palette = ref; },
+  lang: () => 'zh',
   timing: selftest ? { pingMs: 400 } : null,
 });
 window.__probe = { panel, sent, attacks };
@@ -413,6 +417,77 @@ async function runSelftest() {
     panel.reset();
     R.resetClears = root.hidden && panel.snapshot().frames === 0 && getComputedStyle($('.cv-caption')).display === 'none'
       && $('.cv-caption').textContent === '';
+
+    // a page while it is written: its drafts are shown in a frame in which nothing runs, the newest one only, and
+    // give way to the page itself
+    let draftRan = false;
+    window.addEventListener('message', (ev) => { if (ev.data && ev.data.type === 'alice-probe:draft-ran') draftRan = true; });
+    const drafts = () => root.querySelectorAll('iframe.cv-draft').length;
+    panel.onEvent('boards', boards(70, [0, 0]));                  // two pages listed, none finished
+    R.staysAwayBeforeAnyDraft = root.hidden;
+    panel.onEvent('draft', { canvas_id: CID, id: '0', page: 0, seq: 1, html: DATA.drafts[0] });
+    await until(() => panel.snapshot().draft && panel.snapshot().draft.shown, 3000);
+    const del = panel.draftElement(CID, 0);
+    R.draftShownWhileBuilding = !root.hidden && panel.snapshot().page === 0 && !!del && !del.hidden && $('.cv-card').hidden;
+    R.draftFrameRunsNothing = !!del && del.getAttribute('sandbox') === '';
+    panel.onEvent('draft', { canvas_id: CID, id: '0', page: 0, seq: 2, html: DATA.drafts[1] });
+    await until(() => panel.snapshot().stats.drafts >= 2, 3000);
+    R.newerDraftTakesThePlace = drafts() === 1 && panel.snapshot().draft.seq === 2;
+    panel.onEvent('draft', { canvas_id: CID, id: '0', page: 0, seq: 1, html: DATA.drafts[0] });   // an older one, late
+    await sleep(700);                 // (time enough for a script or a handler to have run, and an image to be asked for)
+    R.olderDraftDropped = drafts() === 1 && panel.snapshot().draft.seq === 2 && panel.snapshot().stats.drafts === 2;
+    R.draftDidNothing = !draftRan;
+    panel.onEvent('boards', boards(71, [1, 0]));                  // the page itself is finished
+    await until(() => frame() && frame().ready, 5000);
+    R.pageTakesTheDraftsPlace = panel.snapshot().drafts === 0 && drafts() === 0 && frame().rev === 1;
+    const dropped = panel.snapshot().stats.draftsDropped;
+    panel.onEvent('draft', { canvas_id: CID, id: '0', page: 0, seq: 9, html: DATA.drafts[1] });   // late, for a page that is there
+    R.draftOfAShownPageDropped = panel.snapshot().drafts === 0 && panel.snapshot().stats.draftsDropped === dropped + 1;
+    panel.onEvent('draft', { canvas_id: CID, id: '1', page: 1, seq: 10, html: DATA.drafts[0] });
+    await until(() => panel.snapshot().drafts === 1, 3000);
+    panel.onEvent('boards', boards(72, [1, 0], { status: 'failed' }));   // the work ended with that page unwritten
+    R.draftGoesWhenTheWorkEnds = panel.snapshot().drafts === 0 && drafts() === 0;
+    info.drafts = { ...panel.snapshot().stats };
+    panel.reset();
+
+    // ---- colours: the palettes come from the server; a page is shown in another one without being loaded again
+    const themeBtn = root.querySelector('.cv-theme-btn');
+    const colours = () => (frame() && frame().report ? frame().report.title.toUpperCase() : '');   // "<accent>|<bg>", as the page computes them
+    const count = (sel) => root.querySelectorAll(sel).length;
+    R.noColoursWithoutPalettes = themeBtn.hidden && panel.setPalette('museum/hiroshige') === false;
+    panel.onEvent('themes', DATA.themes);
+    panel.onEvent('boards', boards(80, [1, 1], { ids: [5, 6] }));
+    await until(() => frame() && frame().ready && /^#/.test(colours()), 5000);
+    R.pageComesInTheDefaultPalette = !themeBtn.hidden && panel.snapshot().palette === 'anime/nilou'
+      && panel.snapshot().palettes.join() === '8,5,4,3' && colours() === '#D64F38|#F8F2EC' && frame().report.fit === 1;
+    themeBtn.click();
+    const first = root.querySelector('.cv-theme-item');
+    R.twoStepsToChoose = count('.cv-theme-cat') === 4 && count('.cv-theme-item') === 8 && first.dataset.palette === 'anime/nilou'
+      && first.getAttribute('aria-pressed') === 'true' && first.textContent.includes('妮露') && first.textContent.includes('5.0/5')
+      && count('.cv-theme-item .cv-swatch') === 40;
+    root.querySelector('.cv-theme-cat[data-cat="museum"]').click();
+    R.categoryListsItsPalettes = count('.cv-theme-item') === 5 && root.querySelector('.cv-theme-item').dataset.palette === 'museum/hiroshige'
+      && count('.cv-theme-item[aria-pressed="true"]') === 0;
+    const before = { mounts: panel.snapshot().stats.mounts, fetches: sent.filter((m) => m.type === 'canvas.fetch').length };
+    root.querySelector('.cv-theme-item[data-palette="museum/hiroshige"]').click();
+    await until(() => frame().report.palette === 'museum/hiroshige' && colours() === '#376795|#FAF7F2', 4000);
+    R.shownPageTakesTheNewColours = panel.snapshot().stats.mounts === before.mounts
+      && sent.filter((m) => m.type === 'canvas.fetch').length === before.fetches && saved.palette === 'museum/hiroshige';
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    R.escapePutsTheChoiceAway = !panel.snapshot().themesOpen && root.querySelector('.cv-themes').hidden;
+    panel.goto(1, 'user');                                          // a page that is loaded after the choice
+    await until(() => frame() && frame().ready && colours() === '#376795|#FAF7F2', 5000);
+    R.laterPageComesInTheChosenColours = frame().report.palette === '';       // (it was written into the document)
+    await until(() => frame().report.fit < 1, 3000);
+    info.fit = frame().report.fit;
+    R.tallPageIsScaledToFit = frame().report.fit >= 0.7;
+    panel.onEvent('boards', boards(81, [1, 1, 0], { ids: [5, 6, 4] }));
+    panel.onEvent('draft', { canvas_id: CID, id: '4', page: 2, seq: 1, html: DATA.themed_draft });
+    await until(() => panel.draftElement(CID, 2), 3000);
+    R.draftComesInTheChosenColours = panel.draftElement(CID, 2).srcdoc.includes('--accent:#376795;')
+      && !panel.draftElement(CID, 2).srcdoc.includes('--accent:#D64F38;');
+    R.unknownPaletteRefused = panel.setPalette('anime/nobody') === false && panel.snapshot().palette === 'museum/hiroshige';
+    panel.reset();
   } catch (e) {
     info.error = String(e && e.message || e);
   }

@@ -1,0 +1,296 @@
+/* Alicization Live Canvas - the built-in page theme ("default").
+ *
+ * One 1280x720 page that is never scrolled: a heading, then the blocks that share the room that is left.
+ * A page writes plain HTML with the class names below and no base CSS of its own; what it puts into a
+ * <style> of its own comes later in the document and wins. Nothing here moves: no transition, no animation.
+ *
+ * Parts: .page .head .kicker .lead | .grid-2 .grid-3 .grid-4 .stack .label .card | .kpi | .bar-chart .bar |
+ *        .seg-bar | .flow | table.tbl | .banner | .points | .viz | .tag .foot .up .down .flat
+ * Room: the heading takes about 120 px, which leaves about 520 px for the blocks below it.
+ *
+ * No colour is named here but the three of meaning (good, warn, bad). The rest are variables that a palette
+ * sets (palettes.py; the server puts one into the page right after this stylesheet, and the browser can put in
+ * another): --bg --surface --border --ink --ink-muted --track --zebra --accent --accent-ink --accent-2
+ * --accent-2-ink --accent-soft, the series --s1 .. --s8 and the colour of a label on each, --s1-ink .. --s8-ink.
+ */
+:root {
+  --good: #23855a;
+  --good-soft: #e3f3eb;
+  --warn: #a85c14;
+  --warn-soft: #fbeedd;
+  --bad: #be4436;
+  --radius: 14px;
+  --gap: 18px;
+}
+
+/* nothing moves, whatever a page adds: a page is looked at while it is talked about, and it is swapped whole */
+*, *::before, *::after { animation: none !important; transition: none !important; }
+*, *::before, *::after { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  width: 1280px;
+  height: 720px;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Hiragino Sans", "Noto Sans CJK SC",
+    "Noto Sans SC", "Microsoft YaHei", "Yu Gothic", sans-serif;
+  font-size: 20px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ---- the page and its heading ---- */
+.page {
+  width: 1280px;
+  height: 720px;
+  padding: 40px 52px 36px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+/* the heading, a banner and a line of small print keep their height; the blocks between them share the room
+   that is left and give way when there is too little of it, so that nothing is pushed off the page */
+.page > * { flex: 0 0 auto; min-height: 0; min-width: 0; }
+.page > :is(.grid-2, .grid-3, .grid-4, .stack, .card, .bar-chart, .flow, .points, .viz) { flex: 1 1 auto; }
+.page > :is(.grid-2, .grid-3, .grid-4):has(> .kpi) { flex: 0 1 auto; }
+.page > :is(.foot, .banner):last-child { margin-top: auto; }
+
+.head { display: flex; flex-direction: column; gap: 6px; }
+.kicker {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--accent-ink);
+}
+h1 { margin: 0; font-size: 44px; line-height: 1.16; font-weight: 750; letter-spacing: -0.01em; }
+h2 { margin: 0; font-size: 30px; line-height: 1.25; font-weight: 700; }
+h3 { margin: 0 0 6px; font-size: 22px; line-height: 1.3; font-weight: 700; }
+p { margin: 0; }
+.lead { font-size: 23px; line-height: 1.5; color: var(--ink-muted); max-width: 1000px; }
+small, .foot { font-size: 15px; color: var(--ink-muted); }
+.foot { margin: 0; }
+.tag {
+  display: inline-block;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+/* ---- blocks side by side ---- */
+.grid-2, .grid-3, .grid-4 { display: grid; gap: var(--gap); align-content: stretch; }
+.grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.grid-2 > *, .grid-3 > *, .grid-4 > * { min-width: 0; min-height: 0; }
+
+/* a small caption with the block it names under it (one cell of a grid, or a block of the page) */
+.stack { display: flex; flex-direction: column; gap: 8px; min-width: 0; min-height: 0; }
+.stack > * { flex: 0 0 auto; min-height: 0; }
+.stack > :last-child { flex: 1 1 auto; }
+.label { margin: 0; font-size: 15px; font-weight: 700; letter-spacing: 0.06em; color: var(--ink-muted); }
+.up { color: var(--good); font-weight: 700; }
+.down { color: var(--bad); font-weight: 700; }
+.flat { color: var(--ink-muted); }
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 20px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow: hidden;
+}
+.card p { color: var(--ink-muted); font-size: 19px; }
+.card.accent { border-color: var(--accent); box-shadow: inset 5px 0 0 var(--accent); }
+
+/* ---- one number that matters ---- */
+.kpi {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+}
+.kpi b { font-size: 50px; line-height: 1.05; font-weight: 780; color: var(--accent-ink); letter-spacing: -0.02em; white-space: nowrap; }
+.kpi span { font-size: 18px; line-height: 1.3; font-weight: 650; }
+.kpi small { font-size: 14px; line-height: 1.3; }
+.kpi:nth-child(2n) b { color: var(--accent-2-ink); }
+
+/* ---- bars: <div class="bar" style="--v:72"><span>label</span><i></i><b>72%</b></div> ---- */
+.bar-chart {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 18px 22px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-evenly;
+  gap: 10px;
+}
+.bar { --v: 0; --c: var(--s1); display: grid; grid-template-columns: minmax(96px, 26%) minmax(0, 1fr) 72px; align-items: center; gap: 14px; }
+.bar > span { font-size: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bar > i { display: block; height: 24px; border-radius: 7px; background: var(--track); position: relative; overflow: hidden; }
+.bar > i::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: calc(var(--v) * 1%);
+  max-width: 100%;
+  border-radius: 7px;
+  background: var(--c);
+}
+.bar > b { font-size: 19px; font-weight: 700; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bar:nth-child(8n + 2) { --c: var(--s2); }
+.bar:nth-child(8n + 3) { --c: var(--s3); }
+.bar:nth-child(8n + 4) { --c: var(--s4); }
+.bar:nth-child(8n + 5) { --c: var(--s5); }
+.bar:nth-child(8n + 6) { --c: var(--s6); }
+.bar:nth-child(8n + 7) { --c: var(--s7); }
+.bar:nth-child(8n + 8) { --c: var(--s8); }
+
+/* ---- parts of a whole: <div class="seg-bar"><span style="--v:45">A 45%</span>...</div> ---- */
+.seg-bar { display: flex; height: 64px; border-radius: 12px; overflow: hidden; background: var(--track); }
+.seg-bar > span {
+  --v: 1;
+  --c: var(--s1);
+  --ci: var(--s1-ink);
+  flex: var(--v) 1 0;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 10px;
+  background: var(--c);
+  color: var(--ci);
+  font-size: 18px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.seg-bar > span + span { border-left: 2px solid var(--surface); }
+.seg-bar > span:nth-child(8n + 2) { --c: var(--s2); --ci: var(--s2-ink); }
+.seg-bar > span:nth-child(8n + 3) { --c: var(--s3); --ci: var(--s3-ink); }
+.seg-bar > span:nth-child(8n + 4) { --c: var(--s4); --ci: var(--s4-ink); }
+.seg-bar > span:nth-child(8n + 5) { --c: var(--s5); --ci: var(--s5-ink); }
+.seg-bar > span:nth-child(8n + 6) { --c: var(--s6); --ci: var(--s6-ink); }
+.seg-bar > span:nth-child(8n + 7) { --c: var(--s7); --ci: var(--s7-ink); }
+.seg-bar > span:nth-child(8n + 8) { --c: var(--s8); --ci: var(--s8-ink); }
+
+/* ---- steps in order: <ol class="flow"><li><b>Step</b><span>what happens</span></li>...</ol> ---- */
+.flow { list-style: none; margin: 0; padding: 0; display: flex; align-items: stretch; gap: 44px; counter-reset: step; }
+.page > .flow { flex-grow: 0; }
+.flow > li {
+  flex: 1 1 0;
+  min-width: 0;
+  position: relative;
+  counter-increment: step;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 20px 20px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.flow > li::before {
+  content: counter(step);
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-size: 17px;
+  font-weight: 750;
+  margin-bottom: 4px;
+}
+.flow > li + li::after {
+  content: "";
+  position: absolute;
+  left: -31px;
+  top: 50%;
+  width: 14px;
+  height: 14px;
+  border-top: 3px solid var(--accent);
+  border-right: 3px solid var(--accent);
+  transform: translateY(-50%) rotate(45deg);
+}
+.flow b { font-size: 21px; line-height: 1.3; }
+.flow span { font-size: 18px; color: var(--ink-muted); }
+
+/* ---- a table ---- */
+table.tbl {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+  font-size: 18px;
+  line-height: 1.35;
+}
+.stack > table.tbl:last-child { flex: 0 1 auto; }
+.tbl th, .tbl td { padding: 9px 16px; text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.tbl th { background: var(--accent-soft); color: var(--ink); font-size: 15px; font-weight: 750; letter-spacing: 0.04em; }
+.tbl tbody tr:last-child td { border-bottom: 0; }
+.tbl tbody tr:nth-child(even) td { background: var(--zebra); }
+.tbl .num { text-align: right; font-variant-numeric: tabular-nums; }
+
+/* ---- the one thing to remember ---- */
+.banner {
+  margin: 0;
+  padding: 14px 20px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  color: var(--ink);
+  font-size: 20px;
+  font-weight: 600;
+  box-shadow: inset 5px 0 0 var(--accent);
+}
+.banner.good { background: var(--good-soft); box-shadow: inset 5px 0 0 var(--good); }
+.banner.warn { background: var(--warn-soft); box-shadow: inset 5px 0 0 var(--warn); }
+
+/* ---- short points ---- */
+.points { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; justify-content: space-evenly; gap: 12px; }
+.points > li { position: relative; padding-left: 30px; font-size: 23px; line-height: 1.4; }
+.points > li::before {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 0.55em;
+  width: 11px;
+  height: 11px;
+  border-radius: 3px;
+  background: var(--accent);
+}
+
+/* ---- a drawing of the page's own ---- */
+.viz {
+  margin: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow: hidden;
+}
+.viz > svg, .viz > canvas { flex: 1 1 0; min-height: 0; width: 100%; display: block; }
+.viz > figcaption { flex: 0 0 auto; font-size: 15px; color: var(--ink-muted); text-align: center; }
+svg text { font-family: inherit; fill: var(--ink); }

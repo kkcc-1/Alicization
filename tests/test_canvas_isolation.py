@@ -128,13 +128,20 @@ def test_the_canvas_package_reaches_neither_the_reply_model_nor_the_controller()
 
 def test_the_overlay_adds_the_canvas_block_to_its_parent_and_nothing_else(monkeypatch):
     monkeypatch.delenv("DEPLOY_DEFAULT_BRAIN", raising=False)
+    for name in ("ALICIZATION_CANVAS_THEME_CSS", "ALICIZATION_CANVAS_THEME_GUIDE", "ALICIZATION_CANVAS_THEME_PALETTE"):
+        monkeypatch.delenv(name, raising=False)
     cfg, parent = load_pipeline_config(str(OVERLAY)), load_pipeline_config(str(PARENT))
     harness = cfg["controller"]["harness"]
     validate_harness_config(harness)
     cv = canvas_config(harness["canvas"])
     assert cv["enabled"] is True and cv["auto_allow_scoped_writes"] is True and cv["runner"]["enabled"] is False
-    # what the file spells out is what the code does anyway: only ``enabled`` differs from the defaults
-    assert cv == canvas_config({"enabled": True, "auto_allow_scoped_writes": True})
+    # what the file spells out is what the code does anyway: only ``enabled`` and the look of the pages (the
+    # built-in theme in its default colours; the environment can name another, or "off") differ from the defaults
+    assert cv == canvas_config({"enabled": True, "auto_allow_scoped_writes": True, "theme_css": "default"})
+    assert (cv["theme_guide"], cv["theme_palette"]) == (None, None)
+    monkeypatch.setenv("ALICIZATION_CANVAS_THEME_CSS", "off")
+    assert canvas_config(load_pipeline_config(str(OVERLAY))["controller"]["harness"]["canvas"])["theme_css"] is None
+    monkeypatch.delenv("ALICIZATION_CANVAS_THEME_CSS")
     for block in ("progress", "commands", "steer", "lecture"):
         assert set(harness["canvas"][block]) == set(cv[block]), block             # every setting is shown
     # the reply workers are the parent's, none of which thinks while it speaks

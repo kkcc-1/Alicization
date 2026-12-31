@@ -56,7 +56,10 @@ def agent_tools(rt: "HarnessRuntime") -> list[Tool]:
             # The reply model's summary can drop details (desk acceptance: 「…desk-20261111 の STATE.md」 became
             # 「state.md の最後の行」); the agent also gets what the user actually said (speech recognition).
             instruction += f"\n\n（ユーザーの発話そのまま・音声認識なので表記ゆれあり：{heard[:400]}）"
-        title = (args.get("title") or instruction).strip()[:60]
+        # harness/canvas: the task list is on the user's screen, so a task without a title is named by the request
+        # itself, not by what was put around it above for the agent
+        named = args["instruction"].strip() if getattr(rt, "canvas_on", False) else instruction
+        title = (args.get("title") or named).strip()[:60]
         if host is not None:
             batch_id = f"{ctx.session_id}:{ctx.turn_id}" if (ctx.session_id and ctx.turn_id) else ctx.turn_id
             r = host.submit_handoff(
@@ -77,6 +80,8 @@ def agent_tools(rt: "HarnessRuntime") -> list[Tool]:
 )
             st = r.get("status")
             if st in ("accepted", "queued"):
+                if args.get("task_id") and r.get("canvas_id") and getattr(rt, "canvas_session", None) is not None:
+                    rt.canvas_session.follow(str(r["canvas_id"]))     # the screen turns to the page this brings
                 return Receipt(str(r["task_id"]), st, note=str(r.get("note") or ""),
                                **({"extra": {"canvas_id": str(r["canvas_id"])}} if r.get("canvas_id") else {}))
             return ToolResult(str(st or "error"), {k: v for k, v in r.items() if k not in ("status", "error")},

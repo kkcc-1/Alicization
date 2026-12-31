@@ -39,7 +39,7 @@ const defaults = { aec: true, ns: true, agc: false, prebufferMs: 400, lipSync: t
                    ttsEmotion: true,
                    spatialEnabled: false, spatialAzimuthDeg: 0, spatialDistanceM: 0.6, spatialOrbit: false,
                    showReplyText: true,
-                   canvasLayout: 'main',
+                   canvasLayout: 'main', canvasPalette: '',
                    showTranslation: true,   // default ON (Chinese translation under non-Chinese replies; skipped for Chinese)
                    proactiveMode: null, proactivePreset: null, proactiveIdleS: null, proactiveDailyCap: null,
                    proactiveQuietFrom: null, proactiveQuietUntil: null, proactiveCold: null, proactiveDnd: false };
@@ -414,6 +414,9 @@ const canvasPanel = $('canvasPanel') ? createCanvasPanel({
   send: (msg) => !!engine?.sendCanvas(msg),
   layout: settings.canvasLayout,
   onLayout: (name) => prefs.set('canvasLayout', name),
+  palette: settings.canvasPalette,
+  onPalette: (ref) => prefs.set('canvasPalette', ref),
+  lang: () => uiLang(),
   label: (key, vars) => L(key, vars),
 }) : null;
 function onCanvas({ kind, data }) {

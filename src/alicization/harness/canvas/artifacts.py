@@ -66,7 +66,8 @@ CONTRACT = """\
   complete, so finish each file in one write instead of leaving it half done.
 - The presenter talks through "notes" one entry at a time. Mark the element entry N is about with
   data-step="N" (1-based, one step per entry), and give any element the user may point at a short
-  data-alice-id="slug". The page is 16:9 and is not scrolled while it is presented.
+  data-alice-id="slug". The canvas marks the element that is being talked about by itself: never dim, fade
+  or hide a part that is not being talked about. The page is 16:9 and is not scrolled while it is presented.
 - When asked to change something, edit only the pages it affects and keep every other file byte-identical.
   To add, remove or reorder pages, change manifest.json first.
 - The user is waiting and watching. Keep every page light: a headline, a few short blocks and at most one
@@ -77,8 +78,17 @@ CONTRACT = """\
 - End with one or two spoken-style sentences saying what you made. No paths, no code."""
 
 
-def contract(libs: list[str] | tuple[str, ...] = ()) -> str:
-    return CONTRACT.format(libs=", ".join(libs) if libs else "none")
+# added to the rules when the deployment has a theme whose guide says what is in it (theme.py)
+THEME_RULES = """- A stylesheet is already on every page: the server puts it in when the page is shown. Do not write it out, do
+  not restyle what it styles, and write a <style> of your own only for what it does not have. Build each page
+  from these parts; with them a page is 2 to 5 KB of HTML:
+{guide}"""
+
+
+def contract(libs: list[str] | tuple[str, ...] = (), theme_guide: str = "") -> str:
+    """The rules sent with a canvas task. ``theme_guide``: the parts of the deployment's stylesheet, if it has one."""
+    text = CONTRACT.format(libs=", ".join(libs) if libs else "none")
+    return text + ("\n" + THEME_RULES.format(guide=theme_guide) if theme_guide else "")
 
 
 @dataclass

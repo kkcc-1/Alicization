@@ -10,6 +10,15 @@
 The pages follow the contract a canvas task is given: one self-contained 1280x720 document per page, elements the
 narration talks about carry ``data-step``, elements the user may point at carry ``data-alice-id``. Two of them
 misbehave on purpose: one tries to read the embedding page and to reach the network, one navigates itself away.
+
+``drafts`` are two stages of a page that is still being written, as the built-in page builder sends them
+(``render_draft``): the text breaks off in the middle of a tag, and it carries a script, an event handler and an
+image from the network, none of which may do anything.
+
+``themed`` are pages that build on the built-in theme and carry no CSS of their own (pages 5 and 6, and a draft):
+each writes the colours it ends up with into its title, which is how the probe sees a change of palette from
+outside the sandbox; the second one is higher than the sheet. ``themes`` is the palette registry as the server
+sends it (``canvas.themes``).
 """
 
 from __future__ import annotations
@@ -19,7 +28,8 @@ import json
 import os
 import sys
 
-from alicization.harness.canvas.render import render_page
+from alicization.harness.canvas.render import render_draft, render_page
+from alicization.harness.canvas.theme import load_theme
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "web", "dev", "canvas-probe-data.json")
@@ -93,10 +103,42 @@ def sources() -> dict[str, str]:
     }
 
 
+def draft_sources() -> list[str]:
+    """A page as a model writes it, at two moments: what ``render_draft`` is given."""
+    tell = "parent.postMessage({type:'alice-probe:draft-ran'},'*')"
+    head = (f"<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>暗反应</title><style>{STYLE}</style>"
+            f"<script>{tell}</script></head><body><div class=\"page\"><div class=\"kicker\">光合作用入门 · 5</div>"
+            f"<h1 id=\"draft-h\" onclick=\"{tell}\">暗反应</h1><img src=\"/dev/leak-draft-img\" onerror=\"{tell}\">")
+    return [head + "<p class=\"lead\">发生在叶绿体基质里，用 ATP 和 NADPH 把二氧化碳固定成糖。</p><div cla",
+            head + "<p class=\"lead\">发生在叶绿体基质里，用 ATP 和 NADPH 把二氧化碳固定成糖。</p>"
+            + _cards([("fix", "固定", "二氧化碳接到五碳糖上。"), ("reduce", "还原", "用 ATP 和 NADPH 还原成三碳糖。")])
+            + f"<script>{tell};var half = '<p>"]
+
+
+def themed_sources() -> dict[str, str]:
+    """Pages written for the built-in theme: its class names, no CSS, and the colours in use put into the title."""
+    tell = ("<script>setInterval(function(){var s=getComputedStyle(document.documentElement);document.title="
+            "s.getPropertyValue('--accent').trim()+'|'+s.getPropertyValue('--bg').trim()},100)</script>")
+
+    def page(title: str, body: str) -> str:
+        return (f"<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>{title}</title></head><body>"
+                f"<main class=\"page\"><header class=\"head\"><p class=\"kicker\">配色</p><h1>{title}</h1></header>{body}"
+                f"</main>{tell}</body></html>")
+    kpis = "".join(f"<div class=\"kpi\"><b>{v}</b><span>{k}</span></div>" for k, v in (("新增", "42%"), ("留存", "68%"), ("转化", "4.6%")))
+    cards = "".join(f"<div class=\"card\"><h3>第 {i} 块</h3><p>这一块有两行字。<br>这是第二行。</p></div>" for i in range(1, 7))
+    return {"5:1": page("配色页", f"<div class=\"grid-3\">{kpis}</div>"), "6:1": page("很高的一页", cards)}
+
+
 def build() -> dict:
     pages = {f"{CANVAS_ID}:{k}": render_page(v, token=f"{CANVAS_ID}:{k}") for k, v in sources().items()}
+    theme = load_theme("default")
+    look = {"theme": theme.css, "palette": theme.vars_css}
+    pages.update({f"{CANVAS_ID}:{k}": render_page(v, token=f"{CANVAS_ID}:{k}", **look) for k, v in themed_sources().items()})
     return {"canvas_id": CANVAS_ID, "title": "光合作用入门",
-            "titles": ["光合作用是什么", "光反应", "越权试探", "自己走开的页", "暗反应"], "pages": pages}
+            "titles": ["光合作用是什么", "光反应", "越权试探", "自己走开的页", "暗反应", "配色页", "很高的一页"], "pages": pages,
+            "drafts": [render_draft(t) for t in draft_sources()],
+            "themed_draft": render_draft(themed_sources()["5:1"].split("<div class=\"grid-3\">")[0] + "<div class=\"grid-3\"><div cla", **look),
+            "themes": theme.registry()}
 
 
 def dumps() -> str:

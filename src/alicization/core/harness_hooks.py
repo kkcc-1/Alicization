@@ -115,6 +115,8 @@ class HarnessHooks:
             await self._canvas_push()               # core/canvas_hooks.py
         elif kind == "canvas_view":
             await self._canvas_push_views()
+        elif kind == "canvas_draft":
+            await self._canvas_push_drafts()
 
     # ------------------------------------------------------------------ client actions (web panel)
     async def on_task_stop(self, task_id: str) -> dict[str, Any]:

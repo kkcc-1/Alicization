@@ -140,7 +140,8 @@ class BackendEvent:
     session_id: str | None = None
     job_ref: str | None = None
     # activity
-    kind: Literal["message", "plan", "tool"] | None = None
+    # (draft, writes: of the built-in page builder, with their content in ``extra``; harness/canvas/runner.py)
+    kind: Literal["message", "plan", "tool", "draft", "writes"] | None = None
     text: str | None = None
     tool_call_id: str | None = None
     tool_status: ToolStatus | None = None

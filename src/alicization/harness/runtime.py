@@ -249,6 +249,16 @@ async def _maybe_await(v: Any) -> Any:
     return await v if inspect.isawaitable(v) else v
 
 
+PANEL_ANSWER_S = 300.0                   # how long an answer given on the panel is news to the reply model
+PANEL_ANSWER_MAX = 8                     # ... and how many of them are kept
+PANEL_ANSWER_LINE = {                    # (sentence, "allowed", "denied", between two of them)
+    "ja": ("（ユーザーはさっき画面のボタンで許可の求めに答えた：{items}。この件はもう済んでいる。もう一度尋ねない。"
+           "respond_permission も呼ばない。）", "許可", "拒否", "、"),
+    "zh": ("（用户刚才已经在页面上答复了许可请求：{items}。这些已经处理完，不要再问，也不要为它们调用 "
+           "respond_permission。）", "允许", "拒绝", "、"),
+    "en": ("(The user has just answered on the page: {items}. That is settled: do not ask again and do not call "
+           "respond_permission for it.)", "allowed", "denied", "; "),
+}
 _DENIAL_ABORT = re.compile(r"cancel|reject|denied|declined|not allowed|permission", re.I)
 _USER_ID_BAD = re.compile(r"[^A-Za-z0-9_.@-]+")
 _KEEP_TASKS: set[asyncio.Task[Any]] = set()       # post-close work (memory flush + consolidation) kept alive
@@ -357,6 +367,9 @@ BACKGROUND_AGENTS_DEFAULTS: dict[str, Any] = {
     "announce_permissions": "all",
     "max_active_tasks": 3,         # concurrent active agent tasks cap per owner (0 = unlimited)
     "handoff_recent_turns": 0,     # optional recent user turns prepended to handoff instruction (0 = off)
+    # an allow / deny given on the panel is told to the reply model: respond_permission for that request answers
+    # already_answered, and the next user turn's reminder says so once (off = not_found and no line, as before)
+    "tell_panel_answers": False,
 }
 
 CLIENT_AGENTS_DEFAULTS: dict[str, Any] = {
@@ -375,6 +388,7 @@ def background_agents_config(raw: dict[str, Any] | None) -> dict[str, Any]:
     c["enabled"] = bool(c["enabled"])
     c["require_subscription"] = bool(c["require_subscription"])
     c["strict_asking_mode"] = bool(c["strict_asking_mode"])
+    c["tell_panel_answers"] = bool(c["tell_panel_answers"])
     if c["announce_permissions"] not in ("all", "important"):
         raise ValueError(f"background_agents.announce_permissions must be 'all' or 'important', got {c['announce_permissions']!r}")
     mat = int(c["max_active_tasks"])
@@ -586,6 +600,7 @@ class HarnessRuntime:
                                                on_change=lambda: self._changed("notifications"),
                                                order=sc["order"])
         self.permissions: dict[str, PendingPermission] = {}
+        self._answered: dict[str, dict[str, Any]] = {}       # request_id -> an answer given on the panel
         self._bg: dict[str, asyncio.Task[Any]] = {}          # task_id -> local background work (searches)
         self._spawned: set[asyncio.Task[Any]] = set()
         # Run by close(), in reverse order of registration: tools that hold a connection (the IMAP reader of the
@@ -1088,6 +1103,7 @@ class HarnessRuntime:
                     "reason": "this conversation already wrote memory for another user id"}
         old_uid = self.user_id
         self.user_id = uid
+        self._answered.clear()               # (what one user answered is nothing the next one is told)
         if self.agent_host is not None:
             # I6 + N5: return any undelivered agent results for old_uid, wipe old_uid permissions and notifications
             # from this socket before binding the new user_id so nothing leaks across owners.
@@ -1475,6 +1491,9 @@ class HarnessRuntime:
         about what is on the user's screen. The controller asks for it once the user's words of the turn are
         known and before the reply is written, which is also when a short spoken canvas command acts."""
         out = self._reminder_core(lang, default, turn_id=turn_id, user_text=user_text)
+        told = self._answered_line(lang, turn_id)
+        if told:
+            out = f"{out}\n{told}" if out else told
         cs = self.canvas_session
         if cs is None:
             return out
@@ -2603,6 +2622,16 @@ class HarnessRuntime:
                 self.canvas_session.task_ended(canvas_id)          # also a stop that announces nothing
             self._changed("canvas")
 
+    def on_host_canvas_draft(self, canvas_id: str, draft: dict[str, Any]) -> None:
+        """A page of this user's canvas as far as it is written (the built-in page builder): for the panel."""
+        if self.canvas_on:
+            self.canvas_session.on_draft(canvas_id, draft)
+
+    def on_host_canvas_writes(self, canvas_id: str, files: list[str]) -> None:
+        """Which pages the change that is being carried out brings: for a screen that follows it there."""
+        if self.canvas_on:
+            self.canvas_session.on_writes(canvas_id, files)
+
     def on_canvas_state(self, raw: Any) -> None:
         """``canvas.state`` from the browser: what the user sees, for the next turn's reminder."""
         if self.canvas_session is not None:
@@ -2617,6 +2646,13 @@ class HarnessRuntime:
         if not self.canvas_on:
             return {"boards": []}
         return {"boards": [b.public() for b in self.agent_host.canvas_boards(self.user_id)[:CANVAS_PANEL_MAX]]}
+
+    def canvas_themes(self) -> dict[str, Any] | None:
+        """``canvas.themes``: the palettes pages can be shown in, and the one they come in (None when the canvas is
+        off, has no theme, or has a stylesheet of the deployment's own)."""
+        hub = getattr(self.agent_host, "canvas", None) if self.canvas_on else None
+        theme = getattr(hub, "theme", None)
+        return theme.registry() if theme is not None else None
 
     def on_host_permission(self, hp: Any) -> None:
         """Mirror an AgentTaskHost pending permission into this conversation using runtime monotonic clock."""
@@ -2635,6 +2671,45 @@ class HarnessRuntime:
 
     def on_host_permission_resolved(self, request_id: str, reason: str) -> None:
         self._forget_permission(request_id, reason=reason)
+
+    def on_host_permission_answered(self, request_id: str, decision: str, source: str) -> None:
+        """A person's answer reached the agent (said before the request is forgotten here)."""
+        self._note_answer(request_id, decision, source)
+
+    def _note_answer(self, request_id: str, decision: str, source: str) -> None:
+        """Keep an answer given on the panel: the reply model did not see the click. One given by voice is the
+        reply model's own tool call, which it has the result of."""
+        pp = self.permissions.get(request_id)
+        if pp is None or source != "panel" or not self.background_agents_cfg["tell_panel_answers"]:
+            return
+        self._answered.pop(request_id, None)
+        self._answered[request_id] = {"title": pp.title, "decision": decision, "at": self.clock(), "told": None}
+        while len(self._answered) > PANEL_ANSWER_MAX:
+            self._answered.pop(next(iter(self._answered)))
+
+    def _panel_answers(self) -> dict[str, dict[str, Any]]:
+        now = self.clock()
+        for rid in [r for r, a in self._answered.items() if now - a["at"] > PANEL_ANSWER_S]:
+            del self._answered[rid]
+        return self._answered
+
+    def _answered_line(self, lang: str, turn_id: str | None) -> str | None:
+        """What the user answered on the panel, for the first user turn after it (asked again for that turn: the
+        same line; a later turn: no longer). A turn the system begins carries no such line and uses none up."""
+        if not turn_id:
+            return None
+        news = [a for a in self._panel_answers().values() if a["told"] in (None, turn_id)]
+        if not news:
+            return None
+        from alicization.harness.backends import describe as _desc
+        sentence, yes, no, sep = PANEL_ANSWER_LINE.get(lang) or PANEL_ANSWER_LINE["ja"]
+        items = []
+        for a in news:
+            a["told"] = turn_id
+            what = _desc.one_line(_desc.redact(a["title"] or ""))[:60]
+            items.append(f"{yes if a['decision'] == 'allow' else no}「{what}」" if what else
+                         (yes if a["decision"] == "allow" else no))
+        return sentence.format(items=sep.join(items))
 
     async def stop_task(self, task_id: str, source: str) -> dict[str, Any]:
         t = self.ledger.get(task_id)
@@ -2693,6 +2768,11 @@ class HarnessRuntime:
             return {"status": "invalid", "request_id": request_id, "error": "decision must be allow or deny"}
         pp = self.permissions.get(request_id)
         if pp is None:
+            done = self._panel_answers().get(request_id)
+            if done is not None:
+                return {"status": "already_answered", "request_id": request_id, "decision": done["decision"],
+                        "answered_by": "panel",
+                        "note": "the user answered this one on the page; nothing is left to do, do not ask again"}
             return {"status": "not_found", "request_id": request_id,
                     "pending": list(self.permissions) or None}
         if source == "voice":
@@ -2720,6 +2800,8 @@ class HarnessRuntime:
         except Exception as e:  # noqa: BLE001
             return {"status": "error", "request_id": request_id, "error": f"{type(e).__name__}: {e}"[:200]}
         status = _attr(res, "status", "delivered")
+        if status == "delivered":
+            self._note_answer(request_id, decision, source)
         if status == "delivered" and decision == "deny" and pp.task_id:
             # Some agents (codex-acp) abort the whole turn when a request is rejected; that abort is the user's
             # choice, not a failure (see _on_backend_event, turn_error).
@@ -3115,7 +3197,8 @@ def build_agent_host(cfg: HarnessConfig | dict[str, Any] | None) -> tuple[Any, A
         if runner_ready(cv["runner"]):
             # the page builder inside this server: one more backend, which new canvases get unless an agent is named
             from alicization.harness.canvas.runner import CanvasRunnerBackend
-            builder = CanvasRunnerBackend(cv["runner"], libs=sorted(hub.libs), max_pages=cv["max_pages"])
+            builder = CanvasRunnerBackend(cv["runner"], libs=sorted(hub.libs), max_pages=cv["max_pages"],
+                                          theme=hub.theme)
             if bg["require_subscription"] and builder.is_api_key_billing():
                 log.warning("controller.harness.canvas.runner calls its model with an API key, which "
                             "background_agents.require_subscription rules out: pages are made by the background "

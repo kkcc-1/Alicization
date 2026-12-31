@@ -20,6 +20,7 @@ from alicization.harness.canvas import canvas_config
 from alicization.harness.canvas.artifacts import CanvasStore, CanvasWatcher, Scan, contract, path_part, scoped_write
 from alicization.harness.canvas.board import Board, Page
 from alicization.harness.canvas.render import render_page
+from alicization.harness.canvas.theme import load_theme
 
 log = logging.getLogger("harness.canvas")
 
@@ -74,6 +75,8 @@ class CanvasHub:
         self._scan_locks: dict[tuple[str, str], threading.Lock] = {}
         self._scans: dict[tuple[str, str], list[Scan]] = {}
         self._loaded: set[str] = set()
+        # the stylesheet every page gets, if the deployment names one (read once; a bad one stops the start)
+        self.theme = load_theme(self.cfg["theme_css"], self.cfg["theme_guide"], self.cfg["theme_palette"])
         self.libs: dict[str, str] = {}
         if libs_dir and os.path.isdir(libs_dir):
             for name in sorted(os.listdir(libs_dir)):
@@ -170,7 +173,7 @@ class CanvasHub:
         return None
 
     def contract(self) -> str:
-        return contract(sorted(self.libs))
+        return contract(sorted(self.libs), self.theme.guide if self.theme is not None else "")
 
     # ------------------------------------------------------------------ pages
     def _scan_lock(self, key: tuple[str, str]) -> threading.Lock:
@@ -243,7 +246,10 @@ class CanvasHub:
         data = self.store.get(owner, canvas_id, p.digest)
         if data is None:
             return None
-        return render_page(data, token=f"{canvas_id}:{p.page_id}:{p.rev}", libs=self.libs), p.rev, p.page_id
+        t = self.theme
+        return (render_page(data, token=f"{canvas_id}:{p.page_id}:{p.rev}", libs=self.libs,
+                            theme=t.css if t is not None else None, palette=t.vars_css if t is not None else None),
+                p.rev, p.page_id)
 
     def delete_page(self, owner: str, canvas_id: str, index: int) -> Page | None:
         """The user removed a page (0-based). The file is left alone; the board never lists it again."""

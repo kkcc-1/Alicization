@@ -1,0 +1,15 @@
+<main class="page"> ... </main>   the whole 1280x720 page; its children stack top to bottom and the last one takes the room that is left
+<header class="head"><p class="kicker">small label</p><h1>Title</h1><p class="lead">One sentence.</p></header>   about 120 px high
+<section class="grid-3"> ... </section>   blocks side by side in equal columns; also grid-2, grid-4
+<section class="stack"><p class="label">caption</p> one block </section>   a caption over a block (as a grid cell or by itself)
+<div class="card"><h3>Name</h3><p>A line or two.</p></div>   "card accent" for the one that matters most
+<div class="kpi"><b>42%</b><span>what it measures</span><small>context</small></div>   one big number; a row of them: a grid-3 of kpi, about 130 px high
+<div class="bar-chart"><div class="bar" style="--v:72"><span>Label</span><i></i><b>72%</b></div> ... </div>   --v is 0 to 100; 3 to 6 bars, about 40 px each
+<div class="seg-bar"><span style="--v:45">A 45%</span><span style="--v:30">B 30%</span> ... </div>   parts of a whole, 64 px high
+<ol class="flow"><li><b>Step</b><span>what happens</span></li> ... </ol>   3 to 5 steps left to right, numbered by the stylesheet
+<table class="tbl"><thead><tr><th>Name</th><th class="num">Value</th></tr></thead><tbody><tr><td>...</td><td class="num">12</td></tr></tbody></table>   at most 5 rows of about 44 px; in half a page at most 4 columns
+<p class="banner">The one thing to remember.</p>   also "banner good", "banner warn"
+<ul class="points"><li>Short point</li> ... </ul>   3 to 5 points
+<figure class="viz"><svg viewBox="0 0 1100 400"> ... </svg><figcaption>caption</figcaption></figure>   a drawing of your own; this viewBox fills the page's width, in half a page use 0 0 540 400
+Inline: <span class="up">+12%</span> <span class="down">-3%</span> <span class="flat">0</span> <span class="tag">label</span>. Colours come from variables the user can switch, so never write a colour value: var(--s1) ... var(--s8) for series, var(--ink), var(--ink-muted), var(--border), var(--accent), var(--accent-2), var(--accent-soft), var(--surface), var(--bg).
+Room: nothing scrolls and below the heading there are about 520 px. One block fills them well. Two things: a grid-2. Three things: a row on top (a grid-3 of kpi or cards) and under it a grid-2 of two stacks (a chart and a table). Do not stack three blocks under each other, and do not change the stylesheet's sizes to squeeze more in: say less.

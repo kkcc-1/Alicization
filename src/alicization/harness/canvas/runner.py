@@ -17,8 +17,18 @@ the model is asked what the wish changes: pages not written yet take their new t
 and of the pages already written only the ones the wish is about are written again. The others keep their bytes.
 A turn on a canvas that already has pages works the same way: its instruction is the wish.
 
+A page nobody has seen yet is read from the model while it is written, and what there is of it goes out as a
+draft for the user's screen (``runner.stream``, on unless switched off): an event of the turn, never a file, and
+never anything that can run (``render.render_draft``). The page itself is still the file, once it is whole.
+
+After the page list was looked at for a request, the turn says which files that request brings (an ``activity``
+of kind ``writes``): a screen that is to follow the request there needs to know before the first of them is done.
+
 A page's file name is given once and never to another page: the board remembers by file name which pages the
 user removed, and the file of a page that left the deck may still be in the directory.
+
+With a theme (``theme.py``) the pages are written for the deployment's stylesheet: the page prompt lists its parts
+and asks for plain HTML that uses them, and the list of pages names no colours of its own.
 
 The model endpoint is OpenAI-compatible (``harness/llm.py``); nothing here imports a model or the controller.
 """
@@ -43,7 +53,8 @@ from alicization.harness.backends.types import (BackendCapabilities, BackendEven
 from alicization.harness.canvas import THINKING_OFF
 from alicization.harness.canvas.artifacts import MANIFEST, MANIFEST_BYTES, _safe_name, read_plain
 from alicization.harness.canvas.board import normalize_notes
-from alicization.harness.llm import ChatClient, LLMConfig, parse_json
+from alicization.harness.canvas.render import render_draft
+from alicization.harness.llm import ChatClient, LLMConfig, LLMStreamError, parse_json
 
 log = logging.getLogger(__name__)
 
@@ -54,19 +65,42 @@ PAGE_TOKENS = 8000                       # a page is longer than a chat answer (
 PAGE_TIMEOUT_S = 180.0                   # ... and takes longer (used unless llm.timeout_s is set)
 KEEP_CHARS = 60_000                      # how much of a page's present content is shown to the model that changes it
 BRIEF_CHARS = 4000                       # how much of the first request is kept with the deck
+DRAFT_EVERY_S = 0.25                     # a page that is being written is shown again no sooner than this
 _PAGE_NO = re.compile(r"^page-(\d+)\.html$")
 _OPEN = re.compile(r"<!doctype\s+html|<html[\s>]", re.I)
 _CLOSE = re.compile(r"</html\s*>", re.I)
+_KANA = re.compile(r"[\u3040-\u30ff]")
+_HAN = re.compile(r"[\u4e00-\u9fff]")
+# what a turn says it did, in the language of the pages (the task list shows it, the reply model retells it)
+SUMMARY = {
+    "en": {"made": '{n} page(s) of "{deck}" written: {titles}.', "none": 'Nothing in "{deck}" was written.',
+           "same": 'Nothing in "{deck}" had to change.', "gone": " {n} taken out of the deck.",
+           "moved": " The pages were put in a new order.", "sep": "; "},
+    "zh": {"made": "《{deck}》写好 {n} 页：{titles}。", "none": "《{deck}》没有新写的页。",
+           "same": "《{deck}》不需要改动。", "gone": "删掉了 {n} 页。", "moved": "页面顺序已调整。", "sep": "；"},
+    "ja": {"made": "「{deck}」の {n} ページを書いた：{titles}。", "none": "「{deck}」で新しく書いたページはない。",
+           "same": "「{deck}」は変えるところがなかった。", "gone": "{n} ページを外した。", "moved": "ページの順番を入れ替えた。",
+           "sep": "、"},
+}
 
 PLAN_SYSTEM = """\
-You plan a short deck of pages that a voice assistant shows to its user while talking. Answer with one JSON object
-and nothing else:
-{{"title": "...", "style": "...", "pages": [{{"title": "...", "notes": ["...", "..."]}}]}}
-- 3 to 6 pages unless the request names a number (never more than {max_pages}).
+You plan the pages that a voice assistant shows to its user while talking. Answer with one JSON object and nothing
+else, with its keys in this order:
+{{"count": 1, "title": "...", "style": "...", "pages": [{{"title": "...", "notes": ["...", "..."]}}]}}
+- "count": how many pages there will be. Decide it first:
+  * the request names a number of pages ("three pages", "a picture", "one diagram"): that number;
+  * it names none, but asks in so many words for a deck, slides, a course or a presentation: 3 to 5;
+  * anything else: 1. "Tell me about X", "show me X", "explain how X works", "list X" are all 1: ONE page that
+    shows the whole thing, its steps or items side by side. The user sees it at once and asks for the next page
+    when they want one.
+- "pages": exactly "count" entries, never more than {max_pages} pages.
 - "notes": 2 to 4 entries per page. Each entry is what a presenter says about one thing on the page, in one or two
   short spoken sentences, in the order it is said.
-- "style": one or two sentences every page follows: colours (hex), type, the layout motif.
+- "style": {style}
 - Titles and notes in the language of the request."""
+PLAN_STYLE = "one or two sentences every page follows: colours (hex), type, the layout motif."
+PLAN_STYLE_THEMED = ("one sentence on the layout motif every page follows. Colours and type are fixed by a stylesheet "
+                     "that is already on every page: name none.")
 
 REPLAN_SYSTEM = """\
 A deck of pages is shown live to a user, who now asks for something. Decide what that changes. Answer with one
@@ -84,14 +118,32 @@ JSON object and nothing else:
 PAGE_SYSTEM = """\
 You write ONE page of a deck as a single self-contained HTML document. Answer with the document only: it starts
 with <!doctype html> and ends with </html>. No Markdown fence, no commentary.
-- Design size 1280x720 (16:9); it is not scrolled while presented; responsive down to 360 px wide. Inline CSS and
-  JS only.
+- Design size 1280x720 (16:9); it is not scrolled while presented{fit}. Inline CSS and JS only.
 - No external URLs of any kind (no CDN scripts, fonts, images or fetch): the page runs in a sandbox with no
   network. Draw with HTML / CSS / inline SVG / canvas. For a chart library write exactly
   <script data-alice-lib="NAME"></script> (available: {libs}) and use its global afterwards.
 - The presenter talks through the notes one entry at a time. Mark the element entry N is about with data-step="N"
-  (1-based, one step per entry), and give any element the user may point at a short data-alice-id="slug".
+  (1-based, one step per entry), and give any element the user may point at a short data-alice-id="slug". The
+  canvas marks the element that is being talked about by itself: write no reveal of your own, and never dim,
+  fade or hide a part that is not being talked about.
+{look}
 - Text on the page in the language of the notes."""
+# how a page looks and how long it is: written out by the page itself ...
+PAGE_FIT = "; responsive down to 360 px wide"
+PAGE_LOOK = """\
+- Keep the page light: a heading and ONE visual that fills the page (a drawing, a diagram, a chart, a few cards or
+  a short list) with few words. About 3 to 6 KB of HTML, never more than 10 KB.
+- The user watches the page while it is written: a short <style> first, then the body from top to bottom in the
+  order it is read; a script, if the page needs one at all, last in the body."""
+# ... or built on the deployment's stylesheet (theme.py), which the server puts into every page it shows
+PAGE_LOOK_THEMED = """\
+- A stylesheet is already on the page: the server puts it in when the page is shown. Do not write it out and do
+  not restyle what it styles; a <style> of your own only for what it does not have. Build the page from its parts:
+{guide}
+- Keep the page light: a heading and ONE block that takes the rest of the page (cards, a chart, a flow, a table or
+  a drawing) with few words. With the stylesheet that is 2 to 5 KB of HTML, never more than 8 KB.
+- The user watches the page while it is written: the body from top to bottom in the order it is read; a script,
+  if the page needs one at all, last in the body."""
 
 
 @dataclass
@@ -125,6 +177,14 @@ def brief_of(text: str) -> str:
         return text.strip()
     _, more, added = rest.partition("\n\n[Canvas] ")
     return (head.strip() + ("\n\n" + added.strip() if more else "")).strip()
+
+
+def deck_lang(deck: dict[str, Any]) -> str:
+    """The language a deck is written in, for the sentence said about it afterwards: "ja" with kana among its
+    titles and notes, "zh" with Chinese characters and no kana, else "en"."""
+    text = " ".join([deck.get("title") or ""] + [p.get("title") or "" for p in deck["pages"]]
+                    + [n for p in deck["pages"] for n in p.get("notes") or []])
+    return "ja" if _KANA.search(text) else "zh" if _HAN.search(text) else "en"
 
 
 def _page_no(name: Any) -> int:
@@ -194,7 +254,7 @@ class CanvasRunnerBackend:
     canvas_only = True                   # it makes pages and nothing else: the host gives it no other task
 
     def __init__(self, runner_cfg: dict[str, Any], *, libs: list[str] | tuple[str, ...] = (),
-                 max_pages: int = MAX_PAGES, transport: Any = None):
+                 max_pages: int = MAX_PAGES, transport: Any = None, theme: Any = None):
         self.max_pages = max(1, min(MAX_PAGES, int(max_pages)))
         raw = runner_cfg["llm"]
         base = LLMConfig.from_dict(raw)
@@ -204,6 +264,13 @@ class CanvasRunnerBackend:
         cfg = dataclasses.replace(base, extra_body={**(base.extra_body or {}), **more})
         self.client = ChatClient(cfg, transport=transport, background=True)
         self.concurrency = max(1, int(runner_cfg.get("concurrency", 3)))
+        self.stream = bool(runner_cfg.get("stream", True))
+        # the deployment's stylesheet (theme.Theme): put into drafts as it is into pages; pages are written for it
+        # when it comes with a guide to its parts
+        self.theme_css: str | None = getattr(theme, "css", None) or None
+        self.theme_vars: str | None = (getattr(theme, "vars_css", "") or None) if self.theme_css else None
+        self.theme_guide: str = (getattr(theme, "guide", "") or "") if self.theme_css else ""
+        self._drafts = itertools.count(1)            # drafts are numbered across pages and turns: a later one is newer
         given = raw if isinstance(raw, dict) else {}
         self._page_kw: dict[str, Any] = {} if "max_tokens" in given else {"max_tokens": PAGE_TOKENS}
         self._page_timeout = None if "timeout_s" in given else PAGE_TIMEOUT_S
@@ -336,6 +403,8 @@ class CanvasRunnerBackend:
                     self._put(job, d, MANIFEST, _manifest_json(deck))
                     listed = [p["file"] for p in deck["pages"]]
                     todo = [f for f in listed if f in todo or f in again]
+                    # the pages this request brings (new ones, written ones it changes), in the deck's order
+                    self._emit(s, "activity", job, kind="writes", extra={"files": [f for f in listed if f in again]})
                 if not todo:
                     if s.inbox:
                         continue                     # (it came while the model was asked about the one before)
@@ -348,13 +417,13 @@ class CanvasRunnerBackend:
             gone = len([f for f in before if f not in listed])
             titles = [p["title"] for p in deck["pages"] if p["file"] in made and p["title"]]
             moved = [f for f in before if f in listed] != [f for f in listed if f in before]
-            summary = f'{len(made)} page(s) of "{deck["title"]}" written: ' + "; ".join(titles[:8]) + "." if made \
-                else f'Nothing in "{deck["title"]}" was written.' if gone or moved \
-                else f'Nothing in "{deck["title"]}" had to change.'
+            words = SUMMARY[deck_lang(deck)]
+            summary = words["made"].format(n=len(made), deck=deck["title"], titles=words["sep"].join(titles[:8])) \
+                if made else words["none" if gone or moved else "same"].format(deck=deck["title"])
             if gone:
-                summary += f" {gone} taken out of the deck."     # (what the user is told must not say "no change")
+                summary += words["gone"].format(n=gone)          # (what the user is told must not say "no change")
             if moved:
-                summary += " The pages were put in a new order."
+                summary += words["moved"]
             if s.job is job:
                 s.job = None
                 self._emit(s, "turn_complete", job, stop_reason="end_turn", summary=summary)
@@ -368,12 +437,16 @@ class CanvasRunnerBackend:
                 self._emit(s, "turn_error", job, error=f"{type(exc).__name__}: {exc}"[:300])
 
     async def _plan(self, brief: str, directory: str) -> dict[str, Any]:
-        r = await self.client.achat([{"role": "system", "content": PLAN_SYSTEM.format(max_pages=self.max_pages)},
-                                     {"role": "user", "content": brief}], json_mode=True)
+        system = PLAN_SYSTEM.format(max_pages=self.max_pages, style=PLAN_STYLE_THEMED if self.theme_guide else PLAN_STYLE)
+        r = await self.client.achat([{"role": "system", "content": system}, {"role": "user", "content": brief}],
+                                    json_mode=True)
         d = parse_json(r.text)
         rows = _page_rows(d)[:self.max_pages]
         if not rows:
             raise ValueError("the page list came back empty")
+        count = d.get("count") if isinstance(d, dict) else None
+        if isinstance(count, int) and not isinstance(count, bool) and 1 <= count < len(rows):
+            rows = rows[:count]                      # it said how many, then listed more: what it said holds
         first = next_page_no(directory)              # (1, unless the directory holds pages no deck tells of)
         pages = [{"file": f"page-{first + i}.html", "title": str(p.get("title") or f"Page {i + 1}")[:80],
                   "notes": normalize_notes(p.get("notes"))} for i, p in enumerate(rows)]
@@ -442,7 +515,7 @@ class CanvasRunnerBackend:
                     page = queue.popleft()
                     msgs = self._page_messages(deck, page, job.requests, s.info.cwd, page["file"] in job.rewrite)
                     loop.call_soon(first_out.set)    # (once this request is on its way)
-                    r = await self.client.achat(msgs, timeout_s=self._page_timeout, **self._page_kw)
+                    r = await self._ask_page(s, job, page, msgs)
                     path = self._put(job, s.info.cwd, page["file"], page_html(r.text, r.finish_reason).encode("utf-8"))
                     self._emit(s, "activity", job, kind="tool", tool_status="completed",
                                text=f'page {deck["pages"].index(page) + 1}: {page["title"]}',
@@ -459,6 +532,37 @@ class CanvasRunnerBackend:
             await asyncio.gather(*tasks, return_exceptions=True)
             raise
         return [p["file"] for p in queue]
+
+    async def _ask_page(self, s: _Session, job: _Job, page: dict[str, Any], msgs: list[dict[str, Any]]) -> Any:
+        """The model's answer for one page. A page nobody has seen yet is read while it is written, and what
+        there is of it goes out as a draft, no more often than every ``DRAFT_EVERY_S``. A page that has a file
+        already is on the user's screen and stays as it is until the new one is whole: it is asked for in one
+        piece. So is a page whose stream breaks off (asked for once more; the turn goes on). An error status or
+        a timeout ends the turn as it does without a stream."""
+        ask = dict(timeout_s=self._page_timeout, **self._page_kw)
+        if not self.stream or os.path.lexists(os.path.join(s.info.cwd, page["file"])):
+            return await self.client.achat(msgs, **ask)
+        loop = asyncio.get_running_loop()
+        parts: list[str] = []
+        sent = {"at": loop.time() - DRAFT_EVERY_S, "doc": ""}
+
+        def piece(text: str) -> None:
+            parts.append(text)
+            now = loop.time()
+            if now - sent["at"] < DRAFT_EVERY_S or job.cancelled:
+                return
+            doc = render_draft("".join(parts), theme=self.theme_css, palette=self.theme_vars)
+            if doc is None or doc == sent["doc"]:
+                return
+            sent.update(at=now, doc=doc)
+            self._emit(s, "activity", job, kind="draft",
+                       extra={"file": page["file"], "seq": next(self._drafts), "html": doc})
+
+        try:
+            return await self.client.astream(msgs, on_text=piece, **ask)
+        except LLMStreamError as exc:
+            log.info("canvas runner: %s could not be read while written (%s); asked for in one piece", page["file"], exc)
+            return await self.client.achat(msgs, **ask)
 
     def _page_messages(self, deck: dict[str, Any], page: dict[str, Any], requests: list[str], directory: str,
                        rewrite: bool = False) -> list[dict[str, Any]]:
@@ -482,8 +586,10 @@ class CanvasRunnerBackend:
             now = raw.decode("utf-8", "replace") if raw else ""
             if now and len(now) <= KEEP_CHARS:
                 parts.append("The page as it is now. Change only what the request is about and keep the rest:\n" + now)
-        return [{"role": "system", "content": PAGE_SYSTEM.format(libs=self.libs)},
-                {"role": "user", "content": "\n\n".join(parts)}]
+        themed = bool(self.theme_guide)
+        system = PAGE_SYSTEM.format(libs=self.libs, fit="" if themed else PAGE_FIT,
+                                    look=PAGE_LOOK_THEMED.format(guide=self.theme_guide) if themed else PAGE_LOOK)
+        return [{"role": "system", "content": system}, {"role": "user", "content": "\n\n".join(parts)}]
 
     _seq = itertools.count(1)
 
@@ -532,4 +638,4 @@ class _Stream:
         return ev
 
 
-__all__ = ["CanvasRunnerBackend", "NAME", "brief_of", "next_page_no", "page_html", "read_manifest"]
+__all__ = ["CanvasRunnerBackend", "NAME", "brief_of", "deck_lang", "next_page_no", "page_html", "read_manifest"]

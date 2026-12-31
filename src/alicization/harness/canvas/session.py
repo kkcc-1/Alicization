@@ -13,6 +13,10 @@ Two kinds of spoken command:
 
 The floor (who is speaking, since when) is read through the object the controller puts into ``floor``; without
 one, nothing that needs timing is done.
+
+Two more things pass through here on their way to the panel and are nothing the reply model reads: drafts of pages
+that are being written (``on_draft``), and the one page turn that follows a change request to the page it brought
+(``follow``).
 """
 
 from __future__ import annotations
@@ -42,6 +46,7 @@ _TURNS_KEPT = 64
 # An announcement of the canvas's own that nobody heard because its reply failed or came without a sound is tried
 # again after this long, twice as long each time in a row, and no longer than the second
 RETRY_S = (5.0, 60.0)
+FOLLOW_S = 120.0                    # the page a change request brings is turned to if it is done within this long
 
 
 def stop_word(text: str) -> tuple[str, str] | None:
@@ -77,6 +82,9 @@ class CanvasSession:
         self._tool_holds: OrderedDict[str, None] = OrderedDict()
         self.events: list[dict[str, Any]] = []       # what commands did (newest last, bounded): for the session log
         self.announcer = ProgressAnnouncer(cfg["progress"])
+        # pages that are being written, as far as they have come and not sent to the panel yet: the newest of each
+        self._drafts: dict[tuple[str, str], dict[str, Any]] = {}
+        self._follow: dict[str, Any] | None = None   # the change request whose page the screen is to turn to
 
     def reset(self) -> None:
         """Another user from here on: nothing known about the previous one's screen or requests may stay."""
@@ -86,6 +94,8 @@ class CanvasSession:
         self._view_seq = 0
         self._views.clear(), self._turns.clear(), self._pending.clear(), self._after.clear(), self.events.clear()
         self._stops.clear(), self._tool_holds.clear()
+        self._drafts.clear()
+        self._follow = None
         self.lecture.reset()
         self._beat = None
         self._faults, self._retry_at = 0, 0.0
@@ -138,6 +148,8 @@ class CanvasSession:
             # browser goes where it was sent and reports again). Only that the user is there counts.
             return False
         self.state = s
+        if turned:
+            self._follow = None                      # they went somewhere themselves: that is where they are
         if turned and s["canvas_id"] and s["canvas_id"] == self.lecture.canvas_id and isinstance(s.get("page"), int):
             # they turned the page themselves (a click on a page, or a page the panel opened at, is no turn)
             if self.lecture.jump(self._board(s["canvas_id"]), s["page"]):
@@ -150,6 +162,7 @@ class CanvasSession:
         action = raw.get("action") if isinstance(raw, dict) else None
         self._touched()
         if action == "close":
+            self._follow = None                      # (put away by hand: nothing brings it back but the user)
             if self.state is not None:
                 self.state["visible"] = False
             self._end_lecture()                      # (a walkthrough would open it again with its next point)
@@ -166,6 +179,7 @@ class CanvasSession:
               visible: bool | None = None) -> None:
         # counted, and the browser says in each report which one it had got by then (``on_state``)
         self._view_seq += 1
+        self._follow = None                          # the screen was sent somewhere: a page awaited pulls it no more
         ev: dict[str, Any] = {"canvas_id": b.canvas_id, "reason": reason, "seq": self._view_seq}
         if page is not None:
             ev["page"] = page
@@ -190,6 +204,59 @@ class CanvasSession:
     def drain_views(self) -> list[dict[str, Any]]:
         out, self._views = self._views, []
         return out
+
+    # ------------------------------------------------------------------ a page while it is written
+    def on_draft(self, canvas_id: str, draft: dict[str, Any]) -> None:
+        """A page of this user's canvas as far as the built-in page builder has written it: a document that
+        can do nothing (``render.render_draft``), for the panel. Only the newest of a page waits here, and only
+        until it is sent: it is on no board, in no file, and the reply model never hears of it."""
+        self._drafts[(canvas_id, str(draft.get("id")))] = {"canvas_id": canvas_id, **draft}
+        self.rt._changed("canvas_draft")
+
+    def drain_drafts(self) -> list[dict[str, Any]]:
+        out, self._drafts = list(self._drafts.values()), {}
+        return out
+
+    # ------------------------------------------------------------------ the page a request brings
+    def follow(self, canvas_id: str) -> None:
+        """The user has just asked for a change to this canvas. When the page that brings is done, the panel
+        turns to it once: the first page (in the deck's order) the request adds or writes again. Not when the
+        page they are on is itself among those (they see it change where they are), not while a walkthrough of
+        the canvas is going on, and not once the screen went elsewhere in the meantime (a page turn, a command,
+        the panel closed). Which pages a request brings is known when the built-in page builder says so
+        (``on_writes``); of an agent that writes the files itself only a new page can be told from the rest."""
+        b = self._board(canvas_id)
+        if b is not None:
+            self._follow = {"canvas_id": canvas_id, "had": {p.page_id: p.rev for p in b.pages}, "files": None,
+                            "until": self.rt.clock() + FOLLOW_S}
+
+    def on_writes(self, canvas_id: str, files: list[str]) -> None:
+        f = self._follow
+        if f is not None and f["canvas_id"] == canvas_id and f["files"] is None:
+            f["files"] = list(files)
+
+    def _follow_tick(self) -> None:
+        f = self._follow
+        if f is None:
+            return
+        b = self._board(f["canvas_id"])
+        if b is None or self.rt.clock() > f["until"] or (self.lecture.canvas_id == b.canvas_id and self.lecture.active()):
+            self._follow = None
+            return
+        s = self.state
+        on = b.pages[self._page_index(b)] if b.pages and s and s.get("canvas_id") == b.canvas_id else None
+        if f["files"] is None:
+            target = next((p for p in b.pages if p.page_id not in f["had"]), None)
+        elif not f["files"] or (on is not None and on.file in f["files"]):
+            self._follow = None                      # nothing to turn to, or it happens where they are looking
+            return
+        else:
+            target = next((p for p in b.pages if p.file in f["files"]), None)
+        if target is None or not target.ready or target.rev <= f["had"].get(target.page_id, 0):
+            return                                   # not there yet
+        if on is None or on.page_id != target.page_id:
+            self._view(b, page=target.index, reason="follow", visible=True)
+        self._follow = None
 
     # ------------------------------------------------------------------ acting
     def control(self, action: str, page: int | None = None, *, reason: str = "tool") -> dict[str, Any]:
@@ -518,6 +585,7 @@ class CanvasSession:
         over (returns what ran); lets the announcer see the boards."""
         if self.floor is not None:
             self.announcer.observe(self._host.canvas_boards(self.rt.user_id), self.floor.now())
+        self._follow_tick()
         if not self._pending or self.floor is None:
             return []
         hold_s = self.cfg["commands"]["write_hold_ms"] / 1000.0

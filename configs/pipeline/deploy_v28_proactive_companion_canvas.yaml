@@ -58,6 +58,16 @@ controller:
         auto_resume: true          # false = ask once whether to go on
         revision_wait_s: 20.0      # after a change request: how long the page being told is waited for
 
+      # The look of the pages. theme_css: default puts the built-in stylesheet into every page the browser gets
+      # (the stored page stays as written) and tells the page writer its class names, so a page is a few KB of
+      # plain HTML and no base CSS: that is most of what makes a page come quickly. The built-in stylesheet takes
+      # its colours from a palette; theme_palette (category/id, see harness/canvas/palettes.py) is the one pages
+      # come in, and the user can pick another in the panel at any time, also for pages that are already there.
+      # A stylesheet of your own: the absolute path of a .css file in theme_css and of a text file with its
+      # class names in theme_guide (no palettes then). "off" in theme_css: pages bring all their CSS themselves.
+      theme_css: ${ALICIZATION_CANVAS_THEME_CSS:-default}
+      theme_guide: ${ALICIZATION_CANVAS_THEME_GUIDE:-}
+      theme_palette: ${ALICIZATION_CANVAS_THEME_PALETTE:-}
       # The page builder inside the server (backend "canvas_runner"): asks a chat model for the pages directly,
       # several at a time and with thinking off, instead of handing the canvas to Claude Code / Codex. Off here.
       # To use it, name an OpenAI-compatible endpoint, e.g.

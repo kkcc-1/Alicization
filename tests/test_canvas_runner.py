@@ -125,7 +125,7 @@ def test_the_page_list_first_then_pages_side_by_side_the_first_page_first(tmp_pa
         evs = await _events(be, sess)
         assert [e.type for e in evs] == ["turn_started"] + ["activity"] * 4 + ["turn_complete"]
         assert all(e.kind == "tool" and e.tool_status == "completed" and e.details.tool_kind == "edit" for e in evs[1:5])
-        assert "4 page(s)" in evs[-1].summary and evs[-1].job_ref == r.job_ref and not be.is_busy(sess)
+        assert "写好 4 页" in evs[-1].summary and evs[-1].job_ref == r.job_ref and not be.is_busy(sess)
         assert ep.peak == 2 and sorted(ep.kinds()[1:]) == [f"page-{i}" for i in range(1, 5)]
         assert _files(tmp_path) == ["manifest.json"] + [f"page-{i}.html" for i in range(1, 5)]
 
@@ -233,7 +233,7 @@ def test_a_change_request_is_read_before_the_next_page_is_begun(tmp_path):
         for kind in ("page-2", "page-3", "page-4"):      # (numbered by where the page is in the deck now)
             assert "标题用蓝色，不讲暗反应，加一页应用" in ep.asked(kind) and "blue titles" in ep.asked(kind)
         assert "<h1 data-step='1'>光反应（蓝）</h1>" in _read(tmp_path, "page-2.html")
-        assert "4 page(s)" in evs[-1].summary                    # page 1, then 2, 4 and 5
+        assert "写好 4 页" in evs[-1].summary                    # page 1, then 2, 4 and 5
 
         # a later turn on the same pages: its instruction is the wish. Only the page it is about is written again
         before = {n: _read(tmp_path, n) for n in _files(tmp_path)}
@@ -242,7 +242,7 @@ def test_a_change_request_is_read_before_the_next_page_is_begun(tmp_path):
         ep.replan = lambda deck: {**deck, "pages": [{**p, "change": p["file"] == "page-2.html"} for p in deck["pages"]]}
         wish = "[Canvas] The user asked for a change to the pages in this directory.\nWhat the user asked: 第二页字再大一点"
         _, evs = await _turn(be, sess.id, wish)
-        assert ep.kinds() == ["replan", "page-2"] and "1 page(s)" in evs[-1].summary
+        assert ep.kinds() == ["replan", "page-2"] and "写好 1 页" in evs[-1].summary
         assert "第二页字再大一点" in ep.asked("replan") and "第二页字再大一点" in ep.asked("page-2")
         assert "The page as it is now" in ep.asked("page-2") and "<p data-step='2'>v1</p>" in ep.asked("page-2")
         after = {n: _read(tmp_path, n) for n in _files(tmp_path)}
@@ -253,7 +253,7 @@ def test_a_change_request_is_read_before_the_next_page_is_begun(tmp_path):
         ep.calls.clear()
         ep.replan = lambda deck: deck
         _, evs = await _turn(be, sess, wish)
-        assert ep.kinds() == ["replan"] and evs[-1].type == "turn_complete" and "had to change" in evs[-1].summary
+        assert ep.kinds() == ["replan"] and evs[-1].type == "turn_complete" and "不需要改动" in evs[-1].summary
         assert {n: _read(tmp_path, n) for n in _files(tmp_path)}.pop("page-1.html") == before["page-1.html"]
 
         # ... and one that only puts the pages in another order says so: the list was changed, no page written
@@ -262,8 +262,8 @@ def test_a_change_request_is_read_before_the_next_page_is_begun(tmp_path):
         written = {n: _read(tmp_path, n) for n in order}
         ep.replan = lambda deck: {**deck, "pages": deck["pages"][::-1]}
         _, evs = await _turn(be, sess, "[Canvas] What the user asked: 把顺序倒过来")
-        assert ep.kinds() == ["replan"] and "had to change" not in evs[-1].summary
-        assert evs[-1].summary.endswith("was written. The pages were put in a new order.")
+        assert ep.kinds() == ["replan"] and "不需要改动" not in evs[-1].summary
+        assert evs[-1].summary.endswith("没有新写的页。页面顺序已调整。")
         assert [p["file"] for p in read_manifest(str(tmp_path))["pages"]] == order[::-1] != order
         assert {n: _read(tmp_path, n) for n in order} == written                          # no page was touched
         _, evs = await _turn(be, sess, "[Canvas] What the user asked: 再倒回来")
@@ -274,8 +274,8 @@ def test_a_change_request_is_read_before_the_next_page_is_begun(tmp_path):
         ep.calls.clear()
         ep.replan = lambda deck: {**deck, "pages": deck["pages"][:-1]}
         _, evs = await _turn(be, sess, "[Canvas] What the user asked: 不要最后一页")
-        assert ep.kinds() == ["replan"] and "had to change" not in evs[-1].summary
-        assert evs[-1].summary.endswith("was written. 1 taken out of the deck.")
+        assert ep.kinds() == ["replan"] and "不需要改动" not in evs[-1].summary
+        assert evs[-1].summary.endswith("没有新写的页。删掉了 1 页。")
         assert [p["file"] for p in read_manifest(str(tmp_path))["pages"]] == ["page-1.html", "page-2.html", "page-4.html"]
         await be.close()
 
@@ -298,7 +298,7 @@ def test_a_change_that_comes_while_the_page_list_is_looked_at_is_not_left_behind
         be.enqueue_steer(sess.id, "第一页改成红色")           # ... while the model is still being asked about the first
         ep.go.set()
         evs = await _events(be, sess)
-        assert (evs[-1].type, evs[-1].job_ref) == ("turn_complete", r.job_ref) and "1 page(s)" in evs[-1].summary
+        assert (evs[-1].type, evs[-1].job_ref) == ("turn_complete", r.job_ref) and "写好 1 页" in evs[-1].summary
         assert ep.kinds() == ["replan", "replan", "page-1"]                         # carried out in the same turn
         assert "第一页改成红色" in ep.asked("replan") and "第一页改成红色" in ep.asked("page-1")
         assert "<p data-step='2'>v2</p>" in _read(tmp_path, "page-1.html")
@@ -361,7 +361,7 @@ def test_a_new_page_never_takes_the_file_name_of_one_that_is_gone(tmp_path):
         evs = await _events(be, sess)
         assert _files(tmp_path / "b") == ["manifest.json", "page-1.html", "page-2.html", "page-3.html"]
         # (the page that was written and is no longer in the deck is not counted as made)
-        assert "2 page(s)" in evs[-1].summary and evs[-1].summary.endswith("2 taken out of the deck.")
+        assert "写好 2 页" in evs[-1].summary and evs[-1].summary.endswith("删掉了 2 页。")
         ep.calls.clear()
         # (a page the model lists twice is one page; one it invents a file name for is a new page)
         ep.replan = lambda deck: {**deck, "pages": deck["pages"] + [deck["pages"][0],
@@ -371,7 +371,7 @@ def test_a_new_page_never_takes_the_file_name_of_one_that_is_gone(tmp_path):
         assert [(p["file"], p["title"]) for p in deck["pages"]] == [("page-2.html", "光反应"), ("page-3.html", "暗反应"),
                                                                     ("page-5.html", "附录")]
         assert deck["next_page"] == 6 and ep.kinds() == ["replan", "page-3"]
-        assert "The page as it is now" not in ep.asked("page-3") and "1 page(s)" in evs[-1].summary
+        assert "The page as it is now" not in ep.asked("page-3") and "写好 1 页" in evs[-1].summary
         assert "<h1 data-step='1'>叶绿体</h1>" in _read(tmp_path / "b", "page-1.html")      # (left as it was)
         await be.close()
 
@@ -385,7 +385,7 @@ def test_it_writes_no_more_pages_than_the_canvas_shows(tmp_path):
         ep = Endpoint()                                                     # (the model answers with four pages)
         be = _runner(ep, max_pages=2)
         _, evs = await _turn(be, await be.create_session(str(tmp_path)), "讲讲光合作用")
-        assert "never more than 2" in ep.calls[0][1]["messages"][0]["content"] and "2 page(s)" in evs[-1].summary
+        assert "never more than 2 pages" in ep.calls[0][1]["messages"][0]["content"] and "写好 2 页" in evs[-1].summary
         assert _files(tmp_path) == ["manifest.json", "page-1.html", "page-2.html"]
         await be.close()
         cfg = _harness(tmp_path / "h", {"enabled": True, "llm": LLM})
@@ -536,12 +536,16 @@ def test_nothing_is_asked_of_the_model_after_a_stop(tmp_path):
         assert r2.status == "accepted" and r2.job_ref != r1.job_ref
         assert (await be.prompt(sess, "再来一个")).status == "rejected"      # (not while one is running)
         evs = await _events(be, sess)
-        assert [(e.type, e.job_ref) for e in evs] == [("turn_started", r1.job_ref), ("turn_error", r1.job_ref)]
+        # (the turn that was ended had said which pages its request brings: all four)
+        assert [(e.type, e.kind, e.job_ref) for e in evs] == [("turn_started", None, r1.job_ref),
+                                                              ("activity", "writes", r1.job_ref),
+                                                              ("turn_error", None, r1.job_ref)]
+        assert evs[1].extra == {"files": [f"page-{i}.html" for i in range(1, 5)]} and not evs[1].text
         ep.replan = lambda deck: {**deck, "pages": [{**p, "change": i < 2} for i, p in enumerate(deck["pages"])]}
         ep.go.set()
         evs = await _events(be, sess)
         assert (evs[0].type, evs[0].job_ref) == ("turn_started", r2.job_ref)
-        assert (evs[-1].type, evs[-1].job_ref) == ("turn_complete", r2.job_ref) and "2 page(s)" in evs[-1].summary
+        assert (evs[-1].type, evs[-1].job_ref) == ("turn_complete", r2.job_ref) and "写好 2 页" in evs[-1].summary
         assert ep.kinds() == ["replan", "page-1", "replan", "page-1", "page-2"]
         assert ["v2" in _read(tmp_path / "b", f"page-{i}.html") for i in range(1, 5)] == [True, True, False, False]
         await be.close()
@@ -600,7 +604,7 @@ def test_it_is_one_more_backend_and_new_canvases_get_it(tmp_path):
         assert ep.kinds() == ["plan", "page-1", "page-2", "replan", "page-3"]     # the page left out was never asked for
         assert "不要总结那一页" in ep.asked("replan")
         t = host.get_task("u", cid)
-        assert t.meta["backend"] == NAME and "3 page(s)" in t.summary
+        assert t.meta["backend"] == NAME and "写好 3 页" in t.summary
 
         # afterwards a change is one more turn in the same session, and touches only the page it is about
         ep.calls.clear()

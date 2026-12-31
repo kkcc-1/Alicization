@@ -878,6 +878,8 @@ export class DuplexEngine extends EventTarget {
       case 'canvas.boards':
       case 'canvas.page':
       case 'canvas.view':
+      case 'canvas.draft':
+      case 'canvas.themes':
         this._emit('canvas', { kind: ev.type.slice('canvas.'.length), data: ev });
         break;
       case 'spatial.pose':

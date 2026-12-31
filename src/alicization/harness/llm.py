@@ -67,6 +67,11 @@ class LLMError(RuntimeError):
     pass
 
 
+class LLMStreamError(LLMError):
+    """``astream``: the connection failed or the stream broke off. The same request may still be answered when it
+    is asked in one piece (``achat``); an HTTP error status or a timeout is a plain ``LLMError``."""
+
+
 @dataclass
 class LLMConfig:
     base_url: str
@@ -400,6 +405,72 @@ class ChatClient:
         finally:
             safe_exit(tok)
         return _result(self.cfg, resp, t0)
+
+    async def astream(self, messages: list[dict[str, Any]], timeout_s: float | None = None, *,
+                      on_text: Any = None, **over: Any) -> ChatResult:
+        """``achat`` with the answer read while it is written (``stream: true``, server-sent events):
+        ``on_text(piece)`` is called with every piece of text as it arrives, and the result is the whole answer.
+        ``timeout_s`` (else the configured timeout) is for the whole answer, as with ``achat``. An endpoint that
+        answers in one piece all the same is read as that answer. Raises ``LLMError`` like ``achat`` for an error
+        status and for a timeout, and ``LLMStreamError`` when the connection fails or the stream ends before the
+        model said it was done. Nothing is sent a second time here."""
+        t0 = time.perf_counter()
+        total = timeout_s or self.cfg.timeout_s
+        body = self.cfg.body(messages, stream=True, **over)
+        tok = 0 if self.background else safe_enter(self.host)
+        own = httpx.AsyncClient(**self._kw(timeout_s)) if self._transport is not None else None
+        try:
+            async with asyncio.timeout(total):
+                client = own if own is not None else pooled_async_client(self.cfg.url)
+                req = client.build_request("POST", self.cfg.url, headers=self.cfg.headers(), json=body,
+                                           timeout=httpx.Timeout(total))
+                resp = await client.send(req, stream=True)
+                try:
+                    if resp.status_code >= 400 or "text/event-stream" not in resp.headers.get("content-type", ""):
+                        await resp.aread()
+                        return _result(self.cfg, resp, t0)
+                    parts: list[str] = []
+                    finish, usage, model, done = None, {}, self.cfg.model, False
+                    async for line in resp.aiter_lines():
+                        if not line.startswith("data:"):
+                            continue
+                        data = line[5:].strip()
+                        if data == "[DONE]":
+                            done = True
+                            break
+                        try:
+                            d = json.loads(data)
+                        except ValueError:
+                            continue
+                        if not isinstance(d, dict):
+                            continue
+                        choice = (d.get("choices") or [{}])[0] or {}
+                        piece = (choice.get("delta") or {}).get("content")
+                        if isinstance(piece, str) and piece:
+                            parts.append(piece)
+                            if on_text is not None:
+                                on_text(piece)
+                        finish = choice.get("finish_reason") or finish
+                        usage = d.get("usage") or usage
+                        model = d.get("model") or model
+                    if not done and finish is None:
+                        raise LLMStreamError(f"{self.cfg.model}: the stream ended early")
+                    return ChatResult(text="".join(parts), latency_ms=(time.perf_counter() - t0) * 1000, usage=usage,
+                                      finish_reason=finish, model=model)
+                finally:
+                    await resp.aclose()
+        except LLMError:
+            raise
+        except TimeoutError as e:
+            raise LLMError(f"{self.cfg.model}: no whole answer within {total:g} s") from e
+        except httpx.TimeoutException as e:
+            raise LLMError(f"{self.cfg.model}: {type(e).__name__}") from e
+        except (httpx.HTTPError, RuntimeError) as e:      # (RuntimeError: the pool was closed under this call)
+            raise LLMStreamError(f"{self.cfg.model}: {type(e).__name__}") from e
+        finally:
+            safe_exit(tok)
+            if own is not None:
+                await own.aclose()
 
 
 class PromptChat:

@@ -1045,7 +1045,7 @@ class AgentTaskHost:
                 if kind in ("tool", "plan") and not task.done:
                     st.ledger.update(tid, summary=line[:160])
             if self.canvas is not None and task.meta.get("canvas_id"):
-                self._canvas_activity(owner_id, task, kind, text, status_tag, _attr(ev, "details"))
+                self._canvas_activity(owner_id, task, kind, text, status_tag, _attr(ev, "details"), _attr(ev, "extra"))
         elif typ == "progress":
             summary = describe.one_line(describe.redact(_attr(ev, "summary") or ""))[:160]
             if summary:
@@ -1648,8 +1648,27 @@ class AgentTaskHost:
             self._canvas_apply_steers(owner_id, cid)
 
     def _canvas_activity(self, owner_id: str, task: Task, kind: str, text: str, tool_status: Any,
-                         details: Any) -> None:
+                         details: Any, extra: Any = None) -> None:
         cid = task.meta["canvas_id"]
+        if kind in ("draft", "writes"):
+            # of the built-in page builder (harness/canvas/runner.py): for this user's screens, kept nowhere
+            b = self.canvas.get(owner_id, cid)
+            extra = extra if isinstance(extra, dict) else {}
+            if b is None or task.done:
+                return
+            if kind == "writes":
+                files = extra.get("files")
+                if isinstance(files, list) and all(isinstance(f, str) for f in files):
+                    self._canvas_tell(owner_id, "on_host_canvas_writes", cid, list(files))
+                return
+            # a draft: only of a page the board lists and has not shown yet. A page the user can see stays as it
+            # is until its new version is whole
+            page = next((p for p in b.pages if p.file == extra.get("file")), None)
+            seq, doc = extra.get("seq"), extra.get("html")
+            if page is not None and not page.ready and isinstance(seq, int) and isinstance(doc, str):
+                self._canvas_tell(owner_id, "on_host_canvas_draft", cid,
+                                  {"id": page.page_id, "page": page.index, "seq": seq, "html": doc})
+            return
         if kind == "plan":
             from alicization.harness.canvas.hub import plan_entries
             b = self.canvas.get(owner_id, cid)
@@ -1680,14 +1699,18 @@ class AgentTaskHost:
         return {"canvas_id": cid, "title": b.title, "pages_ready": done, "pages_total": total}
 
     def _notify_canvas(self, owner_id: str, canvas_id: str) -> None:
+        self._canvas_tell(owner_id, "on_host_canvas", canvas_id)
+
+    def _canvas_tell(self, owner_id: str, method: str, *args: Any) -> None:
+        """Call ``method`` on every conversation of this user that has it (and on nobody else's)."""
         st = self._owners.get(owner_id)
         if st is None:
             return
         for rt in list(st.subscribers):
-            fn = getattr(rt, "on_host_canvas", None)
+            fn = getattr(rt, method, None)
             if fn is not None:
                 try:
-                    fn(canvas_id)
+                    fn(*args)
                 except Exception:  # noqa: BLE001
                     log.exception("canvas listener failed")
 
@@ -1800,6 +1823,11 @@ class AgentTaskHost:
         status = _attr(res, "status", "delivered")
         if status == "delivered" and decision == "deny" and hp.task_id:
             st.ledger.update(hp.task_id, denied=(hp.title or "an operation")[:200], denied_by=source)
+        if status == "delivered":
+            for rt in list(st.subscribers):      # every conversation of this user: one of them may not have seen it
+                told = getattr(rt, "on_host_permission_answered", None)
+                if told is not None:
+                    told(request_id, decision, source)
         if status in ("delivered", "already_resolved", "expired", "withdrawn", "not_found"):
             self._forget_permission(owner_id, request_id, reason=f"answered:{source}" if status == "delivered" else status)
         out: dict[str, Any] = {"status": status, "request_id": request_id, "decision": decision}

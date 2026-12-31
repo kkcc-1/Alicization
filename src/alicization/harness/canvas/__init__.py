@@ -41,6 +41,9 @@ RUNNER_DEFAULTS: dict[str, Any] = {
     # Sent with every request, over the ``extra_body`` of ``llm`` itself. None: what ``llm`` brings (a preset for a
     # hosted model says in its own words that thinking is off); if it brings nothing, THINKING_OFF below.
     "extra_body": None,
+    # A page nobody has seen yet is shown while the model writes it (drafts for the panel; the page itself is
+    # still the finished file). Off: the panel shows a page only when it is whole.
+    "stream": True,
 }
 # first page speed over deliberation, in the words of a local vLLM endpoint (a bare ``enable_thinking`` is not
 # among its request fields)
@@ -66,6 +69,16 @@ CANVAS_DEFAULTS: dict[str, Any] = {
     "max_pages": 30,
     "max_page_bytes": 1_500_000,
     "scan_ms": 400.0,
+    # The stylesheet every page gets from the server, and what the page writer is told about it (theme.py):
+    # None = none (pages bring all their CSS, as before), "default" = the built-in one, or the absolute path of a
+    # .css file. theme_guide: the absolute path of a text file with the stylesheet's class names for the writer
+    # (the built-in theme has its own). "", "off" and "none" read as None, so a config can take both from the
+    # environment: theme_css: ${ALICIZATION_CANVAS_THEME_CSS:-default}
+    # theme_palette: the colours pages come in with the built-in theme, "category/id" (palettes.py; None = its
+    # default, anime/nilou). The user picks another in the panel; this is what a page has before they do.
+    "theme_css": None,
+    "theme_guide": None,
+    "theme_palette": None,
     "progress": {},
     "steer": {},
     "lecture": {},
@@ -103,6 +116,18 @@ def canvas_config(raw: dict[str, Any] | None) -> dict[str, Any]:
     for k in ("root", "store"):
         if c[k] is not None and (not isinstance(c[k], str) or not c[k].strip()):
             raise ValueError(f"controller.harness.canvas.{k} must be a directory path")
+    for k in ("theme_css", "theme_guide", "theme_palette"):
+        if c[k] is not None and not isinstance(c[k], str):
+            raise ValueError(f"controller.harness.canvas.{k} must be a string, got {c[k]!r}")
+        v = (c[k] or "").strip()
+        c[k] = None if v.lower() in ("", "off", "none") else v
+    if c["theme_css"] is None and (c["theme_guide"] is not None or c["theme_palette"] is not None):
+        raise ValueError("controller.harness.canvas.theme_guide / theme_palette are set without theme_css")
+    if c["theme_palette"] is not None:
+        from alicization.harness.canvas import palettes
+        if palettes.find(c["theme_palette"]) is None:
+            raise ValueError(f"controller.harness.canvas.theme_palette: unknown palette {c['theme_palette']!r} "
+                             f"(category/id, such as {palettes.DEFAULT!r})")
     for k in ("max_pages", "max_page_bytes"):
         if isinstance(c[k], bool) or not isinstance(c[k], int) or c[k] < 1:
             raise ValueError(f"controller.harness.canvas.{k} must be an integer >= 1, got {c[k]!r}")
@@ -129,6 +154,8 @@ def _runner(raw: Any) -> dict[str, Any]:
         raise ValueError(f"unknown controller.harness.canvas.runner keys: {unknown}")
     r = {**RUNNER_DEFAULTS, **d}
     r["enabled"] = bool(r["enabled"])
+    if not isinstance(r["stream"], bool):
+        raise ValueError(f"controller.harness.canvas.runner.stream must be true or false, got {r['stream']!r}")
     if isinstance(r["concurrency"], bool) or not isinstance(r["concurrency"], int) or r["concurrency"] < 1:
         raise ValueError(f"controller.harness.canvas.runner.concurrency must be an integer >= 1, got {r['concurrency']!r}")
     if r["extra_body"] is not None and not isinstance(r["extra_body"], dict):

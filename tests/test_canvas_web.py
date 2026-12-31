@@ -38,7 +38,7 @@ def test_the_page_and_the_hosted_build_load_the_canvas_module():
     assert "const __mod_canvas = " in bundle and "const {createCanvasPanel} = __mod_canvas;" in bundle.replace("{ ", "{").replace(" }", "}")
     assert '"css/canvas.css"' in _read("scripts", "build_hosted.py")
     engine = _read("web", "js", "engine.js")
-    for name in ("canvas.boards", "canvas.page", "canvas.view"):
+    for name in ("canvas.boards", "canvas.page", "canvas.view", "canvas.draft"):
         assert f"case '{name}':" in engine
     for lang_marker in ("'canvas.layout.main': 'Canvas'", "'canvas.layout.main': '画布为主'", "'canvas.layout.main': 'キャンバス中心'"):
         assert lang_marker in _read("web", "js", "i18n.js")
@@ -92,7 +92,7 @@ def test_probe_selftest_in_headless_chrome(site, tmp_path, width, height, narrow
     failed = sorted(k for k, v in out["checks"].items() if not v)
     assert not failed, (failed, out["info"])
     assert out["info"]["narrow"] is narrow
-    assert len(out["checks"]) >= 38
+    assert len(out["checks"]) >= 56
     # nothing a page did reached this server: no sub-resource, no fetch, no navigation of a frame or of the top page
     leaked = [p for p in site.seen if "leak" in p]
     assert leaked == [], leaked

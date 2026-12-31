@@ -14,6 +14,10 @@ Client messages (plain JSON next to the protocol, like ``proactive.*``):
 Server events: ``canvas.boards {boards: [...]}`` - a full snapshot of this user's recent canvases, first when it is
 known whose conversation this is (``session.update.user_id``, or the first words of a user who names none), then
 whenever one of them changes (the browser keeps the highest ``revision`` per canvas and drops anything older).
+``canvas.themes {default, categories: [{id, name, palettes: [{id, ref, name, rating, dots, vars}]}]}`` - once a
+session, with the built-in theme: the palettes a page can be shown in (``harness/canvas/palettes.py``).
+``canvas.draft {canvas_id, id, page, seq, html}`` - a page the built-in page builder is writing, as far as it has
+come: a document that can do nothing (``harness/canvas/render.py``), shown until the page itself is there.
 """
 
 from __future__ import annotations
@@ -98,6 +102,14 @@ class CanvasHooks:
         a browser that comes back after a lost connection would take their list (most often empty) for the news
         that its own canvases are gone."""
         if self._canvas_on() and not self.closed and getattr(self, "_canvas_whose", False):
+            if not getattr(self, "_canvas_themes_sent", False):
+                # once a session, before the first boards: the palettes the panel may show pages in
+                self._canvas_themes_sent = True
+                themes = self.harness.canvas_themes()
+                if themes:
+                    self.session.log("canvas.themes", default=themes.get("default"))
+                    await self.sink.send_event({"type": "canvas.themes", "session_id": self.session.session_id,
+                                                "instance_id": self.session.instance_id, "t": self.clock(), **themes})
             await self._emit("canvas.boards", **self.harness.canvas_boards())
 
     def _canvas_user_said(self) -> None:
@@ -130,6 +142,22 @@ class CanvasHooks:
             await self._canvas_push()
         for ev in evs:
             await self._emit("canvas.view", **ev)
+
+    async def _canvas_push_drafts(self) -> None:
+        """``canvas.draft``: a page as far as it is written, for the panel to show until the page itself is
+        there. To a client that has named its user and been sent that user's boards only; the others' drafts are
+        dropped (the next one of a page is a quarter of a second away)."""
+        cs = getattr(self.harness, "canvas_session", None) if self._canvas_on() else None
+        if cs is None or self.closed:
+            return
+        evs = cs.drain_drafts()
+        if not getattr(self, "_canvas_whose", False):
+            return
+        for ev in evs:
+            # (like a page: the document goes to the browser and not into the session log)
+            self.session.log("canvas.draft", **{k: v for k, v in ev.items() if k != "html"}, chars=len(ev.get("html") or ""))
+            await self.sink.send_event({"type": "canvas.draft", "session_id": self.session.session_id,
+                                        "instance_id": self.session.instance_id, "t": self.clock(), **ev})
 
     def _canvas_tick(self) -> None:
         """Once per harness poll: run what waited for the user to be clearly done (a page deletion)."""

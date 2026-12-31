@@ -4,6 +4,7 @@
 //   server -> page   canvas.boards {boards: [{canvas_id, revision, status, title, pages: [{index, title, rev, ready}], ...}]}
 //                    canvas.page   {canvas_id, page, rev, html} | {canvas_id, page, missing: true}
 //                    canvas.view   {canvas_id, page, step?, reason, seq}
+//                    canvas.draft  {canvas_id, id, page, seq, html}   (a page as far as it is written; see below)
 //   page -> server   canvas.fetch  {canvas_id, page, rev}
 //                    canvas.state  {canvas_id, page, rev, title, headings, selection, focus, mode, visible, view,
 //                                   interacted, turned, seq}   (view: the `seq` of the newest canvas.view received
@@ -19,6 +20,10 @@
 //     the navigation is then never sent, but the frame's document is gone.
 //   * so every shown frame is pinged; one that stops answering is rebuilt from the copy kept here, and a page that
 //     keeps leaving is replaced by a notice.
+// A draft is a page that is still being written, as far as it has come. The server sends it without scripts and
+// with a policy that allows none; here it goes into <iframe sandbox=""> (nothing in it runs) over the place of a
+// page that is not there yet, and is taken away when the page itself has loaded. A page that is already shown never
+// gets one: it stays as it is until its new version is whole.
 // Everything a frame reports (title, headings, selection, what was clicked) is data for display and for the server
 // to quote; it is never trusted as a sign that the user did something. `interacted` (the user touched the panel)
 // and `turned` (they turned the page with the panel's own buttons) come only from events this document saw itself.
@@ -35,6 +40,11 @@ const MAX_REBUILDS = 2;             // rebuilds of one page revision before it i
 const STATE_DEBOUNCE_MS = 300;
 const MAX_FRAMES = 8;               // frames kept alive (least recently shown is dropped first)
 const NARROW_QUERY = '(max-width: 760px)';
+const WORKING = new Set(['queued', 'running', 'waiting_permission']);   // a task is on the canvas: drafts may come
+// the block of a page document that holds its palette (the server writes it; harness/canvas/render.py)
+const VARS_BLOCK = /(<style data-alice-theme-vars>)[^<]*(<\/style>)/;
+const HEX = /^#[0-9A-Fa-f]{6}$/;
+const VAR_NAME = /^[a-z0-9-]{1,24}$/;
 
 const DEFAULT_LABELS = Object.freeze({
   'canvas.pages': '{done}/{total}',
@@ -42,9 +52,11 @@ const DEFAULT_LABELS = Object.freeze({
   'canvas.layout.float': 'Companion',
   'canvas.layout.solo': 'Canvas only',
   'canvas.close': 'Close',
+  'canvas.theme': 'Colours',
   'canvas.prev': 'Previous page',
   'canvas.next': 'Next page',
   'canvas.building': 'This page is still being made…',
+  'canvas.writing': 'Writing this page…',
   'canvas.loading': 'Loading…',
   'canvas.failed': 'This page could not be shown.',
   'canvas.blocked': 'This page tried to leave the canvas and was turned off.',
@@ -85,9 +97,12 @@ export function ensureFramePolicy(doc) {
  * send(obj): put one JSON message on the socket; false when it could not be sent.
  * layout / onLayout: the stored layout and where a change by the user is saved.
  * label(key, vars): interface text; missing keys fall back to English.
+ * palette / onPalette: the stored colours ("category/id") and where the user's choice of another is saved.
+ * lang(): the interface language, for the names of the palettes.
  * timing: {pingMs, readyTimeoutMs} overrides, for tests.
  */
 export function createCanvasPanel({ root, send, layout = 'main', onLayout = null, label = null, timing = null,
+                                    palette = '', onPalette = null, lang = null,
                                     win = globalThis.window } = {}) {
   const doc = root.ownerDocument;
   const pingMs = (timing && timing.pingMs) || PING_MS;
@@ -120,7 +135,20 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
   const closeBtn = h(doc, 'button', 'cv-close', '×');
   closeBtn.type = 'button';
   closeBtn.addEventListener('click', () => { touch(); close(true); });
-  tools.append(seg, closeBtn);
+  // the colours of the pages: a button that shows the ones in use, and a box with two steps to pick from
+  // (a category, then a palette). Both stay away until the server has sent its palettes.
+  const themeBtn = h(doc, 'button', 'cv-theme-btn');
+  themeBtn.type = 'button';
+  themeBtn.hidden = true;
+  themeBtn.setAttribute('aria-haspopup', 'true');
+  themeBtn.addEventListener('click', () => { touch(); themeBox.hidden = !themeBox.hidden; renderThemes(); });
+  const themeBox = h(doc, 'div', 'cv-themes');
+  themeBox.hidden = true;
+  const themeCats = h(doc, 'div', 'cv-theme-cats');
+  themeCats.setAttribute('role', 'tablist');
+  const themeList = h(doc, 'ul', 'cv-theme-list');
+  themeBox.append(themeCats, themeList);
+  tools.append(seg, themeBtn, closeBtn);
   head.append(titleBox, tools);
   const bar = h(doc, 'div', 'cv-bar');
   const barFill = h(doc, 'span', 'cv-fill');
@@ -146,7 +174,7 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
   foot.append(prevBtn, dots, nextBtn, noteEl);
   const captionEl = h(doc, 'div', 'cv-caption');
   captionEl.hidden = true;
-  root.replaceChildren(head, bar, view, foot, captionEl);
+  root.replaceChildren(head, bar, view, foot, captionEl, themeBox);
 
   // ---------------------------------------------------------------- state
   const S = {
@@ -160,6 +188,10 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
     frames: new Map(),        // `${canvas_id}:${page id}` -> frame record (the id stays with a page that moves)
     pending: new Set(),       // `${canvas_id}:${page id}:${rev}` fetches on their way
     cues: new Map(),          // frame key -> step to mark once the frame is ready
+    drafts: new Map(),        // frame key -> the draft of a page that is being written {seq, el, loading, waiting}
+    themes: null,             // the palettes the server offers {default, categories} (null: none, no button)
+    palette: typeof palette === 'string' ? palette : '',     // the one the user chose ('' or unknown: the default)
+    themeCat: '',             // the category the box shows
     interacted: false,
     turned: false,            // the user turned the page themselves since the last report
     viewSeq: 0,               // the number of the newest canvas.view this session's server sent (0: none yet)
@@ -167,7 +199,7 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
     lastState: '',
     live: false,              // this session's server has spoken of the canvas (it is on there)
     hidden: false,            // the server asked to put the canvas away (canvas.view visible:false)
-    stats: { fetches: 0, mounts: 0, rebuilds: 0, staleBoards: 0, blocked: 0 },
+    stats: { fetches: 0, mounts: 0, rebuilds: 0, staleBoards: 0, blocked: 0, drafts: 0, draftsDropped: 0 },
   };
   let stateTimer = 0;
   let pingTimer = 0;
@@ -181,6 +213,111 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
   const curKey = () => (S.current ? keyAt(S.current, S.page) : '');
   const curFrame = () => S.frames.get(curKey()) || null;
   function touch() { S.interacted = true; scheduleState(); }
+
+  // ---------------------------------------------------------------- colours
+  // A page takes its colours from variables in one <style> block. The server fills in its default palette; here
+  // the user's choice is put in its place: in the document before it is loaded, and in a page that is shown by
+  // asking its bridge. Nothing is fetched or written again for it.
+  function paletteOf(ref) {
+    for (const c of S.themes ? S.themes.categories : []) for (const p of c.palettes) if (p.ref === ref) return p;
+    return null;
+  }
+  const wanted = () => (S.themes ? paletteOf(S.palette) || paletteOf(S.themes.default) : null);
+  function skin(html) {
+    const p = wanted();
+    return p && p.ref !== S.themes.default ? html.replace(VARS_BLOCK, (m, a, b) => a + p.css + b) : html;
+  }
+  function paint(fr) {
+    const p = wanted();
+    if (!p || !fr.ready || fr.blocked || fr.palette === p.ref) return;
+    fr.palette = p.ref;
+    tell(fr, { type: 'alice-canvas:theme', css: p.css, name: p.ref });
+  }
+  function applyPalette() {
+    if (!wanted()) return;
+    for (const fr of S.frames.values()) paint(fr);
+    for (const [k, dr] of S.drafts) {                // nothing runs in a draft: it is loaded again
+      if (typeof dr.html !== 'string') continue;
+      if (dr.loading) { if (dr.waiting === null) dr.waiting = dr.html; } else loadDraft(k, dr, dr.html);
+    }
+  }
+  function setPalette(ref, byUser) {
+    if (!paletteOf(ref)) return false;
+    S.palette = ref;
+    if (byUser && onPalette) onPalette(ref);
+    applyPalette();
+    renderThemes();
+    return true;
+  }
+  function onThemes(d) {
+    const cats = [];
+    for (const c of d && Array.isArray(d.categories) ? d.categories : []) {
+      const rows = [];
+      for (const p of c && Array.isArray(c.palettes) ? c.palettes : []) {
+        const vars = p && p.vars && typeof p.vars === 'object' ? Object.entries(p.vars) : [];
+        if (typeof p.ref !== 'string' || !vars.length || !vars.every(([k, v]) => VAR_NAME.test(k) && HEX.test(v))) continue;
+        rows.push({ ref: p.ref, name: p.name && typeof p.name === 'object' ? p.name : {},
+                    rating: Number.isFinite(p.rating) ? p.rating : 0,
+                    dots: (Array.isArray(p.dots) ? p.dots : []).filter((x) => HEX.test(x)).slice(0, 5),
+                    css: `:root{${vars.map(([k, v]) => `--${k}:${v};`).join('')}}` });
+      }
+      if (rows.length && typeof c.id === 'string') cats.push({ id: c.id, name: c.name && typeof c.name === 'object' ? c.name : {}, palettes: rows });
+    }
+    S.themes = cats.length ? { default: typeof d.default === 'string' ? d.default : cats[0].palettes[0].ref, categories: cats } : null;
+    if (S.themes && !paletteOf(S.themes.default)) S.themes.default = cats[0].palettes[0].ref;
+    applyPalette();
+    renderThemes();
+  }
+  function dot(colour) {
+    const e = h(doc, 'i', 'cv-swatch');
+    e.style.background = colour;
+    return e;
+  }
+  function renderThemes() {
+    const p = wanted();
+    themeBtn.hidden = !p;
+    if (!p) { themeBox.hidden = true; return; }
+    const lg = lang ? lang() : 'en';
+    const nm = (o) => clean(o[lg] || o.en || '', 40);
+    themeBtn.title = `${L('canvas.theme')}: ${nm(p.name)}`;
+    themeBtn.setAttribute('aria-label', themeBtn.title);
+    themeBtn.setAttribute('aria-expanded', String(!themeBox.hidden));
+    themeBtn.replaceChildren(...p.dots.slice(0, 3).map(dot));
+    if (themeBox.hidden) return;
+    const cats = S.themes.categories;
+    const cat = cats.find((c) => c.id === S.themeCat) || cats.find((c) => c.palettes.includes(p)) || cats[0];
+    themeCats.replaceChildren(...cats.map((c) => {
+      const b = h(doc, 'button', 'cv-theme-cat', nm(c.name));
+      b.type = 'button';
+      b.dataset.cat = c.id;
+      b.setAttribute('role', 'tab');
+      b.setAttribute('aria-selected', String(c === cat));
+      b.addEventListener('click', () => { S.themeCat = c.id; renderThemes(); });
+      return b;
+    }));
+    themeList.replaceChildren(...cat.palettes.map((q) => {
+      const li = h(doc, 'li');
+      const b = h(doc, 'button', 'cv-theme-item');
+      b.type = 'button';
+      b.dataset.palette = q.ref;
+      b.setAttribute('aria-pressed', String(q === p));
+      const dots = h(doc, 'span', 'cv-theme-dots');
+      dots.append(...q.dots.map(dot));
+      b.append(dots, h(doc, 'span', 'cv-theme-name', nm(q.name)), h(doc, 'span', 'cv-theme-rate', `★ ${q.rating.toFixed(1)}/5`));
+      b.addEventListener('click', () => { touch(); setPalette(q.ref, true); });
+      li.append(b);
+      return li;
+    }));
+  }
+  function awayFromThemes(ev) {                      // a press anywhere else, or Escape, puts the box away
+    if (themeBox.hidden) return;
+    if (ev.type === 'keydown' ? ev.key !== 'Escape' : themeBox.contains(ev.target) || themeBtn.contains(ev.target)) return;
+    themeBox.hidden = true;
+    renderThemes();
+  }
+  doc.addEventListener('pointerdown', awayFromThemes, true);
+  doc.addEventListener('keydown', awayFromThemes, true);
+  win.addEventListener('blur', () => { if (!themeBox.hidden) { themeBox.hidden = true; renderThemes(); } });   // (a press in a page)
 
   // ---------------------------------------------------------------- layout
   const narrow = win.matchMedia ? win.matchMedia(NARROW_QUERY) : null;
@@ -247,6 +384,70 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
     fr.el.remove();
     S.frames.delete(k);
   }
+  // ---------------------------------------------------------------- drafts (a page while it is written)
+  function dropDraft(k) {
+    const dr = S.drafts.get(k);
+    if (!dr) return;
+    for (const el of [dr.el, dr.loading]) if (el) el.remove();
+    S.drafts.delete(k);
+  }
+  function loadDraft(k, dr, html) {
+    // the next one loads behind the one that is shown and takes its place when it is there: no blank in between
+    const el = doc.createElement('iframe');
+    el.className = 'cv-frame cv-draft';
+    el.setAttribute('sandbox', '');                  // nothing in a draft runs
+    el.setAttribute('referrerpolicy', 'no-referrer');
+    el.setAttribute('aria-hidden', 'true');
+    el.tabIndex = -1;
+    el.width = String(CANVAS_PAGE_W);
+    el.height = String(CANVAS_PAGE_H);
+    el.hidden = k !== curKey();
+    el.style.visibility = 'hidden';
+    dr.loading = el;
+    el.addEventListener('load', () => {
+      if (S.drafts.get(k) !== dr || dr.loading !== el) { el.remove(); return; }
+      if (dr.el) dr.el.remove();
+      dr.el = el;
+      dr.loading = null;
+      el.style.visibility = '';
+      S.stats.drafts += 1;
+      if (dr.waiting !== null) { const next = dr.waiting; dr.waiting = null; loadDraft(k, dr, next); }
+      render();
+    }, { once: true });
+    el.srcdoc = skin(html);
+    sheet.append(el);
+  }
+  function onDraft(d) {
+    if (!d || typeof d.canvas_id !== 'string' || typeof d.id !== 'string' || typeof d.html !== 'string'
+        || !Number.isInteger(d.seq)) return;
+    const b = S.boards.get(d.canvas_id);
+    const p = b ? b.pages.find((x) => x.id === d.id) || null : null;
+    const k = key(d.canvas_id, d.id);
+    const have = S.drafts.get(k);
+    // only of a page that is listed and not there yet, on a canvas that is being worked on; and never an older one
+    if (!p || p.ready || !WORKING.has(b.status) || (have && d.seq <= have.seq)) { S.stats.draftsDropped += 1; return; }
+    ensureFramePolicy(doc);          // (a draft is a frame like a page's: it must not be able to leave either)
+    const dr = have || { seq: 0, el: null, loading: null, waiting: null };
+    S.drafts.set(k, dr);
+    dr.seq = d.seq;
+    dr.html = d.html;
+    if (dr.loading) dr.waiting = d.html;             // one is on its way in: this one is next (a newer one replaces it)
+    else loadDraft(k, dr, d.html);
+    // a canvas that is being written comes to the front with its first draft, as it would with its first finished
+    // page (unless the user closed it): at its first page, which is the first one asked for
+    if (!S.seenReady.has(d.canvas_id)) {
+      S.seenReady.add(d.canvas_id);
+      if (!S.dismissed.has(d.canvas_id) && (!S.current || S.order.indexOf(d.canvas_id) <= S.order.indexOf(S.current))) {
+        if (S.current !== d.canvas_id) S.turned = false;
+        S.current = d.canvas_id;
+        S.hidden = false;
+        S.page = 0;
+      }
+    }
+    render();
+    scheduleState();
+  }
+
   function mount(k, rev, html, carry) {
     ensureFramePolicy(doc);          // before the first frame exists; a page without a canvas is left as it was
     const old = S.frames.get(k);
@@ -257,8 +458,10 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
     el.width = String(CANVAS_PAGE_W);
     el.height = String(CANVAS_PAGE_H);
     el.hidden = k !== curKey();
-    el.srcdoc = html;
+    el.srcdoc = skin(html);
+    const now = wanted();
     const fr = { el, rev, html, token: `${k}:${rev}`, ready: false, failed: false, blocked: false, report: null,
+                 palette: now ? now.ref : '',
                  misses: 0, awaiting: false, rebuilds: carry ? carry.rebuilds : 0, shownAt: Date.now(), readyTimer: 0 };
     fr.readyTimer = win.setTimeout(() => { if (!fr.ready && S.frames.get(k) === fr) { fr.failed = true; render(); } }, readyTimeoutMs);
     sheet.append(el);
@@ -333,8 +536,10 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
       steps: Number.isInteger(d.steps) ? Math.max(0, Math.min(999, d.steps)) : 0,
       cue: Number.isInteger(d.cue) ? d.cue : 0,
       focus: f ? { step: Number.isInteger(f.step) ? f.step : 0, id: clean(f.id, 40), text: clean(f.text, 80) } : null,
+      palette: clean(d.palette, 60),
+      fit: typeof d.fit === 'number' && d.fit > 0 && d.fit <= 1 ? d.fit : 1,
     };
-    if (first) { cue(k); render(); }
+    if (first) { paint(fr); cue(k); render(); }
     if (k === curKey()) scheduleState();
   }
   win.addEventListener('message', onMessage);
@@ -425,16 +630,21 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
       return li;
     }));
     const queued = (b.steers || []).filter((s) => s.state === 'pending').length;
-    noteEl.textContent = queued ? L('canvas.steering') : '';
 
     const p = pageOf(b, S.page);
     const k = curKey();
     let fr = S.frames.get(k) || null;
     if (p && p.ready && (!fr || fr.rev !== p.rev)) request(b.canvas_id, p);
     for (const [x, f] of S.frames) f.el.hidden = x !== k || f.blocked || f.failed;
+    // the page itself is there (or will not come): its draft has done its part
+    if (fr && (fr.ready || fr.failed || fr.blocked)) dropDraft(k);
+    for (const [x, d] of S.drafts) for (const el of [d.el, d.loading]) if (el) el.hidden = x !== k;
+    const dr = S.drafts.get(k) || null;
+    const drafted = !!(dr && dr.el);
+    noteEl.textContent = queued ? L('canvas.steering') : (drafted ? L('canvas.writing') : '');
     card.hidden = true;
-    if (!p || !p.ready) { if (!fr) showCard('canvas.building', false); }
-    else if (!fr) showCard('canvas.loading', false);
+    if (!p || !p.ready) { if (!fr && !drafted) showCard('canvas.building', false); }
+    else if (!fr) { if (!drafted) showCard('canvas.loading', false); }
     else if (fr.blocked) showCard('canvas.blocked', false);
     else if (fr.failed) showCard('canvas.failed', true);
     if (fr) fr.shownAt = Date.now();
@@ -461,6 +671,9 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
       const live = new Set(pages.map((p) => key(raw.canvas_id, p.id)));
       for (const k of [...S.frames.keys()]) if (k.startsWith(`${raw.canvas_id}:`) && !live.has(k)) dropFrame(k);
       for (const k of [...S.cues.keys()]) if (k.startsWith(`${raw.canvas_id}:`) && !live.has(k)) S.cues.delete(k);
+      // a draft goes with its page, and with the work: of a canvas nobody is writing any more nothing is "being written"
+      const working = WORKING.has(String(raw.status || 'running'));
+      for (const k of [...S.drafts.keys()]) if (k.startsWith(`${raw.canvas_id}:`) && (!live.has(k) || !working)) dropDraft(k);
       const moved = onPageId ? pages.find((p) => p.id === onPageId) : null;
       if (moved) S.page = moved.index;                          // the page the user is on moved: stay on it
       S.boards.set(raw.canvas_id, { canvas_id: raw.canvas_id, revision, status: String(raw.status || 'running'),
@@ -472,6 +685,7 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
       if (ids.includes(cid)) continue;
       S.boards.delete(cid);
       for (const k of [...S.frames.keys()]) if (k.startsWith(`${cid}:`)) dropFrame(k);
+      for (const k of [...S.drafts.keys()]) if (k.startsWith(`${cid}:`)) dropDraft(k);
       for (const k of [...S.cues.keys()]) if (k.startsWith(`${cid}:`)) S.cues.delete(k);   // (what was pointed at)
       // (a fetch of it that is on its way counts no more: should the canvas come back, its pages are asked for anew)
       for (const pk of [...S.pending]) if (pk.startsWith(`${cid}:`)) S.pending.delete(pk);
@@ -579,8 +793,12 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
       if (kind === 'boards') onBoards(data);
       else if (kind === 'page') onPage(data);
       else if (kind === 'view') onView(data);
+      else if (kind === 'draft') onDraft(data);
+      else if (kind === 'themes') onThemes(data);
     },
     open, close, goto, setLayout,
+    /** Show the pages in another palette ("category/id"); false when the server does not offer it. */
+    setPalette(ref) { return setPalette(ref, false); },
     /** One line of what she is saying, for the layout without the character. */
     caption(text) { captionEl.textContent = clean(text, 200); captionEl.hidden = !captionEl.textContent; },
     /** The board of a background task, for the task list (progress, open button). */
@@ -588,7 +806,7 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
       for (const b of S.boards.values()) if (b.task_id === taskId || b.canvas_id === taskId) return b;
       return null;
     },
-    relabel() { applyLayout(); render(); },
+    relabel() { applyLayout(); render(); renderThemes(); },
     /** The page was pointed at another user (the memory dialog). That holds from the next session on, and the
      *  server of a session that is on has heard nothing of it: what is shown is that session's and stays, with all
      *  that is known of what its server was told. The session's end clears it (``reset``); with none on, now. */
@@ -596,11 +814,14 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
     /** The socket went away or the user changed: nothing shown belongs to the next session. */
     reset() {
       for (const k of [...S.frames.keys()]) dropFrame(k);
+      for (const k of [...S.drafts.keys()]) dropDraft(k);
       S.boards.clear(); S.order = []; S.pending.clear(); S.cues.clear(); S.seenReady.clear(); S.dismissed.clear();
       S.current = null; S.page = 0; S.lastState = ''; S.hidden = false; S.interacted = false; S.live = false;
       S.turned = false; S.viewSeq = 0;
       captionEl.textContent = ''; captionEl.hidden = true;
+      themeBox.hidden = true;        // (the palettes and the choice stay: they are the server's and the user's)
       render();
+      renderThemes();
     },
     /** A new session is up: its server has not heard what is on this screen. It is told once it has sent the
      *  boards (which a server with the canvas on does once the session has named its user), and not before. Its
@@ -609,17 +830,25 @@ export function createCanvasPanel({ root, send, layout = 'main', onLayout = null
     resendState() { S.lastState = ''; S.live = false; S.viewSeq = 0; S.turned = false; S.pending.clear(); },
     snapshot() {
       const fr = curFrame();
+      const dr = S.drafts.get(curKey()) || null;
       return { current: S.current, page: S.page, layout: S.layout, shown: !root.hidden, frames: S.frames.size,
-               stats: { ...S.stats }, title: nameEl.textContent,
+               stats: { ...S.stats }, title: nameEl.textContent, drafts: S.drafts.size,
+               draft: dr ? { seq: dr.seq, shown: !!dr.el } : null,
+               palette: wanted() ? wanted().ref : '', palettes: S.themes ? S.themes.categories.map((c) => c.palettes.length) : [],
+               themesOpen: !themeBox.hidden,
                frame: fr ? { rev: fr.rev, ready: fr.ready, failed: fr.failed, blocked: fr.blocked, rebuilds: fr.rebuilds,
                              report: fr.report } : null };
     },
     frameElement(cid, index) { const fr = S.frames.get(keyAt(cid, index)); return fr ? fr.el : null; },
+    draftElement(cid, index) { const dr = S.drafts.get(keyAt(cid, index)); return dr ? dr.el : null; },
     destroy() {
       win.clearInterval(pingTimer); win.clearTimeout(stateTimer);
       win.removeEventListener('message', onMessage);
+      doc.removeEventListener('pointerdown', awayFromThemes, true);
+      doc.removeEventListener('keydown', awayFromThemes, true);
       if (ro) ro.disconnect();
       for (const k of [...S.frames.keys()]) dropFrame(k);
+      for (const k of [...S.drafts.keys()]) dropDraft(k);
       root.hidden = true; delete body.dataset.canvas; delete body.dataset.canvasNarrow;
     },
   };
