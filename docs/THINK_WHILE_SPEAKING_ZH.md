@@ -188,4 +188,4 @@ DEPLOY_DEFAULT_BRAIN=realtime1_tws python -m alicization.cli serve \
   --config configs/pipeline/deploy_v28_tws.yaml --host 0.0.0.0 --port 18880
 ```
 
-不设 `DEPLOY_DEFAULT_BRAIN` 时，这份配置默认从 `qwen38_tws_spkfirst` 开始。启动后可在网页端脑选择器自由切换全部 6 个脑：`qwen38`、`qwen38_tws`、`qwen38_tws_spkfirst`、`realtime1`、`realtime1_tws`、`realtime1_tws_spkfirst`。
+不设 `DEPLOY_DEFAULT_BRAIN` 时，这份配置默认从 `qwen38_tws_spkfirst` 开始。启动后可在网页端脑选择器自由切换全部 6 个脑：`qwen38`、`qwen38_tws`、`qwen38_tws_spkfirst`、`realtime1`、`realtime1_tws`、`realtime1_tws_spkfirst`。服务器列出 TWS 脑时，网页模型选择器旁边会多出 **「并列思考」** 开关：**封印**（不开 TWS）、**无咏唱**（Speak-First 120）、**短咏唱**（Think-First 240）。切档不用刷新页面，对话中从下一句回复起生效。

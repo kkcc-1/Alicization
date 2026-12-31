@@ -192,4 +192,4 @@ Set `DEPLOY_DEFAULT_BRAIN` to start on another brain, for example `DEPLOY_DEFAUL
    DEPLOY_DEFAULT_BRAIN=realtime1_tws python -m alicization.cli serve \
      --config configs/pipeline/deploy_v28_tws.yaml --host 0.0.0.0 --port 18880
    ```
-   Without `DEPLOY_DEFAULT_BRAIN` the profile starts on `qwen38_tws_spkfirst`. Switch freely among all 6 brains (`qwen38`, `qwen38_tws`, `qwen38_tws_spkfirst`, `realtime1`, `realtime1_tws`, `realtime1_tws_spkfirst`) from the Web UI brain selector.
+   Without `DEPLOY_DEFAULT_BRAIN` the profile starts on `qwen38_tws_spkfirst`. Switch freely among all 6 brains (`qwen38`, `qwen38_tws`, `qwen38_tws_spkfirst`, `realtime1`, `realtime1_tws`, `realtime1_tws_spkfirst`) from the Web UI brain selector. When the server lists TWS brains, a **Parallel Mind** switch also appears next to the model picker: **Sealed** (TWS off), **Chantless** (Speak-First 120) and **Quick Chant** (Think-First 240). It changes the selected model's tier without a page reload; during a conversation the change applies from the next reply.

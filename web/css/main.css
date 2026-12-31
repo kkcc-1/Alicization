@@ -19,6 +19,8 @@
   /* the two answering architectures (switch bar, bubble tags, per-brain latency) */
   --arch-audio-bg: #EEE8FB; --arch-audio-fg: #4E3592;
   --arch-cascade-bg: #E3EEFC; --arch-cascade-fg: #1E4FA3;
+  --tws-spk-bg: #FCE7F1;    --tws-spk-fg: #9B2360;      /* 无咏唱 / Chantless: sakura */
+  --tws-think-bg: #E7E9FD;  --tws-think-fg: #3A3F9C;    /* 短咏唱 / Quick Chant: starlight indigo */
   --radius-card: 28px;
   --font-body: 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', 'Zen Kaku Gothic New', 'Hiragino Sans', system-ui, sans-serif;   /* interface: Chinese */
   --font-ja: 'Zen Kaku Gothic New', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans SC', 'PingFang SC', system-ui, sans-serif;   /* what was said: Japanese first */
@@ -309,6 +311,14 @@ footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: s
 .seg button[aria-checked="true"][data-arch="cascade"] { background: var(--arch-cascade-bg); color: var(--arch-cascade-fg); }
 .seg button[aria-checked="true"] small { color: inherit; opacity: .8; }
 .seg button:disabled { opacity: .45; }
+.tws-seg[hidden] { display: none; }
+.tws-seg .seg-cap { display: flex; flex-direction: column; justify-content: center; gap: 1px; padding: 0 4px 0 10px; color: var(--ink-3); white-space: nowrap; }
+.tws-seg .seg-cap .seg-t { font-family: var(--font-display); font-size: 12px; font-weight: 700; letter-spacing: .06em; color: var(--ink-2); }
+.tws-seg .seg-cap small { font-size: 10px; letter-spacing: .14em; }
+.tws-seg button .seg-t { font-family: var(--font-display); letter-spacing: .04em; }
+.seg button[aria-checked="true"][data-tws="off"] { background: var(--idle-bg); color: var(--idle-fg); }
+.seg button[aria-checked="true"][data-tws="spk"] { background: var(--tws-spk-bg); color: var(--tws-spk-fg); }
+.seg button[aria-checked="true"][data-tws="think"] { background: var(--tws-think-bg); color: var(--tws-think-fg); }
 .brain-pick { position: relative; flex: 0 1 300px; min-width: 0; }
 .brain-btn {
   display: flex; align-items: center; gap: 10px; width: 100%; min-height: 58px; padding: 6px 12px 6px 14px;
@@ -337,6 +347,9 @@ footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: s
   .seg, .brain-pick { flex: 1 1 100%; }
   .seg button { flex: 1 1 0; padding: 4px 10px; }
   .seg button .seg-t { font-size: 13px; }
+  .tws-seg { flex-wrap: wrap; }
+  .tws-seg .seg-cap { flex: 1 1 100%; flex-direction: row; align-items: baseline; gap: 8px; padding: 2px 10px 0; }
+  .tws-seg button { padding: 4px 8px; }
 }
 
 /* ---- bubble tag + per-brain latency ---------------------------------------- */
@@ -716,6 +729,7 @@ body[data-view-mode="live"] .switchbar { max-width: 1560px; padding-top: 10px; }
 body[data-view-mode="live"] .seg,
 body[data-view-mode="live"] .brain-btn { background: rgba(21, 29, 46, .92); border-color: rgba(255, 255, 255, .12); color: #eef2fa; }
 body[data-view-mode="live"] .seg button { color: #9fb0cf; }
+body[data-view-mode="live"] .tws-seg .seg-cap, body[data-view-mode="live"] .tws-seg .seg-cap .seg-t { color: #9fb0cf; }
 body[data-view-mode="live"] .switch-status { color: #9fb0cf; }
 
 body[data-view-mode="live"] main {

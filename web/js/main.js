@@ -16,7 +16,7 @@ import { createSettingsStore } from './settings-store.js';
 import {
   DEFAULT_UI_LANG, normalizeUiLang, t as tr, applyDomTranslations,
   localizePersonaName, localizePersonaSummary, localizeVoiceName, localizeMemoryMode,
-  localizeBrainNote, localizeVersionPiece,
+  localizeBrainNote, localizeBrainLabel, localizeVersionPiece,
 } from './i18n.js';
 
 const $ = (id) => document.getElementById(id);
@@ -856,9 +856,9 @@ function renderBrainTag(r) {
   let tag = r.meta.querySelector('.brain-tag');
   if (!tag) { tag = el('span', 'brain-tag'); r.meta.append(tag); }
   const item = brainItem(r.brain);
-  tag.textContent = item?.label || r.brain;
+  tag.textContent = item?.label ? localizeBrainLabel(item.label, uiLang()) : r.brain;
   tag.dataset.arch = item?.arch || '';
-  tag.title = item ? `${archLabel(item.arch)} · ${item.label}` : r.brain;
+  tag.title = item ? `${archLabel(item.arch)} · ${localizeBrainLabel(item.label, uiLang())}` : r.brain;
 }
 
 let emotionTimer = null;
@@ -978,7 +978,7 @@ function renderSwitchBar() {
   const bar = $('switchBar');
   const items = brainItems();
   bar.hidden = items.length === 0;
-  if (bar.hidden) { $('brainMenu').hidden = true; return; }
+  if (bar.hidden) { $('brainMenu').hidden = true; $('twsSeg').hidden = true; return; }
   const sel = brainItem(brainUi.selected) || brainItem(brainUi.current) || items[0];
   const arch = sel?.arch;
   for (const b of $('archSeg').querySelectorAll('button[data-arch]')) {
@@ -987,7 +987,11 @@ function renderSwitchBar() {
     b.disabled = !inArch.some(isAvailable);
     b.title = inArch.length ? '' : L('switch.notOnServer');
   }
-  $('brainBtnLabel').textContent = sel?.label || '—';
+  // with the TWS switch showing the tier, the button names the model only ('Qwen3.8-27B · TWS Speak-First 120' -> 'Qwen3.8-27B')
+  const fullLabel = sel?.label ? localizeBrainLabel(sel.label, uiLang()) : '—';
+  const tierShown = sel && twsInfo(sel.id).tier !== 'off';
+  $('brainBtnLabel').textContent = tierShown ? (fullLabel.split(' · ').filter((s) => !/^TWS\b/.test(s)).join(' · ') || fullLabel) : fullLabel;
+  $('brainBtn').title = fullLabel;
   $('brainBtnNote').textContent = localizeBrainNote(sel?.note || '', uiLang());
   $('brainBtnDot').dataset.ok = isAvailable(sel) ? '1' : '0';
   const menu = $('brainMenu');
@@ -1001,7 +1005,7 @@ function renderSwitchBar() {
     const dot = el('span', 'avail'); dot.dataset.ok = isAvailable(b) ? '1' : '0';
     const text = el('span', 'brain-opt-text');
     const noteLoc = localizeBrainNote(b.note || '', uiLang());
-    text.append(el('span', 'l', b.label || b.id), el('span', 'n', isAvailable(b) ? noteLoc : `${L('switch.unavailable')}${noteLoc ? ' · ' + noteLoc : ''}`));
+    text.append(el('span', 'l', b.label ? localizeBrainLabel(b.label, uiLang()) : b.id), el('span', 'n', isAvailable(b) ? noteLoc : `${L('switch.unavailable')}${noteLoc ? ' · ' + noteLoc : ''}`));
     li.append(dot, text);
     if (b.id === brainUi.current && brainUi.live) li.append(el('span', 'cur', L('common.inUse')));
     const pick = () => { if (isAvailable(b)) { closeBrainMenu(); selectBrain(b.id); } };
@@ -1014,7 +1018,8 @@ function renderSwitchBar() {
   else if (brainUi.live && brainUi.current && brainUi.selected && brainUi.current !== brainUi.selected) status = L('switch.nextReply');
   else if (!brainUi.live) status = started ? '' : L('switch.afterStart');
   $('brainStatus').textContent = status;
-  $('footStack').textContent = sel ? `Alice-TTS · ${sel.label} (${archLabel(sel.arch)})` : $('footStack').textContent;
+  $('footStack').textContent = sel ? `Alice-TTS · ${localizeBrainLabel(sel.label, uiLang())} (${archLabel(sel.arch)})` : $('footStack').textContent;
+  renderTwsSeg(sel);
 }
 
 function closeBrainMenu() { $('brainMenu').hidden = true; $('brainBtn').setAttribute('aria-expanded', 'false'); }
@@ -1044,6 +1049,55 @@ document.addEventListener('click', (e) => {
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('brainMenu').hidden) { closeBrainMenu(); $('brainBtn').focus(); } });
 for (const b of $('archSeg').querySelectorAll('button[data-arch]')) b.addEventListener('click', () => selectArch(b.dataset.arch));
 
+// ---------------------------------------------------------------- TWS tier switch (front end only)
+// Brain ids name the tier: `<family>_tws_spkfirst` = Speak-First, `<family>_tws` = Think-First, and the family's plain
+// brain (`<family>`, else `<family>_native` / `<family>_native_think`) = TWS off. A tier button picks the brain of the
+// same family and architecture through selectBrain, so in a live session it applies from the next reply, as the menu
+// does. The switch is hidden when the registry has no TWS brain (START_TWS=0 deployments).
+function twsInfo(id) {
+  if (id.endsWith('_tws_spkfirst')) return { family: id.slice(0, -'_tws_spkfirst'.length), tier: 'spk' };
+  if (id.endsWith('_tws')) return { family: id.slice(0, -'_tws'.length), tier: 'think' };
+  return { family: id.replace(/_native(_think)?$/, ''), tier: 'off' };
+}
+function twsTiers(sel) {
+  const fam = twsInfo(sel.id).family;
+  const out = {};
+  for (const b of brainItems()) {
+    if (b.arch !== sel.arch) continue;
+    const t = twsInfo(b.id);
+    if (t.family === fam && (!out[t.tier] || b.id === fam)) out[t.tier] = b;
+  }
+  return out;
+}
+function renderTwsSeg(sel) {
+  const seg = $('twsSeg');
+  seg.hidden = !brainItems().some((b) => twsInfo(b.id).tier !== 'off');
+  if (seg.hidden) return;
+  $('twsCap').textContent = L('tws.cap');
+  const tiers = sel ? twsTiers(sel) : {};
+  const hasTws = !!(tiers.spk || tiers.think);
+  const cur = hasTws ? twsInfo(sel.id).tier : null;
+  const def = brainUi.registry?.default;
+  const defTier = def ? twsInfo(def).tier : null;
+  for (const btn of seg.querySelectorAll('button[data-tws]')) {
+    const tier = btn.dataset.tws;
+    const b = tiers[tier];
+    btn.setAttribute('aria-checked', String(tier === cur));
+    btn.disabled = !hasTws || !isAvailable(b);
+    btn.querySelector('.seg-t').textContent = L(`tws.${tier}`);
+    const sub = L(`tws.${tier}Sub`);
+    btn.querySelector('small').textContent = tier === defTier && tier !== 'off' ? `${sub} · ${L('tws.default')}` : sub;
+    btn.title = !hasTws ? L('tws.noTier') : !b ? L('switch.notOnServer') : !isAvailable(b) ? L('switch.unavailable') : L(`tws.${tier}Title`);
+  }
+}
+for (const btn of $('twsSeg').querySelectorAll('button[data-tws]')) {
+  btn.addEventListener('click', () => {
+    const sel = brainItem(brainUi.selected) || brainItem(brainUi.current);
+    const b = sel ? twsTiers(sel)[btn.dataset.tws] : null;
+    if (b && isAvailable(b)) selectBrain(b.id);
+  });
+}
+
 function selectArch(arch) {
   const items = brainItems().filter((b) => b.arch === arch);
   const remembered = items.find((b) => b.id === brainUi.byArch[arch] && isAvailable(b));
@@ -1066,7 +1120,7 @@ function selectBrain(id) {
       engine.updateSettings({ brain: id });
     }
   } else if (changed) {
-    toast(`已选择 ${b.label} · 开始对话后生效`);
+    toast(L('switch.selected', { name: localizeBrainLabel(b.label || b.id, uiLang()) }));
   }
   renderSwitchBar();
 }
@@ -1089,7 +1143,7 @@ function renderBrainLat() {
     const med = sorted.length % 2 ? sorted[(sorted.length - 1) / 2] : (sorted[sorted.length / 2 - 1] + sorted[sorted.length / 2]) / 2;
     const tr = el('tr');
     const name = el('td');
-    const tag = el('span', 'brain-tag', item?.label || id); tag.dataset.arch = item?.arch || '';
+    const tag = el('span', 'brain-tag', item?.label ? localizeBrainLabel(item.label, uiLang()) : id); tag.dataset.arch = item?.arch || '';
     name.append(tag);
     const cell = (ms) => { const td = el('td', 'num'); td.innerHTML = fmtSec(ms); return td; };
     tr.dataset.brain = id;
