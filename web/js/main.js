@@ -1053,7 +1053,8 @@ for (const b of $('archSeg').querySelectorAll('button[data-arch]')) b.addEventLi
 // Brain ids name the tier: `<family>_tws_spkfirst` = Speak-First, `<family>_tws` = Think-First, and the family's plain
 // brain (`<family>`, else `<family>_native` / `<family>_native_think`) = TWS off. A tier button picks the brain of the
 // same family and architecture through selectBrain, so in a live session it applies from the next reply, as the menu
-// does. The switch is hidden when the registry has no TWS brain (START_TWS=0 deployments).
+// does. On a server without TWS brains (started without START_TWS=1) the switch still shows, sealed, with the two
+// TWS tiers greyed out and a hint on how to enable them.
 function twsInfo(id) {
   if (id.endsWith('_tws_spkfirst')) return { family: id.slice(0, -'_tws_spkfirst'.length), tier: 'spk' };
   if (id.endsWith('_tws')) return { family: id.slice(0, -'_tws'.length), tier: 'think' };
@@ -1071,23 +1072,24 @@ function twsTiers(sel) {
 }
 function renderTwsSeg(sel) {
   const seg = $('twsSeg');
-  seg.hidden = !brainItems().some((b) => twsInfo(b.id).tier !== 'off');
-  if (seg.hidden) return;
+  seg.hidden = false;
   $('twsCap').textContent = L('tws.cap');
+  const serverTws = brainItems().some((b) => twsInfo(b.id).tier !== 'off');
+  seg.title = serverTws ? '' : L('tws.serverOff');
   const tiers = sel ? twsTiers(sel) : {};
   const hasTws = !!(tiers.spk || tiers.think);
-  const cur = hasTws ? twsInfo(sel.id).tier : null;
+  const cur = hasTws ? twsInfo(sel.id).tier : (serverTws ? null : 'off');
   const def = brainUi.registry?.default;
   const defTier = def ? twsInfo(def).tier : null;
   for (const btn of seg.querySelectorAll('button[data-tws]')) {
     const tier = btn.dataset.tws;
     const b = tiers[tier];
     btn.setAttribute('aria-checked', String(tier === cur));
-    btn.disabled = !hasTws || !isAvailable(b);
+    btn.disabled = !serverTws ? tier !== 'off' : (!hasTws || !isAvailable(b));
     btn.querySelector('.seg-t').textContent = L(`tws.${tier}`);
-    const sub = L(`tws.${tier}Sub`);
+    const sub = !serverTws && tier !== 'off' ? L('tws.notEnabled') : L(`tws.${tier}Sub`);
     btn.querySelector('small').textContent = tier === defTier && tier !== 'off' ? `${sub} · ${L('tws.default')}` : sub;
-    btn.title = !hasTws ? L('tws.noTier') : !b ? L('switch.notOnServer') : !isAvailable(b) ? L('switch.unavailable') : L(`tws.${tier}Title`);
+    btn.title = !serverTws ? L('tws.serverOff') : !hasTws ? L('tws.noTier') : !b ? L('switch.notOnServer') : !isAvailable(b) ? L('switch.unavailable') : L(`tws.${tier}Title`);
   }
 }
 for (const btn of $('twsSeg').querySelectorAll('button[data-tws]')) {
