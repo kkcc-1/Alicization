@@ -31,9 +31,9 @@ from alicization.harness.cua.actions import index_elements, parse_decision, tool
 from alicization.harness.cua.model import CuaModel, Profile
 from alicization.harness.cua.replay import ReplayComputer, load_scenario
 from alicization.harness.cua.risk import COMMIT, NAVIGATE, OBSERVE, REFUSED, REJECTED, classify
-from alicization.harness.cua.runner import CuaRunnerBackend
+from alicization.harness.cua.runner import CuaRunnerBackend, _same_target
 from alicization.harness.cua.types import (NOT_FOUND, STALE_FRAME, UNSUPPORTED, USER_BUSY, Action, Computer,
-                                           ComputerStatus, Element, Rect)
+                                           ComputerStatus, Element, Observation, Rect)
 from alicization.harness.llm import ChatClient
 
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "cua")
@@ -122,17 +122,24 @@ def make(script: Script, computer: ReplayComputer | None = None, settings: dict[
     return CuaRunnerBackend(computer, LLM, settings=cfg, transport=script.transport(), **kw), computer
 
 
+async def begin(backend: CuaRunnerBackend, text: str = "Send hello.", session: Any = None) -> tuple[Any, Any, Any]:
+    """A session, a reader of its events, and the receipt of a prompt, in the order the host does it: the reader
+    is made before the prompt, so it sees the whole turn."""
+    session = session or await backend.create_session()
+    stream = backend.events(session)
+    return session, stream, await backend.prompt(session, text)
+
+
 async def turn(backend: CuaRunnerBackend, session: Any = None, text: str = "Send hello.",
                answer: Any = None) -> tuple[Any, list[Any]]:
     """Prompt and collect the turn's events. ``answer``: what to say to a confirmation ("allow" / "deny"), or a
     function of the request event that does something and may return that word."""
-    session = session or await backend.create_session()
-    receipt = await backend.prompt(session, text)
+    session, stream, receipt = await begin(backend, text, session)
     assert receipt.status == "accepted", receipt
     events: list[Any] = []
 
     async def collect() -> None:
-        async for ev in backend.events(session):
+        async for ev in stream:
             events.append(ev)
             if ev.type == "permission_request" and answer is not None:
                 word = answer(ev) if callable(answer) else answer
@@ -145,7 +152,8 @@ async def turn(backend: CuaRunnerBackend, session: Any = None, text: str = "Send
 
     await asyncio.wait_for(collect(), 10)
     await asyncio.sleep(0.01)
-    assert backend._sessions[session.id].events.empty(), "something came after the terminal event"
+    assert stream.queue.empty(), "something came after the terminal event"
+    await stream.aclose()
     return session, events
 
 
@@ -218,6 +226,9 @@ class ReplayTests(unittest.IsolatedAsyncioTestCase):
             "'rect'": lambda d: d["states"]["home"]["elements"][0].update(rect=[100, 100, -200, 50]),
             "needs 'rect'": lambda d: d["states"]["home"]["elements"][0].update(rect=[100, 100, True, 50]),
         }
+        for value in (float("nan"), float("inf")):
+            with self.assertRaisesRegex(ValueError, "needs 'rect'"):
+                load_scenario(broken(lambda d, v=value: d["states"]["home"]["elements"][0].update(rect=[v, 0, 9, 9])))
         for words, change in cases.items():
             with self.assertRaisesRegex(ValueError, words):
                 load_scenario(broken(change))
@@ -344,8 +355,10 @@ class ModelTests(unittest.IsolatedAsyncioTestCase):
         for bad in ({"coords": "percent"}, {"tool_choice": "none"}, {"max_elements": -1}, {"colour": "red"}):
             with self.assertRaises(ValueError):
                 Profile.from_mapping(bad)
-        for bad in ({"max_steps": 0}, {"max_seconds": 0}, {"speed": 2}, {"stuck_hint": 9}, {"max_steps": True}):
-            with self.assertRaises(ValueError):
+        for bad in ({"max_steps": 0}, {"max_seconds": 0}, {"speed": 2}, {"stuck_hint": 9}, {"max_steps": True},
+                    {"max_seconds": float("inf")}, {"pause_timeout_s": float("nan")}, {"settle_s": float("nan")},
+                    {"close_wait_s": float("inf")}):
+            with self.assertRaises(ValueError, msg=bad):
                 RunnerSettings.from_mapping(bad)
 
 
@@ -402,6 +415,16 @@ class RiskTests(unittest.TestCase):
             self.assertEqual((verdict.cls, verdict.target.name, verdict.reason),
                              (COMMIT, name, "the target matches 'delete'"))
         self.assertFalse(Rect(5, 5, 0, 10).overlaps(Rect(0, 0, 10, 10)))                       # an empty box
+
+    def test_a_disabled_control_is_not_asked_about(self):
+        off = Element("f:11", "button", "Send", Rect(500, 100, 120, 40), enabled=False)
+        panel = Element("f:12", "group", "Composer", Rect(450, 50, 300, 200))
+        for action in (Action("click", element="f:11"), Action("click", point=(510, 110)),
+                       Action("type", point=(510, 110), text="hi", submit=True)):
+            verdict = classify(action, (*self.elements, panel, off), "commit")
+            self.assertEqual((verdict.cls, verdict.reason, verdict.target.ref),
+                             (REJECTED, "the control is disabled", "f:11"))
+        self.assertEqual(classify(Action("click", point=(460, 60)), (*self.elements, panel, off)).cls, NAVIGATE)
 
     def test_what_is_never_done(self):
         self.assertEqual(self.cls(Action("type", element="f:6", text="hunter2")), REFUSED)
@@ -672,9 +695,7 @@ class ConfirmationTests(unittest.IsolatedAsyncioTestCase):
     async def test_an_answer_given_just_before_a_stop_is_said_before_the_end(self):
         for stop in ("cancel", "close"):
             _, backend, machine = self.start()
-            session = await backend.create_session()
-            receipt = await backend.prompt(session, "Send hello.")
-            stream = backend.events(session)
+            session, stream, receipt = await begin(backend, "Send hello.")
             request = (await following(stream, asks))[-1]
             # the answer and the stop come in one breath: the turn has not run in between
             self.assertEqual((await backend.respond_permission(request.request_id, "allow")).status, "delivered")
@@ -682,13 +703,68 @@ class ConfirmationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await backend.cancel(session, receipt.job_ref), "stopping")
                 rest = await following(stream, ended)
                 await asyncio.sleep(0.01)
-                self.assertTrue(backend._sessions[session.id].events.empty(), "something came after the end")
+                self.assertTrue(stream.queue.empty(), "something came after the end")
             else:
                 await backend.close()
                 rest = [ev async for ev in stream]          # (up to the end of the stream)
             self.assertEqual(types(rest), ["permission_resolved", "turn_error"], stop)
             self.assertEqual((rest[0].decision, rest[1].error), ("allow", "cancelled"), stop)
             self.assertEqual([e["target"] for e in machine.executed], ["open", "msg"], stop)
+
+    def test_an_action_is_re_aimed_at_the_control_it_was_aimed_at_among_look_alikes(self):
+        def frame(tag: str, *shapes: Any) -> Observation:
+            elements = tuple(Element(f"{tag}:{i}", role, name, Rect(*box) if box else None, enabled=enabled)
+                             for i, (role, name, box, enabled) in enumerate(shapes, 1))
+            return Observation(tag, b"same picture", "image/png", 1000, 800, elements)
+
+        def aimed(old: Observation, new: Observation, ref: str) -> str | None:
+            action = _same_target(Action("click", element=ref), old, new)
+            return action.element if action is not None else None
+
+        twins = [("button", "Delete", None, True)] * 2                    # two alike, and no box to tell them by
+        self.assertEqual(aimed(frame("a", *twins), frame("b", *twins), "a:2"), "b:2")
+        self.assertEqual(aimed(frame("a", *twins), frame("b", *twins), "a:1"), "b:1")
+        self.assertIsNone(aimed(frame("a", *twins), frame("b", twins[0]), "a:2"))            # one is gone: which?
+        nested = [("button", "Send", (100, 100, 300, 200), True), ("button", "Send", (150, 150, 80, 30), True)]
+        self.assertEqual(aimed(frame("a", *nested), frame("b", *nested), "a:2"), "b:2")      # the node, not its parent
+        self.assertEqual(aimed(frame("a", *nested), frame("b", *nested), "a:1"), "b:1")
+        row = [("button", "Delete", (10, 10, 80, 30), True), ("button", "Delete", (10, 50, 80, 30), True)]
+        moved = [("button", "Delete", (10, 12, 80, 30), True), ("button", "Delete", (10, 52, 80, 30), True)]
+        self.assertEqual(aimed(frame("a", *row), frame("b", *moved), "a:2"), "b:2")          # rows that moved a little
+        off = [row[0], ("button", "Delete", (10, 50, 80, 30), False)]
+        self.assertIsNone(aimed(frame("a", *row), frame("b", *off), "a:2"))                  # not the other Delete
+        flat = [("button", "Delete", (10, 10, 0, 0), True)] * 2                              # boxes that say nothing
+        self.assertEqual(aimed(frame("a", *flat), frame("b", *flat), "a:2"), "b:2")
+
+    async def test_an_approval_holds_on_an_unchanged_screen_with_a_look_alike_in_front(self):
+        layers = [{"id": "backdrop", "role": "image", "name": "", "rect": [0, 0, 1000, 800]},
+                  {"id": "send", "role": "button", "name": "Send", "rect": [100, 320, 120, 40]},
+                  {"id": "icon", "role": "image", "name": "", "rect": [110, 330, 20, 20]}]
+        data = {"name": "layers", "start": "a", "goal_states": ["b"], "states": {
+            "a": {**SCREEN, "elements": layers, "on": [{"action": "click", "target": "send", "goto": "b"}]},
+            "b": {**SCREEN, "elements": []}}}
+        script = Script([call("click", element="e3", note="send by its icon"), DONE], [YES])
+        backend, machine = make(script, ReplayComputer(data))
+        _, events = await turn(backend, answer="allow")
+        self.assertEqual(([e.title for e in events if asks(e)], machine.state, events[-1].type),
+                         (['Click "Send"'], "b", "turn_complete"))
+
+    async def test_nobody_is_asked_about_a_disabled_control(self):
+        box = [{"id": "send", "role": "button", "name": "Send", "rect": [100, 320, 120, 40], "enabled": False}]
+        data = {"name": "off", "start": "a", "goal_states": ["b"], "states": {
+            "a": {**SCREEN, "elements": box, "on": [{"action": "click", "target": "send", "goto": "b"}]},
+            "b": {**SCREEN, "elements": []}}}
+        script = Script([call("click", element="e1", note="send it"), call("click", x=150, y=425, note="send it"),
+                         call("fail", reason="Send is switched off.")])
+        backend, machine = make(script, ReplayComputer(data))
+        backend.trace = []
+        _, events = await turn(backend, answer="allow")
+        self.assertEqual((types(events), machine.executed), (["turn_started", "turn_error"], []))
+        self.assertEqual([step.get("result") for step in backend.trace[:2]], [REJECTED, REJECTED])
+        self.assertIn('e1 button "Send"', script.text_of(0))
+        self.assertIn("[disabled]", script.text_of(0))
+        self.assertIn('(not done: click "Send": the control is disabled)', script.text_of(2))
+        self.assertNotIn("the screen changed", script.text_of(2))
 
     async def test_an_answer_that_is_not_a_one_time_approval_lets_nothing_through(self):
         _, backend, machine = self.start()
@@ -718,21 +794,42 @@ class ConfirmationTests(unittest.IsolatedAsyncioTestCase):
 class LifecycleTests(unittest.IsolatedAsyncioTestCase):
     async def test_one_machine_one_turn(self):
         backend, machine = make(Script([stall]))
-        first, second = await backend.create_session(), await backend.create_session()
-        accepted = await backend.prompt(first, "Send hello.")
+        second = await backend.create_session()
+        first, stream, accepted = await begin(backend)
         self.assertEqual((accepted.status, backend.is_busy(first), backend.is_busy(second)), ("accepted", True, False))
         for session in (first, second, "cua-unknown"):
             self.assertEqual((await backend.prompt(session, "Another thing.")).status, "rejected")
         self.assertEqual(await backend.cancel(second), "not_found")
         self.assertEqual(await backend.cancel(first, "some-other-job"), "not_found")
         self.assertEqual(await backend.cancel(first, accepted.job_ref), "stopping")
-        events = [ev async for ev in _until_terminal(backend, first)]
+        events = await following(stream, ended)
         self.assertEqual(types(events), ["turn_started", "turn_error"])
         self.assertEqual((events[-1].error, events[-1].stop_reason, machine.executed), ("cancelled", "cancelled", []))
         caps = backend.capabilities()
         self.assertEqual((caps.steering, caps.permission_forwarding), ("none", True))
         self.assertFalse(hasattr(backend, "resume_session"))
         await backend.close()
+
+    async def test_every_reader_gets_every_event_from_when_it_was_made(self):
+        backend, _ = make(Script([OPEN, call("fail", reason="enough"), call("fail", reason="enough")]),
+                          settings={"max_sessions": 2})
+        everything = backend.events()                                   # no session: all of them
+        session, one, _ = await begin(backend)
+        two = backend.events(session.id)                                # a second reader, made after the prompt
+        seen = [types(await following(stream, ended)) for stream in (one, two, everything)]
+        whole = ["turn_started", "activity", "turn_error"]
+        self.assertEqual(seen, [whole, whole[1:], whole])               # (what came before a reader is not its)
+        other, _, _ = await begin(backend, "Something else.")
+        both = await following(everything, ended)
+        self.assertEqual(([e.session_id for e in both], one.queue.empty(), two.queue.empty()),
+                         ([other.id, other.id], True, True))
+        late = backend.events(other)                                    # made after the turn: nothing of it
+        await backend.create_session()                                  # one session too many: the oldest goes
+        self.assertEqual([ev async for ev in one] + [ev async for ev in two], [])            # its readers end
+        self.assertEqual([ev async for ev in backend.events("cua-never-made")], [])
+        await backend.close()
+        self.assertEqual([ev async for ev in late] + [ev async for ev in everything], [])
+        self.assertEqual(([ev async for ev in backend.events()], backend._readers), ([], []))
 
     async def test_idle_sessions_beyond_the_cap_are_dropped_oldest_first(self):
         backend, _ = make(Script(), settings={"max_sessions": 2})
@@ -744,12 +841,11 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         script = Script([OPEN, WRITE, call("fail", reason="enough")])
         backend, machine = make(script)
         machine.paused = True
-        session = await backend.create_session()
-        await backend.prompt(session, "Send hello.")
+        session, stream, receipt = await begin(backend, "Send hello.")
         await asyncio.sleep(0.1)
         self.assertEqual((machine.executed, script.bodies), ([], []))      # nothing sent, nothing asked
         machine.paused = False
-        events = [ev async for ev in _until_terminal(backend, session)]
+        events = await following(stream, ended)
         self.assertEqual(types(events)[:3], ["turn_started", "progress", "activity"])
         self.assertIn("paused", events[1].summary)
         self.assertEqual(len(machine.executed), 2)
@@ -794,16 +890,15 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(30)
 
         backend, machine = make(Script([OPEN]), SlowMachine(scenario()))
-        session = await backend.create_session()
-        receipt = await backend.prompt(session, "Send hello.")
+        session, stream, receipt = await begin(backend, "Send hello.")
         await asyncio.sleep(0.05)
         self.assertEqual(await backend.cancel(session, receipt.job_ref), "stopping")
-        events = [ev async for ev in _until_terminal(backend, session)]
+        events = await following(stream, ended)
         self.assertEqual((types(events), events[-1].error), (["turn_started", "turn_error"], "cancelled"))
         self.assertIn("while an action was being carried out: open the form", events[-1].detail)
         await asyncio.sleep(0.01)
         self.assertEqual(await backend.cancel(session, receipt.job_ref), "not_found")
-        self.assertTrue(session and backend._sessions[session.id].events.empty())   # one terminal event, no more
+        self.assertTrue(session and stream.queue.empty())   # one terminal event, no more
         self.assertIn('may or may not have happened: click "Open form"', backend._sessions[session.id].history[-1])
 
     async def test_a_stopped_turn_keeps_the_machine_until_it_has_let_go(self):
@@ -828,9 +923,7 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         machine.goto("typed")
         send = call("click", element="e2", note="send it")
         backend, _ = make(Script([send, send, DONE], [YES]), machine)
-        session = await backend.create_session()
-        receipt = await backend.prompt(session, "Send it.")
-        stream = backend.events(session)
+        session, stream, receipt = await begin(backend, "Send it.")
         request = (await following(stream, asks))[-1]
         await backend.respond_permission(request.request_id, "allow")
         await asyncio.sleep(0.05)                               # the machine has the action now
@@ -859,9 +952,7 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         machine.goto("form")
         script = Script([WRITE, SEND])
         backend, _ = make(script, machine)
-        session = await backend.create_session()
-        receipt = await backend.prompt(session, "Send hello.")
-        stream = backend.events(session)
+        session, stream, receipt = await begin(backend, "Send hello.")
         await asyncio.sleep(0.05)                                       # the machine has the typing action
         self.assertEqual(await backend.cancel(session, receipt.job_ref), "stopping")
         events = await following(stream, ended)
@@ -869,7 +960,7 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         # the action it had went through; no further look, no further model call, no request to the user
         self.assertEqual((types(events), events[-1].error), (["turn_started", "activity", "turn_error"], "cancelled"))
         self.assertEqual(([e["target"] for e in machine.executed], len(script.bodies)), (["msg"], 1))
-        self.assertEqual((backend.broker.pending(), backend._job, backend._sessions[session.id].events.empty()),
+        self.assertEqual((backend.broker.pending(), backend._job, stream.queue.empty()),
                          ([], None, True))
 
     async def test_close_does_not_wait_for_ever_and_survives_being_cut_short(self):
@@ -883,9 +974,7 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         for cut_short in (False, True):
             machine = Stubborn(scenario())
             backend, _ = make(Script([OPEN]), machine, settings={"close_wait_s": 0.1})
-            session = await backend.create_session()
-            await backend.prompt(session, "Send hello.")
-            stream = backend.events(session)
+            session, stream, receipt = await begin(backend, "Send hello.")
             await asyncio.sleep(0.05)
             job_task = backend._job.task
             started = time.monotonic()
@@ -908,11 +997,10 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(30)
 
         backend, machine = make(Script([OPEN]), Slow(scenario()))
-        session = await backend.create_session()
-        await backend.prompt(session, "Send hello.")
+        session, stream, receipt = await begin(backend, "Send hello.")
         await asyncio.sleep(0.05)
         backend._job.task.cancel()                                      # not through ``cancel``: the loop going down
-        events = await following(backend.events(session), ended)
+        events = await following(stream, ended)
         self.assertEqual((types(events), events[-1].error, events[-1].detail),
                          (["turn_started", "turn_error"], "cancelled",
                           "stopped while an action was being carried out: open the form"))
@@ -922,10 +1010,9 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_turn_stopped_before_its_first_step(self):
         script = Script([OPEN])
         backend, machine = make(script)
-        session = await backend.create_session()
-        receipt = await backend.prompt(session, "Send hello.")
+        session, stream, receipt = await begin(backend, "Send hello.")
         self.assertEqual(await backend.cancel(session, receipt.job_ref), "stopping")      # its task has not run yet
-        events = await following(backend.events(session), ended)
+        events = await following(stream, ended)
         self.assertEqual((types(events), events[-1].error), (["turn_started", "turn_error"], "cancelled"))
         self.assertEqual((backend._job, machine.executed, script.bodies), (None, [], []))
         self.assertEqual((await backend.prompt(session, "Send hello.")).status, "accepted")
@@ -1037,11 +1124,8 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
     async def test_stopping_drops_what_was_not_handed_over_and_close_leaves_nothing(self):
         script = Script([OPEN, WRITE, SEND])
         backend, machine = make(script)
-        session = await backend.create_session()
-        receipt = await backend.prompt(session, "Send hello.")
-        stream = backend.events(session)
-        while (await stream.__anext__()).type != "permission_request":
-            pass
+        session, stream, receipt = await begin(backend, "Send hello.")
+        await following(stream, asks)
         job_task = backend._job.task
         await backend.close()
         rest = [ev async for ev in stream]
@@ -1050,13 +1134,6 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(job_task.done())
         self.assertEqual((backend.broker.pending(), machine.state, machine.closed), ([], "typed", True))
         self.assertEqual((await backend.prompt(session, "More.")).status, "rejected")
-
-
-async def _until_terminal(backend: CuaRunnerBackend, session: Any) -> Any:
-    async for ev in backend.events(session):
-        yield ev
-        if ev.type in ("turn_complete", "turn_error"):
-            return
 
 
 class FakeRuntime:
@@ -1232,6 +1309,22 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(trace["confirmations"][0]["answer"], "deny")
         self.assertEqual([s["result"] for s in trace["steps"]], ["ok", "ok", "not_approved"])
         self.assertEqual((trace["model_calls"], trace["prompt_tokens"]), (3, 30))     # the refused step counts too
+
+    def test_limits_that_are_not_numbers_stop_the_run_before_it_starts(self):
+        for flags in (("--max-seconds", "nan"), ("--max-seconds", "inf"), ("--timeout-s", "nan")):
+            script = Script([DONE], [YES])
+            code, trace, err = self.run_cli("settings_dark_mode", script, *flags)
+            self.assertEqual((code, script.bodies, trace["_raw"]), (2, [], "{}"), flags)
+            self.assertIn("error:", err)
+
+    def test_the_trace_names_the_endpoint_by_host_and_port_only(self):
+        code, trace, _ = self.run_cli("settings_dark_mode", Script([DONE], [YES]),
+                                      "--base-url", "http://someone:hunter2@model.test:8443/v1")
+        self.assertEqual((code, trace["endpoint"]), (1, "model.test:8443"))
+        for leak in ("hunter2", "someone"):
+            self.assertNotIn(leak, trace["_raw"])
+        _, trace, _ = self.run_cli("settings_dark_mode", Script([DONE], [YES]))
+        self.assertEqual(trace["endpoint"], "model.test")
 
     def test_a_keyed_endpoint_needs_the_billing_flag(self):
         script = Script([DONE], [YES])

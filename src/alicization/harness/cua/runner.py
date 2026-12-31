@@ -26,6 +26,10 @@ When the model says the task is finished, the screen is looked at once more and 
 claim. A claim the check rejects goes back into the history; after ``verify_rejections`` of them the turn fails
 and says that completion could not be confirmed.
 
+Events are read through ``events()``: every call is a reader of its own that gets every event emitted after it was
+made, of one session or (without a session) of all. A reader made after an event misses it, so make it before
+prompting, as the host does. Readers end when their session is dropped or the backend is closed.
+
 A turn always ends with exactly one event, ``turn_complete`` or ``turn_error``, and nothing of that turn follows
 it. Stopping a turn (``cancel``, ``close``) sends no further action, drops an action that was decided but not yet
 handed to the machine, withdraws a parked request, and says so when an action was already under way. A stopped
@@ -74,7 +78,7 @@ from alicization.harness.cua.actions import element_label, find_element, index_e
 from alicization.harness.cua.model import CallInfo, CuaModel, ModelError, Profile
 from alicization.harness.cua.risk import COMMIT, REFUSED, REJECTED, Verdict, classify, target_set
 from alicization.harness.cua.types import (STALE_FRAME, UNSUPPORTED, USER_BUSY, Action, ActionResult, Computer,
-                                           ComputerStatus, Element, Observation)
+                                           ComputerStatus, Element, Observation, Rect)
 from alicization.harness.llm import LLMConfig
 from alicization.harness.permissions import PermissionBroker, ResolveResult
 
@@ -101,7 +105,6 @@ class _End(Exception):
 class _Session:
     info: BackendSession
     history: collections.deque[str]
-    events: asyncio.Queue = field(default_factory=asyncio.Queue)
     instructions: list[str] = field(default_factory=list)
     committed: set[tuple[Any, ...]] = field(default_factory=set)   # commit actions that were carried out
     typed: list[str] = field(default_factory=list)   # what was typed: scrubbed from whatever is said about it
@@ -196,21 +199,53 @@ def _names(action: Action, obs: Observation) -> list[tuple[str, str, bool]]:
     return sorted((e.role, e.name, e.secure) for e in target_set(action, obs.elements))
 
 
+def _shared(a: Rect | None, b: Rect | None) -> float:
+    """How much of two boxes is common ground: the area they share over the area they cover together."""
+    if a is None or b is None:
+        return 0.0
+    w = min(a.x + a.w, b.x + b.w) - max(a.x, b.x)
+    h = min(a.y + a.h, b.y + b.h) - max(a.y, b.y)
+    both = max(0.0, w) * max(0.0, h)
+    return both / (a.area + b.area - both) if both > 0 else 0.0
+
+
+def _twin(was: Element, old: Observation, new: Observation) -> Element | None:
+    """The element of ``new`` that ``was`` (an element of ``old``) is now, or None when there is none that can be
+    used. Several elements can look alike (same role, name and password flag: two "Delete" buttons, an icon in
+    front of a picture, a node and its parent). They are told apart by their boxes, the one sharing most with the
+    old box being it; where boxes do not decide (there are none, or two share as much), by their order among the
+    look-alikes, which only means something while there are as many of them as before."""
+    def alike(e: Element) -> bool:
+        return (e.role, e.name, e.secure) == (was.role, was.name, was.secure)
+
+    def box(e: Element) -> Rect | None:              # (an empty box says as little as none)
+        return e.rect if e.rect is not None and e.rect.area > 0 else None
+
+    before = [e for e in old.elements if alike(e)]
+    now = [e for e in new.elements if alike(e)]
+    place = next((i for i, e in enumerate(before) if e is was), 0)
+    if box(was) is None:
+        fits = [(i, e) for i, e in enumerate(now) if box(e) is None] if len(now) == len(before) else []
+    else:
+        fits = [(i, e) for i, e in enumerate(now) if box(e) is not None and e.rect.overlaps(was.rect)]
+    if not fits:
+        return None
+    twin = max(fits, key=lambda fit: (_shared(box(was), box(fit[1])), -abs(fit[0] - place)))[1]
+    return twin if twin.enabled else None            # (never the next best: that is another control)
+
+
 def _same_target(action: Action, old: Observation, new: Observation) -> Action | None:
     """The action re-aimed at ``new`` when that frame still shows what it was aimed at in ``old``, else None.
     An element is the same when role, name and being a password field are, it can still be used, and the boxes
-    overlap; a point is the same when the elements under it are, and, where none is known, when the screenshot
-    is unchanged. What the gate looks at is therefore the same too, so its verdict on ``old`` still holds."""
+    overlap (``_twin`` picks among look-alikes); a point is the same when the elements under it are, and, where
+    none is known, when the screenshot is unchanged. What the gate looks at is therefore the same too, so its
+    verdict on ``old`` still holds."""
     if action.kind == "wait":
         return action
     aimed = action
     if action.element is not None:
         was = find_element(old.elements, action.element)
-        if was is None:
-            return None
-        now = next((e for e in new.elements
-                    if (e.role, e.name, e.secure) == (was.role, was.name, was.secure) and e.enabled
-                    and (was.rect is None or (e.rect is not None and e.rect.overlaps(was.rect)))), None)
+        now = _twin(was, old, new) if was is not None else None
         if now is None:
             return None
         aimed = dataclasses.replace(action, element=now.ref)
@@ -244,6 +279,7 @@ class CuaRunnerBackend:
         self.broker = broker or PermissionBroker(timeout_s=self.settings.permission_timeout_s)
         self.trace: list[dict[str, Any]] | None = None
         self._sessions: dict[str, _Session] = {}
+        self._readers: list[_Stream] = []
         self._job: _Job | None = None
         self._ids = itertools.count(1)
         self._uses = itertools.count(1)
@@ -263,8 +299,9 @@ class CuaRunnerBackend:
         idle = sorted((s for s in self._sessions.values() if not self._runs(s)), key=lambda s: s.used)
         while len(self._sessions) >= self.settings.max_sessions and idle:
             gone = idle.pop(0)
-            del self._sessions[gone.info.id]
-            gone.events.put_nowait(None)             # its event stream ends; its id is unknown from now on
+            del self._sessions[gone.info.id]         # its id is unknown from now on, and its readers are done
+            for reader in [r for r in self._readers if r.session_id == gone.info.id]:
+                reader.end()
         s = _Session(BackendSession(id=f"cua-{secrets.token_hex(6)}", backend=self.name, cwd=cwd or ""),
                      history=collections.deque(maxlen=self.settings.history_max), used=next(self._uses))
         self._sessions[s.info.id] = s
@@ -282,11 +319,15 @@ class CuaRunnerBackend:
     def is_busy(self, session: Any) -> bool:
         return self._runs(self._of(session))
 
-    def events(self, session: Any = None) -> Any:
+    def events(self, session: Any = None) -> "_Stream":
+        """A reader of the events of one session, or of every session when none is given. It gets what is emitted
+        from now on. A session this backend does not know (never made, or dropped) has no events: its reader ends
+        at once, as does any reader made after ``close``."""
+        if session is None:
+            return _Stream(self, None, live=not self._closed)
         s = self._of(session)
-        if s is None:
-            raise KeyError(f"unknown session {session!r}")
-        return _Stream(s.events)
+        sid = s.info.id if s is not None else session.id if isinstance(session, BackendSession) else str(session)
+        return _Stream(self, sid, live=s is not None and not self._closed)
 
     async def prompt(self, session: Any, text: str) -> Receipt:
         s = self._of(session)
@@ -334,8 +375,8 @@ class CuaRunnerBackend:
         finally:
             if job is not None:
                 self._ended(job)                     # said here if the task has not: it was not waited for longer
-            for s in self._sessions.values():        # after the last event of the last turn
-                s.events.put_nowait(None)
+            for reader in list(self._readers):       # after the last event of the last turn
+                reader.end()
             with contextlib.suppress(Exception):
                 await self.computer.close()
 
@@ -343,7 +384,10 @@ class CuaRunnerBackend:
     def _emit(self, job: _Job, typ: str, **kw: Any) -> None:
         if job.finished:                             # nothing of a turn follows its terminal event
             return
-        job.session.events.put_nowait(BackendEvent(typ, self.name, job.session.info.id, job.ref, **kw))
+        ev = BackendEvent(typ, self.name, job.session.info.id, job.ref, **kw)
+        for reader in list(self._readers):
+            if reader.session_id in (None, ev.session_id):
+                reader.queue.put_nowait(ev)
 
     def _finish(self, job: _Job, typ: str, **kw: Any) -> None:
         """The one terminal event of a job, and the moment the machine is free again. Whatever comes second is
@@ -649,20 +693,37 @@ class CuaRunnerBackend:
 
 
 class _Stream:
-    """The events of one session, until the session or the backend ends."""
+    """One reader of the backend's events: those of one session, or of all sessions (``session_id`` None). It is
+    registered when it is made, so it gets everything emitted from then on, whoever else is reading."""
 
-    def __init__(self, q: asyncio.Queue):
-        self._q = q
+    _END = object()
+
+    def __init__(self, owner: CuaRunnerBackend, session_id: str | None, *, live: bool = True):
+        self._owner, self.session_id = owner, session_id
+        self.queue: asyncio.Queue = asyncio.Queue()
+        if live:
+            owner._readers.append(self)
+        else:
+            self.queue.put_nowait(self._END)
 
     def __aiter__(self) -> "_Stream":
         return self
 
     async def __anext__(self) -> BackendEvent:
-        ev = await self._q.get()
-        if ev is None:
-            self._q.put_nowait(None)                 # (for whoever else reads this session)
+        item = await self.queue.get()
+        if item is self._END:
+            self.queue.put_nowait(self._END)         # (it stays ended, however often it is read)
             raise StopAsyncIteration
-        return ev
+        return item
+
+    def end(self) -> None:
+        """No further event will come: what is already queued is still read, then the reader stops."""
+        if self in self._owner._readers:
+            self._owner._readers.remove(self)
+            self.queue.put_nowait(self._END)
+
+    async def aclose(self) -> None:
+        self.end()
 
 
 __all__ = ["CuaRunnerBackend"]

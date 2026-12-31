@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import sys
 import time
 from typing import Any
@@ -64,6 +65,8 @@ def _llm(args: argparse.Namespace) -> LLMConfig:
             d[key] = value
     if not d.get("preset") and not (d.get("base_url") and d.get("model")):
         raise ValueError("give --llm-preset, or --base-url and --model")
+    if args.timeout_s is not None and not (math.isfinite(args.timeout_s) and args.timeout_s > 0):
+        raise ValueError("--timeout-s must be a positive number")
     cfg = LLMConfig.from_dict(d)
     if args.extra_body:
         more = json.loads(args.extra_body)
@@ -71,6 +74,16 @@ def _llm(args: argparse.Namespace) -> LLMConfig:
             raise ValueError("--extra-body must be a JSON object")
         cfg.extra_body = {**(cfg.extra_body or {}), **more}
     return cfg
+
+
+def _host(url: str) -> str:
+    """Host and port of an endpoint, without whatever else its address carries (a name and password, a path)."""
+    parts = urlsplit(url)
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    return f"{parts.hostname or ''}:{port}" if port else parts.hostname or ""
 
 
 def _total(calls: list[dict[str, Any]], key: str) -> float | None:
@@ -99,10 +112,11 @@ async def run(args: argparse.Namespace, transport: Any = None) -> tuple[int, dic
     last = None
     try:
         session = await backend.create_session()
+        events = backend.events(session)             # before the prompt: a reader gets what comes after it
         receipt = await backend.prompt(session, task)
         if receipt.status != "accepted":
             raise ValueError(f"the task was not accepted: {receipt.note}")
-        async for ev in backend.events(session):
+        async for ev in events:
             if ev.type == "permission_request":
                 answer = "allow" if args.auto_allow else "deny"
                 confirmations.append({"title": ev.title, "answer": answer})
@@ -119,7 +133,7 @@ async def run(args: argparse.Namespace, transport: Any = None) -> tuple[int, dic
         "scenario": computer.scenario.name,
         "task_from": "argument" if args.task else "scenario",
         "model": cfg.model,
-        "endpoint": urlsplit(cfg.url).netloc,
+        "endpoint": _host(cfg.url),
         "profile": {"coords": profile.coords, "tool_choice": profile.tool_choice,
                     "show_elements": profile.show_elements},
         "steps": backend.trace,

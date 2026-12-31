@@ -27,6 +27,7 @@ fail with a given code.
 from __future__ import annotations
 
 import json
+import math
 import os
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -129,7 +130,8 @@ def load_scenario(source: str | os.PathLike[str] | dict[str, Any], base_dir: str
                 raise _fail(name, f"state {sname!r}: every element needs a unique 'id'")
             box = e.get("rect")
             if not (isinstance(box, list) and len(box) == 4
-                    and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in box)):
+                    and all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+                            for v in box)):
                 raise _fail(name, f"state {sname!r}: element {eid!r} needs 'rect' as [x, y, w, h]")
             if box[2] < 0 or box[3] < 0:
                 raise _fail(name, f"state {sname!r}: element {eid!r}: the size in 'rect' cannot be negative")

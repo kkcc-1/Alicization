@@ -2,7 +2,8 @@
 
 Classes: ``observe`` (waiting: nothing is touched), ``navigate`` (carried out without asking) and ``commit`` (asked
 for each time, see ``runner.py``). Two more answers stop an action before any question: ``refused`` (typing into a
-password field: never done, whoever asks) and ``rejected`` (an action kind this executor does not have).
+password field: never done, whoever asks) and ``rejected`` (an action kind this executor does not have, or an
+action aimed at a control that is disabled: it could not do anything, so nobody is asked about it).
 
 What an action touches is its *target set*: every enabled element whose box contains the point the action lands on,
 plus the element it names. A harmless child (an icon, a label) inside a button that sends something is therefore
@@ -89,6 +90,11 @@ def classify(action: Action, elements: tuple[Element, ...], declared: str = "nor
     if action.kind == "type" and secure is not None:
         return Verdict(REFUSED, "typing into a password field is never done; the user has to type it",
                        secure, targets)
+    aim = find_element(elements, action.element)     # what it is aimed at, usable or not
+    if aim is None:
+        aim = next(iter(elements_at(action_point(action, elements), elements, usable_only=False)), None)
+    if aim is not None and not aim.enabled:
+        return Verdict(REJECTED, "the control is disabled", aim, targets)
     for el in targets:
         word = _commit_word(el)
         if word:

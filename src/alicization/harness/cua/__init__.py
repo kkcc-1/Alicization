@@ -17,6 +17,7 @@ enables it, and the conversation model has no route to it.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, fields
 from typing import Any
 
@@ -53,6 +54,8 @@ class RunnerSettings:
             whole = known[key] == "int"
             if isinstance(value, bool) or not isinstance(value, int if whole else (int, float)):
                 raise ValueError(f"cua settings {key} must be {'an integer' if whole else 'a number'}")
+            if not math.isfinite(value):             # "inf" would switch a limit off, "nan" passes every comparison
+                raise ValueError(f"cua settings {key} must be a finite number")
             # counts start at 1; durations are positive, except the settle pause, which may be switched off
             if whole:
                 too_small = value < 1

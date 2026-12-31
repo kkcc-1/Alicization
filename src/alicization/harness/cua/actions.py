@@ -41,11 +41,12 @@ def action_point(action: Action, elements: tuple[Element, ...]) -> tuple[float, 
     return el.rect.center if el is not None and el.rect is not None else None
 
 
-def elements_at(point: tuple[float, float] | None, elements: tuple[Element, ...]) -> list[Element]:
-    """The enabled elements whose box contains the point, smallest first."""
+def elements_at(point: tuple[float, float] | None, elements: tuple[Element, ...],
+                usable_only: bool = True) -> list[Element]:
+    """The elements whose box contains the point, smallest first; the enabled ones unless told otherwise."""
     if point is None:
         return []
-    hit = [e for e in elements if e.enabled and e.rect is not None and e.rect.contains(*point)]
+    hit = [e for e in elements if (e.enabled or not usable_only) and e.rect is not None and e.rect.contains(*point)]
     return sorted(hit, key=lambda e: e.rect.area)
 
 
