@@ -26,6 +26,11 @@ real desktop, so the exit code follows the executor's own verdict: 0 when it com
 agreed, 1 otherwise, 2 when the run could not start. The probe writes ``probe.json`` and ``window.png`` into a
 directory only its owner can read, and never over a file that is there.
 
+Those lines are how the person follows a task on their desktop. When one cannot be written (the terminal went,
+with the link or before it), nothing more is asked of the desktop from that moment: a task does not start, or is
+stopped and leaves its trace, and a confirmation is answered with "deny". The action whose own line was lost has
+been done by then; it is the last one. A probe, which only looks, goes on.
+
 What the trace never holds: screenshots, the task text, and anything that was typed (only its length).
 
 Confirmations are answered here, since there is no user: with "deny" unless ``--auto-allow`` is given. An endpoint
@@ -47,7 +52,7 @@ import stat
 import sys
 import time
 import traceback
-from typing import Any
+from typing import Any, NoReturn
 from urllib.parse import urlsplit
 
 from alicization.harness.cua import RunnerSettings
@@ -72,8 +77,16 @@ NOT_A_LINK = ("with --driver-stdio, standard input and output are the driver's s
               "stream socket, not a terminal, a file or /dev/null (see scripts/cua_mac_link.sh)")
 
 
+class _Parser(argparse.ArgumentParser):
+    def error(self, message: str) -> NoReturn:
+        """As the base class, except that the usage goes to standard error or nowhere. (The base class prints it
+        to standard output when there is no standard error: on a desktop, into the link to the driver.)"""
+        _put(f"{self.format_usage()}{self.prog}: error: {message}")
+        raise SystemExit(2)
+
+
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="python -m alicization.harness.cua", description=__doc__.split("\n\n")[0])
+    p = _Parser(prog="python -m alicization.harness.cua", description=__doc__.split("\n\n")[0])
     p.add_argument("--scenario", help="a replay scenario: its directory or its JSON file")
     p.add_argument("--driver-stdio", action="store_true",
                    help="work in a window of a real desktop: standard input and output are its driver's MCP stream")
@@ -304,46 +317,47 @@ async def run(args: argparse.Namespace, transport: Any = None) -> tuple[int, dic
 
 
 # ---------------------------------------------------------------- a window of a real desktop
-_unheard = False                  # a line could not be written to standard error: nobody reads it any more
+_hushed: Any = None               # the standard error that was found gone: its descriptor points at nothing since
 
 
-def say(line: str) -> None:
+def say(line: str) -> bool:
     """One line for the person at the other end of the link. Whatever it quotes from a screen is made harmless
-    for a terminal first.
-
-    That terminal goes when the link goes (ssh closes all three streams of a command together), and a run has
-    still to end in order and leave its trace. So a line that cannot be written is dropped, not raised, and
-    standard error is pointed at nothing: what is written there later, by a logger or by the interpreter as it
-    ends, then does not fail either."""
-    global _unheard
+    for a terminal first. False when the line could not be written: it is dropped, not raised."""
     text = "".join(ch if ch.isprintable() else " " for ch in str(line)[:4 * LINE_CHARS])
-    if not _put(one_line(text, LINE_CHARS)):
-        _unheard = True
+    return _put(one_line(text, LINE_CHARS))
 
 
 def _put(text: str) -> bool:
-    """Write a message to standard error. False when it could not be written; it is not raised."""
+    """Write a message to standard error. False when it could not be written; it is not raised.
+
+    On a desktop that stream is a person's terminal, and it goes when the link goes (ssh closes all three streams
+    of a command together), while a run has still to end in order and leave its trace. What is known of it is
+    known of the stream, not of the process: another standard error, later, is tried like a new one."""
     stream = sys.stderr
+    if stream is None or stream is _hushed:          # (none: ``print`` would take standard output in its place,
+        return False                                 # which on a desktop is the link)
     try:
-        if stream is None:                           # closed before the command began. (``print`` would take
-            return False                             # standard output in its place: on a desktop, the link)
         print(text, file=stream, flush=True)
         return True
     except (OSError, ValueError):
-        _hush()
+        _hush(stream)
         return False
 
 
-def _hush() -> None:
-    """Point descriptor 2 at nothing, when that is where standard error writes."""
+def _hush(stream: Any) -> None:
+    """``stream``, standard error, takes nothing more. When it writes to descriptor 2, point that at nothing, so
+    that what is written there later, by a library or by the interpreter as it ends, does not fail; and remember
+    the stream: what goes to it from now on reaches nobody."""
+    global _hushed
     try:
-        if sys.stderr.fileno() != 2:
+        if stream.fileno() != 2:
             return
         nothing = os.open(os.devnull, os.O_WRONLY)
         try:
             os.dup2(nothing, 2)
         finally:
             os.close(nothing)
+        _hushed = stream
     except (OSError, ValueError, AttributeError):
         pass
 
@@ -354,7 +368,7 @@ def _settle() -> None:
     try:
         sys.stderr.flush()
     except (OSError, ValueError, AttributeError):
-        _hush()
+        _hush(sys.stderr)
 
 
 class _Inlet(asyncio.StreamReaderProtocol):
@@ -574,13 +588,13 @@ async def live(args: argparse.Namespace, transport: Any = None,
             except LinkError as exc:
                 raise ValueError(f"the driver could not be reached: {exc} (is it installed and running? try: "
                                  f"cua-driver status)") from None
-            say(f"connected to {session.server['name'] or 'a driver'} {session.server['version']}")
+            shown = say(f"connected to {session.server['name'] or 'a driver'} {session.server['version']}")
             if folder is not None:
                 return await _probe(args, session, listing, folder), None
             problems, offered = check_tools(listing)
             if problems:
                 raise ValueError("\n".join(_unfit(problems, listing)))
-            if _unheard:                             # (a probe only looks, and its record is what it is for)
+            if not shown:                            # (a probe only looks, and its record is what it is for)
                 raise ValueError(UNSEEN)
             assert plan is not None
             return await _work(args, session, offered, *plan, transport, link is None)
@@ -620,10 +634,11 @@ async def _work(args: argparse.Namespace, session: McpSession, offered: dict[str
     stops: list[Any] = []                            # how to stop the run, once it runs
 
     def tell(line: str) -> None:
-        """A line of the run, for the person whose desktop it is. When it can no longer be shown, the run is
-        stopped: the lines are how that person follows what is done there."""
-        say(line)
-        if _unheard:
+        """A line of the run, for the person whose desktop it is: the lines are how they follow what is done
+        there. When one cannot be shown, nothing more is asked of the desktop, from this call on, and the run is
+        stopped (which its loop gets to later)."""
+        if not say(line):
+            computer.halt(UNSEEN)
             for stop_it in stops:
                 stop_it(UNSEEN)
 
@@ -652,8 +667,6 @@ async def _work(args: argparse.Namespace, session: McpSession, offered: dict[str
                 stopping.append(loop.create_task(backend.cancel(chat)))
 
         stops.append(stop)
-        if _unheard:
-            stop(UNSEEN)
 
         async def watch() -> None:                   # a link that closes ends the work at once, not at the
             await session.wait_closed()              # next time the desktop is needed
@@ -666,7 +679,7 @@ async def _work(args: argparse.Namespace, session: McpSession, offered: dict[str
             if ev.type == "permission_request":
                 answer = "allow" if args.auto_allow else "deny"
                 tell(f"confirmation: {ev.title} -> {answer}")
-                if _unheard:                         # a yes that could not be shown is a no
+                if computer.halted is not None:      # a yes that could not be shown is a no
                     answer = "deny"
                 confirmations.append({"title": ev.title, "answer": answer})
                 await backend.respond_permission(ev.request_id, answer)

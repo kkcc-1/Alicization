@@ -114,6 +114,7 @@ _USER_FIRST = frozenset({"user_busy", "screen_locked", "display_asleep"})
 _RPC_BEFORE = frozenset({-32700, -32600, -32601, -32602, -32022, -32000})
 
 NOT_DONE = "not_carried_out"      # ActionResult.code of an action that was skipped after an unconfirmed one
+HALTED = "halted"                 # ... and of one that came after ``halt``: it was not sent
 NOTES = {"unverifiable": "sent, effect not verified", "partial": "only partly done",
          "suspected_noop": "sent, but it probably had no effect"}
 NOTHING_SENT = "nothing was sent"
@@ -288,7 +289,7 @@ class DriverComputer:
     receives one line for a person about each thing that is done."""
 
     def __init__(self, session: McpSession, app: str, *, offered: Mapping[str, Any] | None = None,
-                 say: Callable[[str], None] | None = None, dimensions: tuple[int, ...] = DIMENSIONS):
+                 say: Callable[[str], object] | None = None, dimensions: tuple[int, ...] = DIMENSIONS):
         self._session = session
         self._app = app
         self._offered = {tool: frozenset(names) for tool, names in (offered or {}).items()}
@@ -305,6 +306,18 @@ class DriverComputer:
         self.pin_facts: dict[str, Any] = {}   # how the window was chosen, in numbers (a probe reports them)
         self.carried_out = 0              # actions for which something was sent and that did not fail
         self.uncertain = 0                # actions whose effect the driver could not confirm
+        self.halted: str | None = None    # why nothing more is asked of the desktop (see ``halt``)
+
+    def halt(self, why: str) -> None:
+        """From this call on, ask nothing more of the desktop: looking fails in these words, and an action is
+        answered with "nothing was sent". For whoever has to stop a run at once. Cancelling the run's task is a
+        request that takes effect at a later turn of the event loop, and the run can look, ask its model and
+        hand over one more action before that."""
+        if self.halted is None:
+            self.halted = why
+
+    def _unasked(self) -> ActionResult:
+        return ActionResult(False, HALTED, f"{NOTHING_SENT}: {self.halted}")
 
     # ------------------------------------------------------------------ the four verbs
     async def observe(self) -> Observation:
@@ -329,10 +342,13 @@ class DriverComputer:
         if not self._announced:
             self._announced = True
             self._say(f"window: {self.app_name} - {self.window_title or '(no title)'}")
+        self._usable()                                # halted meanwhile (by whoever was told): nothing is handed on
         self._frame = parsed.frame
         return parsed.observation
 
     async def act(self, actions: list[Action], frame_id: str) -> list[ActionResult]:
+        if self.halted is not None:
+            return [self._unasked() for _ in actions]
         self._usable()
         frame = self._frame
         if frame is None or frame.retired or frame.frame_id != frame_id:
@@ -341,6 +357,9 @@ class DriverComputer:
         results: list[ActionResult] = []
         skip = False
         for action in actions:
+            if self.halted is not None:               # (while the action before this one was being told)
+                results.append(self._unasked())
+                continue
             if skip:
                 results.append(ActionResult(False, NOT_DONE, "not carried out: the action before it was not "
                                                              "confirmed"))
@@ -353,6 +372,8 @@ class DriverComputer:
     async def status(self) -> ComputerStatus:
         if self._closed or self._session.closed:
             return ComputerStatus(connected=False, reason=LINK_GONE)
+        if self.halted is not None:
+            raise ComputerError(self.halted)
         try:
             reply = await self._session.call("screen_lock", {}, timeout=STATUS_TIMEOUT_S)
         except LinkError as exc:
@@ -371,6 +392,8 @@ class DriverComputer:
     def _usable(self) -> None:
         if self._closed or self._session.closed:
             raise ComputerError(LINK_GONE)
+        if self.halted is not None:
+            raise ComputerError(self.halted)
 
     def _gone(self, exc: LinkError, doing: str) -> ComputerError:
         """A failed call for looking, as words for a person."""

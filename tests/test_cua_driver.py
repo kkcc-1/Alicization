@@ -813,7 +813,7 @@ class MachineCase(LinkCase):
         self.assertEqual(problems, [])
         self.lines: list[str] = []
         self.session = session
-        return DriverComputer(session, app, offered=offered, say=self.lines.append, **kw), stand
+        return DriverComputer(session, app, offered=offered, **{"say": self.lines.append, **kw}), stand
 
     @staticmethod
     def sent(stand: StandIn, *tools: str) -> list[dict[str, Any]]:
@@ -1472,6 +1472,40 @@ class ActTests(MachineCase):
         self.assertEqual([r["method"] for r in stand.requests if "id" not in r], ["notifications/initialized"])
 
 
+class HaltTests(MachineCase):
+    async def test_a_halt_holds_from_the_call_that_asks_for_it(self):
+        computer, stand, obs = await self.looking()
+        add = Action("click", element=self.named(obs, "Add").ref)
+        computer.halt("nobody is watching")
+        computer.halt("something else")                                         # the first reason stays
+        before = len(stand.calls)
+        results = await self.act(computer, obs.frame_id, add, add)
+        self.assertEqual([(r.ok, r.code, r.message, r.maybe) for r in results],
+                         [(False, driver.HALTED, "nothing was sent: nobody is watching", False)] * 2)
+        await self.refuses(computer.observe(), "nobody is watching")
+        await self.refuses(computer.status(), "nobody is watching")
+        self.assertEqual((len(stand.calls), stand.count, computer.carried_out, computer.uncertain), (before, 0, 0, 0))
+
+    async def test_a_halt_by_whoever_is_told_of_a_step_ends_it_there(self):
+        def told(line: str) -> None:
+            if line.startswith(words):
+                computer.halt("the line was not shown")
+
+        # Told of the window, at the end of the first look: the look fails, and leaves nothing to act on.
+        words = "window"
+        computer, stand = await self.machine(say=told)
+        await self.refuses(computer.observe(), "the line was not shown")
+        self.assertEqual((len(self.sent(stand, "get_window_state")), self.sent(stand, *INPUT)), (1, []))
+        # Told of an action: it was done, and the one after it in the same call is not sent.
+        words = "click"
+        computer, stand = await self.machine(say=told)
+        obs = await computer.observe()
+        add = Action("click", element=self.named(obs, "Add").ref)
+        results = await self.act(computer, obs.frame_id, add, add)
+        self.assertEqual([(r.ok, r.code) for r in results], [(True, None), (False, driver.HALTED)])
+        self.assertEqual((stand.count, computer.carried_out), (1, 1))
+
+
 class LifeTests(MachineCase):
     async def test_the_lock_state_is_read_and_nothing_is_sent_for_it(self):
         computer, stand = await self.machine()
@@ -1737,7 +1771,7 @@ class LiveTests(CommandCase):
         self.assertEqual((code, len(self.sent(self.stand, "click"))), (0, 1))
         self.assertIn("-> allow", said)
 
-    async def test_a_run_whose_lines_can_no_longer_be_shown_is_stopped(self):
+    async def test_a_run_whose_lines_can_no_longer_be_shown_asks_nothing_more_of_the_desktop(self):
         def until(words: str) -> Any:
             """Standard error that takes lines up to the one that starts with ``words``, and none after."""
             def put(text: str) -> bool:
@@ -1745,13 +1779,29 @@ class LiveTests(CommandCase):
                 return not gone
 
             gone: list[str] = []
-            return mock.patch.multiple(command, _put=put, _unheard=False)
+            return mock.patch.object(command, "_put", put)
 
-        # The line of an action: that action was done, and it is the last one.
-        with until("click"):
-            code, trace, _ = await self.work(Script([ADD, ADD, ADD, DONE], [YES]))
+        def asked() -> list[str]:
+            return [name for name, _ in self.stand.calls]
+
+        # The model here answers without the event loop getting a turn. So nothing in this test is owed to the
+        # moment at which a stop that was asked for takes effect.
+        # The first line of the run proper, at the end of its first look: the look is not handed on. The model is
+        # not asked, and nothing is sent.
+        script = Script([ADD, ADD, DONE], [YES])
+        with until("window"):
+            code, trace, _ = await self.work(script)
         self.assertEqual((code, trace["verified"], trace["error"]), (1, False, command.UNSEEN))
-        self.assertEqual((self.stand.count, trace["actions_carried_out"]), (1, 1))
+        self.assertEqual((script.bodies, self.sent(self.stand, *INPUT)), ([], []))
+        self.assertEqual((trace["actions_carried_out"], trace["actions_not_confirmed"]), (0, 0))
+        self.assertEqual(asked()[-1], "get_window_state")
+        # The line of an action: that action was done, and it is the last thing asked of the desktop.
+        script = Script([ADD, ADD, ADD, DONE], [YES])
+        with until("click"):
+            code, trace, _ = await self.work(script)
+        self.assertEqual((code, trace["verified"], trace["error"]), (1, False, command.UNSEEN))
+        self.assertEqual((self.stand.count, trace["actions_carried_out"], len(script.bodies)), (1, 1, 1))
+        self.assertEqual(asked()[-1], "click")
         # The line of a confirmation: a yes that could not be shown is a no.
         send = call("click", element="e6", note="send it")
         with until("confirmation:"):
@@ -1762,7 +1812,13 @@ class LiveTests(CommandCase):
         with until("connected"), self.assertRaisesRegex(ValueError, "nothing is done on a desktop unseen"):
             await self.work(Script([ADD, DONE], [YES]))
         self.assertEqual(self.stand.calls, [])
-        self.assertFalse(command._unheard)
+        # All of it was known of those streams. With a standard error that takes lines, a run in the same process
+        # is a run like any other.
+        with mock.patch.object(sys, "stderr", None):
+            self.assertFalse(command.say("a line for nobody"))
+        code, trace, said = await self.work(Script([ADD, DONE], [YES]))
+        self.assertEqual((code, trace["error"], self.stand.count), (0, None, 1))
+        self.assertIn('click button "Add"', said)
 
     async def test_the_model_reads_what_could_not_be_verified(self):
         stand = StandIn()
@@ -1945,18 +2001,20 @@ class UsageTests(unittest.TestCase):
         shut.close()
         own = os.fstat(2)
         for stream in (Gone(), shut):
-            with self.subTest(stream=type(stream).__name__), mock.patch.object(command, "_unheard", False), \
-                    mock.patch.object(sys, "stderr", stream), tempfile.TemporaryDirectory() as tmp:
-                command.say("window: Notes - Draft")                            # does not raise
-                self.assertTrue(command._unheard)
-                command.say("and once more")
+            with self.subTest(stream=type(stream).__name__), mock.patch.object(sys, "stderr", stream), \
+                    tempfile.TemporaryDirectory() as tmp:
+                self.assertFalse(command.say("window: Notes - Draft"))          # does not raise, and says so
+                self.assertFalse(command.say("and once more"))
                 # The message about a trace that could not be kept goes the same way on a desktop.
                 self.assertFalse(command._deliver("{}", os.path.join(tmp, "no", "such", "trace.json"), None))
-        with mock.patch.object(command, "_unheard", False), mock.patch.object(sys, "stderr", None), \
-                contextlib.redirect_stdout(io.StringIO()) as link:
-            command.say("window: Notes - Draft")                                # no standard error at all:
-            self.assertEqual((command._unheard, link.getvalue()), (True, ""))   # never on standard output instead
-        self.assertFalse(command._unheard)
+        with mock.patch.object(sys, "stderr", None), contextlib.redirect_stdout(io.StringIO()) as link:
+            self.assertFalse(command.say("window: Notes - Draft"))              # no standard error at all:
+            self.assertEqual(link.getvalue(), "")                                # never on standard output instead
+        heard = io.StringIO()                            # it was known of those streams: another one is written to
+        with contextlib.redirect_stderr(heard):
+            self.assertTrue(command.say("window: Notes - Draft"))
+        self.assertEqual(heard.getvalue(), "window: Notes - Draft\n")
+        self.assertIsNone(command._hushed)
         self.assertTrue(os.path.samestat(own, os.fstat(2)))                      # (not this process's own: it is
         said = io.StringIO()                                                     # not what was written to)
         with contextlib.redirect_stderr(said), tempfile.TemporaryDirectory() as tmp:
@@ -1964,11 +2022,31 @@ class UsageTests(unittest.TestCase):
         self.assertEqual((len(said.getvalue().splitlines()), said.getvalue()[:49]),
                          (1, "error: the trace could not be written to --out (["))
 
+    def test_arguments_that_are_turned_down_are_told_on_standard_error_or_nowhere(self):
+        told, link = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stderr(told), contextlib.redirect_stdout(link), self.assertRaises(SystemExit) as end:
+            command.main(["--driver-stdio", "--no-such-flag"])
+        self.assertEqual((end.exception.code, link.getvalue()), (2, ""))
+        self.assertTrue(told.getvalue().startswith("usage: python -m alicization.harness.cua [-h]"))
+        self.assertTrue(told.getvalue().endswith(
+            "\npython -m alicization.harness.cua: error: unrecognized arguments: --no-such-flag\n"))
+        for stream in (None, io.StringIO()):             # no standard error, or one that is shut
+            if stream is not None:
+                stream.close()
+            with self.subTest(stream=stream), mock.patch.object(sys, "stderr", stream), \
+                    contextlib.redirect_stdout(io.StringIO()) as link, self.assertRaises(SystemExit) as end:
+                command.main(["--driver-stdio", "--no-such-flag"])
+            self.assertEqual((end.exception.code, link.getvalue()), (2, ""))
+
     def test_once_a_line_could_not_be_written_standard_error_takes_whatever_comes(self):
         # Not this command alone writes there: a library may, and the interpreter does as it ends.
+        # And what goes to that stream from then on reaches nobody, which is said; another stream is a new one.
         lines = ("import os, sys", "from alicization.harness.cua import __main__ as command",
-                 "command.say('a line')", "os.write(2, b'from somewhere else')",
-                 "sys.stderr.write('and more' + chr(10))", "sys.stderr.flush()", "raise SystemExit(7)")
+                 "first = command.say('a line')", "os.write(2, b'from somewhere else')",
+                 "sys.stderr.write('and more' + chr(10))", "sys.stderr.flush()",
+                 "again = command.say('to the same stream')", "sys.stderr = open(os.devnull, 'w')",
+                 "other = command.say('to another')",
+                 "raise SystemExit(7 if (first, again, other) == (False, False, True) else 1)")
         reads, writes = os.pipe()
         os.close(reads)
         try:
@@ -2466,6 +2544,11 @@ class ProcessTests(LinkCase):
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=child_env())
         on_the_link, _ = await asyncio.wait_for(proc.communicate(), 30)
         self.assertEqual((proc.returncode, on_the_link, os.path.exists(folder)), (2, b"", False))
+        proc = await asyncio.create_subprocess_exec(       # and arguments that are turned down
+            "sh", "-c", 'exec "$@" 2>&-', "sh", *CHILD, "--driver-stdio", "--no-such-flag",
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=child_env())
+        on_the_link, _ = await asyncio.wait_for(proc.communicate(), 30)
+        self.assertEqual((proc.returncode, on_the_link), (2, b""))
 
     def test_a_far_side_that_stops_reading_ends_the_command_at_once(self):
         folder = os.path.join(self.tmp, "probe")
