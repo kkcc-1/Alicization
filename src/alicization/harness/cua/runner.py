@@ -179,6 +179,7 @@ class _Job:
     cancel_detail: str | None = None     # what the machine was doing when the stop was asked for
     in_flight: str | None = None         # the note of an action the machine is carrying out right now
     look_s: float = 0.0                  # how long the last look of this turn took
+    status_s: float = 0.0                # how long the last question about the machine's status took
     pause_until: float | None = None     # when the pause that is under way has lasted too long (None: none is)
     pause_said: bool = False             # the user has been told that the turn waits for them
     announced: set[str] = field(default_factory=set)   # requests whose end has been said
@@ -773,7 +774,9 @@ class CuaRunnerBackend:
             count["status_asked"] += 1
             return await self.computer.status()
 
+        began = time.monotonic()
         status = await self._machine(job, ask())
+        job.status_s = time.monotonic() - began
         if not status.connected:
             raise _End("turn_error", error="the computer is not connected")
         return status
@@ -1175,22 +1178,35 @@ class CuaRunnerBackend:
         at most ``settle_looks`` of them, none is started once ``settle_s`` has passed, and none that is not
         expected to be back by then, going by how long the last look of this turn took: watching must not make
         a step longer than the pause it replaces. A machine that is asked for its status before a look is asked
-        before these looks too: a look at a locked screen is a failure there, and a pause is not. When the screen has not settled, the rest of ``settle_s`` is
-        waited and None is returned, and the next step looks as it would have. A screen that never shows the
-        same picture twice (a caret that blinks, a clock) therefore costs what it costs without watching."""
+        before these looks too: a look at a locked screen is a failure there, and a pause is not. The question
+        takes time like the look, so there has to be room for both, going by how long the last question took,
+        and when the answer is back the room for the look is measured again: a question that was slow this time
+        is not followed by a look. When the screen has not settled, the rest of ``settle_s`` is waited and None
+        is returned, and the next step looks as it would have. A screen that never shows the same picture twice
+        (a caret that blinks, a clock) therefore costs what it costs without watching."""
         cfg = self.settings
         rec.update(settle_looks=0, settled=False)
+        asked_first = not promises_pause(self.computer)
 
         def left() -> float:
             return cfg.settle_s - (time.monotonic() - began)
 
+        def room(needed: float) -> bool:
+            return 0 < left() >= needed
+
         await self._bounded(job, self._sleep(min(cfg.settle_floor_s, cfg.settle_s)))
         previous: Observation | None = None
-        while rec["settle_looks"] < cfg.settle_looks and 0 < left() >= job.look_s:
-            if not promises_pause(self.computer) and (await self._status(job, rec)).paused:
-                return None                          # the person has the machine: the next step waits for them
-            rec["settle_looks"] += 1
-            frame = await self._again(job, rec)
+        looks_before = rec["looks"]
+        while rec["settle_looks"] < cfg.settle_looks and room(job.look_s + (job.status_s if asked_first else 0)):
+            if asked_first:
+                if (await self._status(job, rec)).paused:
+                    return None                      # the person has the machine: the next step waits for them
+                if not room(job.look_s):
+                    break                            # the question took what was left for the look
+            try:
+                frame = await self._again(job, rec)
+            finally:                                 # only looks that were handed to the machine count
+                rec["settle_looks"] = rec["looks"] - looks_before
             if frame is None:                        # (the same, said by the look of a machine that promised to)
                 return None
             if previous is not None and _same_screen(previous, frame) and not _same_screen(sent_on, frame):

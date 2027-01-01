@@ -3180,6 +3180,48 @@ class SettleWatchTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(trace[0]["settled"])
             self.assertEqual(machine.asked[-2:], ["status", "look"], takes)      # the next step looks, as before
 
+    async def test_the_question_before_a_look_takes_time_and_has_to_fit_too(self):
+        class Timed(Counted):
+            """A machine on which a look takes an eighth of a second, and a question about its status what it is
+            told to: one entry per question, in order, and no time once they are used up."""
+
+            status_takes: list[float] = []
+
+            async def status(self) -> ComputerStatus:
+                clock.now += self.status_takes.pop(0) if self.status_takes else 0.0
+                return await super().status()
+
+            async def observe(self) -> Observation:
+                clock.now += 0.125
+                return await super().observe()
+
+        # (how long the questions take; the looks taken while settling; what was waited; what the machine was
+        # asked after the action; how long the step was busy settling)
+        rows = (([], 2, [0.125, 0.125], [*EARLY, *EARLY, "status"], 500.0),         # quick: watched, and settled
+                ([0.3125] * 9, 0, [0.125, 0.375], ["status", "look"], 500.0),       # known to be slow: not asked
+                # slow this time: no look after it, and only what is left is waited
+                ([0, 0.3125], 0, [0.125, 0.0625], ["status", "status", "look"], 500.0),
+                # slower than all that was left: no look, and no wait either
+                ([0, 0.4375], 0, [0.125], ["status", "status", "look"], 562.5))
+        for takes, looks, slept, after, busy in rows:
+            clock = Clock()
+            machine = Timed(scenario())
+            machine.status_takes = list(takes)
+            _, trace, _ = await self.run_watched(machine, clock, [OPEN])
+            self.assertEqual((trace[0]["settle_looks"], trace[0]["settled"], clock.slept), (looks, looks == 2, slept),
+                             takes)
+            self.assertEqual(machine.asked[machine.asked.index("act") + 1:], after, takes)
+            self.assertEqual((trace[0]["settle_ms"], trace[0]["looks"]), (busy, 1 + looks), takes)
+
+    async def test_a_look_the_end_of_the_turn_kept_from_the_machine_is_not_counted(self):
+        # the time budget runs out while the floor is waited: the look that would have followed is never handed over
+        clock = Clock()
+        machine = Counted(scenario(), pause_in_look=True)
+        _, trace, events = await self.run_watched(machine, clock, [OPEN], settle_s=8, settle_floor_s=4,
+                                                  max_seconds=2)
+        self.assertIn("time budget exhausted", events[-1].error)
+        self.assertEqual((trace[0]["settle_looks"], trace[0]["looks"], machine.asked), (0, 1, ["look", "act"]))
+
     async def test_a_look_that_fails_while_the_screen_settles_ends_the_turn(self):
         class Breaks(Counted):
             async def observe(self) -> Observation:
@@ -3708,6 +3750,53 @@ class AllOnTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((machine.executed, backend.trace[0]["result"]), ([], "approval_stale"))
             else:                                    # the same controls: the action is the one that was approved
                 self.assertEqual(len(machine.executed), 1)
+
+    async def test_an_approval_is_void_once_what_it_was_asked_about_has_changed(self):
+        def says(text: str) -> dict[str, Any]:
+            return {"id": "says", "role": "text", "name": text, "rect": [100, 200, 400, 40]}
+
+        send = {"id": "send", "role": "button", "name": "Send", "rect": [100, 320, 120, 40]}
+        sends = [{"action": "click", "target": "send", "goto": "done"}]
+        dialog = {"name": "dialog", "start": "a", "goal_states": ["done"], "states": {
+            "a": {**SCREEN, "elements": [says("Send to Ann?"), send], "on": sends},
+            "b": {**SCREEN, "elements": [says("Send to everyone?"), send], "on": sends},      # the same button
+            "done": {**SCREEN, "elements": []}}}
+        window = {"id": "win", "role": "window", "name": "Mail", "rect": [0, 0, 1000, 800]}
+        drawn = {**SCREEN, "app": "Mail", "title": "Inbox", "elements": [window],
+                 "on": [{"action": "click", "target": "win", "goto": "done"}]}
+        canvas = {"name": "canvas", "start": "a", "goal_states": ["done"],
+                  "states": {"a": drawn, "b": drawn, "done": {**SCREEN, "elements": []}}}     # b: redrawn
+        press = call("click", x=500, y=500, risk="commit", note="press it")
+        # (what changes; the screens; the action; the state it changes to; the state the action leads to)
+        rows = (("what a dialog says", dialog, call("click", element="e2", note="send it"), "b", "done"),
+                ("where a drag ends", board(), DRAG, "renamed", "filed"),
+                ("where a drag ends", board(), DRAG, "moved", "filed"),
+                ("the picture at a point", canvas, press, "b", "done"))
+        for what, data, step, elsewhere, led_to in rows:
+            for changes in (False, True):
+                case = (what, elsewhere, changes)
+                script = TwoModels([step], [step, call("fail", reason="enough")])
+                machine = Counted(data, pause_in_look=True)
+                backend, _ = all_on(script, machine)
+                backend.trace = []
+
+                def yes(_: Any) -> str:
+                    if changes:
+                        machine.goto(elsewhere)
+                    return "allow"
+
+                _, events = await turn(backend, answer=yes)
+                first = backend.trace[0]
+                # the fast model proposed it, the main model decided it, and the user was asked once
+                self.assertEqual((script.asked[:2], first["escalated"], first["risk"], sum(asks(e) for e in events)),
+                                 ([("fast", "decide"), ("main", "decide")], "commit", "commit", 1), case)
+                if changes:                          # nothing is sent under that approval
+                    self.assertEqual((machine.executed, first["result"], machine.state),
+                                     ([], "approval_stale", elsewhere), case)
+                else:                                # the same approval on a screen that stayed: carried out once
+                    self.assertEqual((len(machine.executed), first["result"], machine.state), (1, "ok", led_to),
+                                     case)
+                await backend.close()
 
     async def test_an_approval_does_not_outlive_a_window_of_another_size(self):
         class Resized(Counted):

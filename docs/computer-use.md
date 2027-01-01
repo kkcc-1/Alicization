@@ -220,9 +220,10 @@ which would cause the model to repeat the action. A screen that never shows the 
 with a blinking caret or a clock) never counts as settled; it still takes the full pause as before, plus the
 cost of the extra looks. Only an action that was carried out is watched; after an action that failed, or that
 may or may not have happened, the executor uses the plain pause. If a machine is asked for its status before
-every look, it is asked before these looks too, so watching adds status questions as well as looks. How much
-time this saves depends on how long a look takes on a real desktop, which has not been measured; a look expected
-to take longer than the remaining pause is not started.
+every look, it is asked before these looks too, so watching adds status questions as well as looks, and each
+look needs room in the pause for its question too. How much time this saves depends on how long a look takes on
+a real desktop, which has not been measured; a look expected to take longer than the remaining pause is not
+started.
 
 **3. An action that finishes the task.** The model may attach `expect_done` to its final action: one sentence
 stating what will have been accomplished once the action takes effect. If the action was carried out and the
@@ -404,7 +405,8 @@ Then, one at a time, in place of `--no-expect-done` (a real desktop already has 
 
 The first thing to check is how long one status question and one look take (`status_ms`, `look_ms`). Watching
 requires two looks within the pause, 0.1 s apart, before it can end the pause early. With a 0.5 s pause, that
-leaves room only if a look takes less than about 0.15 s; above that, switch 2 saves nothing.
+leaves room only if a look takes less than about 0.15 s, counting the status question before it unless
+`--status-with-look` is on; above that, switch 2 saves nothing.
 
 ## What needs a yes
 
@@ -491,7 +493,7 @@ Unknown keys and out-of-range values are refused.
 ## Tests
 
 ```bash
-PYTHONPATH=src python -m unittest discover -s tests -p 'test_cua.py'          # the executor, 188 tests
+PYTHONPATH=src python -m unittest discover -s tests -p 'test_cua.py'          # the executor, 191 tests
 PYTHONPATH=src python -m unittest discover -s tests -p 'test_cua_driver.py'   # the link and the adapter, 127 tests
 ```
 
