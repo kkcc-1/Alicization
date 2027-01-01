@@ -62,6 +62,7 @@ import stat
 import sys
 import time
 import traceback
+from collections import Counter
 from typing import Any, NoReturn
 from urllib.parse import urlsplit
 
@@ -206,10 +207,9 @@ def _totals(steps: list[dict[str, Any]], started: float) -> dict[str, Any]:
     the model counts, one that failed too (``model_calls_failed`` says how many did). A sum of tokens or of cost
     is None as soon as one call did not report its part: not knowing is not zero."""
     calls = [c for step in steps for c in step.get("calls", [])]
-    roles = sorted({c.get("role", "decide") for c in calls})
     return {
         "model_calls": len(calls),
-        "model_calls_by_role": {role: sum(c.get("role", "decide") == role for c in calls) for role in roles},
+        "model_calls_by_role": dict(sorted(Counter(c.get("role", "decide") for c in calls).items())),
         "model_calls_failed": sum("error" in c for c in calls),
         "model_latency_ms": round(sum(c["latency_ms"] for c in calls), 1),
         "prompt_tokens": _total(calls, "prompt_tokens"),

@@ -341,7 +341,7 @@ def _counts(usage: Any, depth: int = 3) -> dict[str, Any]:
     return kept
 
 
-def _count(rec: dict[str, Any], took: dict[str, Any]) -> None:
+def _add_check_look(rec: dict[str, Any], took: dict[str, Any]) -> None:
     """Add to a step's record what the frame for its check took: the look's time, and the questions and looks."""
     rec.update(check_look_ms=took["look_ms"], looks=rec["looks"] + took["looks"],
                status_asked=rec["status_asked"] + took["status_asked"])
@@ -956,13 +956,12 @@ class CuaRunnerBackend:
                     kind = "discarded"
                     raise self._out_of_steps()
             asked += 1
-            kind = "model_error"
             decision = await ask(self.model, DECIDE)
-        except ModelError:
-            self._record(kind=kind, calls=calls, **took, **said_so)
+        except ModelError:                           # (of the main model: the fast model's is dealt with above)
+            self._record(kind="model_error", calls=calls, **took, **said_so)
             raise
         except (_End, asyncio.CancelledError):
-            self._record(kind="discarded" if kind == "discarded" else "unfinished", calls=calls, **took, **said_so)
+            self._record(kind=kind, calls=calls, **took, **said_so)
             raise
         return decision, calls, said_so, tightened, asked
 
@@ -975,7 +974,7 @@ class CuaRunnerBackend:
         prior: tuple[Any, ...] | None = None         # the last action that was sent
         unsure = False                               # the check has just said no to a claim or an expectation
         pending: tuple[str, str, dict[str, Any]] | None = None     # an expectation that waits for its check
-        spent = False                                # an expectation was rejected: no other is acted on
+        expect_rejected = False                      # an expectation was rejected: no other is acted on
         while True:
             if pending is None and decisions >= cfg.max_steps:
                 raise self._out_of_steps()
@@ -985,7 +984,7 @@ class CuaRunnerBackend:
                 obs = await self._frame(job, carried, took)
             except (_End, asyncio.CancelledError):   # no frame, no step: what was asked for it is kept all the same
                 if pending is not None:
-                    _count(pending[2], took)
+                    _add_check_look(pending[2], took)
                 elif took["status_asked"] or took["looks"]:
                     self._record(kind="no_frame", **took)
                 raise
@@ -995,21 +994,24 @@ class CuaRunnerBackend:
                 # asked on this frame, which was taken after it.
                 (claim, shown, acted), pending = pending, None
                 acted["expected"] = True
-                _count(acted, took)
+                _add_check_look(acted, took)
                 complete, why = await self._check(job, acted, obs, claim, expected=True)
                 if complete:
                     s.history.append(f"(finished: {shown})")
                     raise _End("turn_complete", stop_reason="end_turn", summary=shown or "done")
                 # A no. The check took its time, so the step that follows looks for itself, like any other.
-                spent = unsure = True
+                expect_rejected = unsure = True
                 s.history.append(f"(this step was expected to finish the task, but a check of the screen "
                                  f"disagreed: {why}; call `done` when the task is finished)")
                 continue
             index = index_elements(obs, self.model.profile.max_elements)
             # Not routine, as far as the executor can tell by itself: the last action that was sent left the
             # screen as it was, or the check has just said no.
-            alone = ("stalled" if sent_on is not None and _same_screen(sent_on, obs)
-                     else "check_rejected" if unsure else None)
+            alone: str | None = None
+            if sent_on is not None and _same_screen(sent_on, obs):
+                alone = "stalled"
+            elif unsure:
+                alone = "check_rejected"
             unsure = False
             decision, calls, said_so, tightened, asked = await self._decide(job, obs, index, kinds, alone, prior,
                                                                             took, decisions)
@@ -1036,7 +1038,7 @@ class CuaRunnerBackend:
                 try:
                     fresh = await self._frame(job, None, more, ask=False)
                 finally:
-                    _count(rec, more)
+                    _add_check_look(rec, more)
                 complete, why = await self._check(job, rec, fresh, decision.text)
                 if complete:
                     s.history.append(f"(finished: {said})")
@@ -1145,7 +1147,8 @@ class CuaRunnerBackend:
                     raise _End("turn_error", error=f"the last {error_run} actions failed ({outcome})")
             if same == cfg.stuck_hint:
                 s.history.append("(the screen has not changed after this step; do not repeat it, try another way)")
-            if cfg.expect_done and decision.expect and not spent and result.ok and result.message is None:
+            if (cfg.expect_done and decision.expect and not expect_rejected and result.ok
+                    and result.message is None):
                 # Carried out, and the machine had nothing to add (not "sent, effect not verified", not "only
                 # partly done"): the next frame goes to the check, not to another decision.
                 pending = (decision.expect, _scrub(decision.expect, s.typed), rec)

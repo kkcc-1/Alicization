@@ -38,10 +38,9 @@ from __future__ import annotations
 
 import base64
 import re
-import dataclasses
 import time
 from collections.abc import Collection
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from typing import Any
 
 from alicization.harness.cua.actions import (COORDS, EXPECT, Decision, describe_elements, one_line, parse_decision,
@@ -210,7 +209,7 @@ class CuaModel:
 
     def named(self, model: str) -> "CuaModel":
         """The same endpoint, key, extra body, timeout and profile, with another model's name."""
-        return CuaModel(dataclasses.replace(self.cfg, model=model), self.profile, self._transport)
+        return CuaModel(replace(self.cfg, model=model), self.profile, self._transport)
 
     def _system(self, text: str) -> dict[str, Any]:
         """The system message: plain text, or one text part with the cache mark where the profile asks for it."""

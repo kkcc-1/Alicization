@@ -385,7 +385,8 @@ def parse_decision(tool_calls: list[Any], obs: Observation, index: dict[str, Ele
         return invalid("the tool arguments are not a JSON object")
 
     def said(action: Action, default_note: str) -> Decision:
-        risk, expected = args.get("risk"), args.get(EXPECT) if expect else None
+        risk = args.get("risk")
+        expected = args.get(EXPECT) if expect else None
         return Decision(
             "action", action,
             note=one_line(args.get("note") or "", NOTE_CHARS) or default_note,
