@@ -28,7 +28,8 @@ scripted one. So this adapter is narrow on purpose:
 * **Reporting.** The driver says how far it can account for an action. Confirmed is ``ok``; sent but not
   verified, partly done and probably without effect are ``ok`` with a note, and nothing further of a batch is
   carried out; a refusal is a failure with the driver's code; a call that does not come back (the link closed
-  under it, or the work was stopped) is one whose effect is not known. ``stale_frame`` is only answered when
+  under it, or the work was stopped) is one whose effect is not known, and a failure that may have been carried
+  out, in whole or in part, says so (``ActionResult.maybe``). ``stale_frame`` is only answered when
   nothing can have been sent, because the executor answers it by trying again. Nothing the driver writes for a
   person (summary, hint, message) is passed on: only codes and the sentences of this module.
 
@@ -664,7 +665,7 @@ class DriverComputer:
         self.uncertain += typed.note is not None or not pressed.sure
         return ActionResult(False, "enter_not_pressed" if pressed.sure else "enter_uncertain",
                             "the text was typed; Enter " + ("was not pressed" if pressed.sure
-                                                            else "may or may not have been pressed"))
+                                                            else "may or may not have been pressed"), maybe=True)
 
     @staticmethod
     def _touched(frame: _Frame, aim: _Aim) -> list[Element]:
@@ -738,7 +739,7 @@ class DriverComputer:
             code = USER_BUSY
         elif code == "invalid_arguments":
             code = UNSUPPORTED
-        return ActionResult(False, code, NOTHING_SENT if outcome.sure else MAYBE)
+        return ActionResult(False, code, NOTHING_SENT if outcome.sure else MAYBE, maybe=not outcome.sure)
 
 
 def _stacking(window: dict[str, Any]) -> int | None:

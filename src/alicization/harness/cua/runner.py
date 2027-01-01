@@ -116,7 +116,7 @@ class _Session:
     info: BackendSession
     history: collections.deque[str]
     instructions: list[str] = field(default_factory=list)
-    committed: set[tuple[Any, ...]] = field(default_factory=set)   # commit actions that were carried out
+    committed: set[tuple[Any, ...]] = field(default_factory=set)   # commit actions carried out, or perhaps so
     typed: list[_Typed] = field(default_factory=list)   # what was typed: scrubbed from whatever is said about it
     steps: int = 0                       # numbering of the history's step lines, across turns
     used: int = 0                        # order of last use: the idle session used longest ago is dropped first
@@ -676,22 +676,24 @@ class CuaRunnerBackend:
                 raise self._stopped()                # decided, not handed over: dropped
             commit_key = key if verdict.cls == COMMIT else None
             result = await self._dispatch(job, action, obs, note, what, commit_key)
-            if result.code == STALE_FRAME:           # the machine has moved on: look again, try once more
+            if result.code == STALE_FRAME and not result.maybe:
+                # The machine has moved on and nothing was done: look again, try once more.
                 fresh = await self._look(job)
                 aimed = _reaim(action, obs, fresh, decision.risk, verdict)
                 if aimed is not None and not job.cancelled:
                     result = await self._dispatch(job, aimed, fresh, note, what, commit_key)
             s.steps += 1
             outcome = rec["result"] = "ok" if result.ok else result.code or "error"
+            seen = _plain(result.message or "", s.typed)
+            if seen:                                 # what the machine could say about it (its effect was not
+                rec["effect"] = seen                 # verified; nothing was sent; it may or may not have happened):
+            said = f" ({seen})" if seen else ""      # the model reads it on its next step
+            if verdict.cls == COMMIT and (result.ok or result.maybe):
+                s.committed.add(key)                 # done, or perhaps done: asking for it again says so
             if result.ok:
                 error_run = 0
                 job.pause_said = False
-                seen = _plain(result.message or "", s.typed)
-                if seen:                             # what the machine could say about it (its effect was not
-                    rec["effect"] = seen             # verified, say): the model reads it on its next step
-                s.history.append(f"{s.steps}. {what} ({note}) -> ok" + (f" ({seen})" if seen else ""))
-                if verdict.cls == COMMIT:
-                    s.committed.add(key)
+                s.history.append(f"{s.steps}. {what} ({note}) -> ok{said}")
                 self._emit(job, "activity", kind="tool", text=note, tool_status="completed")
                 if decision.progress:
                     self._emit(job, "progress", summary=_scrub(decision.progress, s.typed))
@@ -699,7 +701,7 @@ class CuaRunnerBackend:
                 error_run += 1
                 if outcome == USER_BUSY:             # not carried out: the top of the loop waits for the user
                     self._say_paused(job)
-                s.history.append(f"{s.steps}. {what} ({note}) -> failed: {outcome}")
+                s.history.append(f"{s.steps}. {what} ({note}) -> failed: {outcome}{said}")
                 self._emit(job, "activity", kind="tool", text=note, tool_status="failed")
                 if error_run >= cfg.action_errors:
                     raise _End("turn_error", error=f"the last {error_run} actions failed ({outcome})")

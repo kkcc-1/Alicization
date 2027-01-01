@@ -99,9 +99,15 @@ class Action:
 
 @dataclass(frozen=True)
 class ActionResult:
+    """What came of one action. ``message`` is one short line for the model and the trace. ``maybe`` is for a
+    failure after which the action was, or may have been, carried out in whole or in part (no answer came back;
+    the text is typed and Enter is not): the executor says so to the model, does not try it again on its own,
+    and marks the next confirmation of the same action as a repetition."""
+
     ok: bool
     code: str | None = None
     message: str | None = None
+    maybe: bool = False
 
 
 @dataclass(frozen=True)

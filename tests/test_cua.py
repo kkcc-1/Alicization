@@ -1485,6 +1485,43 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("hello world", json.dumps(backend.trace))
         self.assertNotIn("world", "".join(effects) + script.text_of(2).split("Screen now")[0].split("Steps so far")[1])
 
+    async def test_what_a_machine_says_of_a_failed_action_is_passed_on_and_a_maybe_marks_the_next_asking(self):
+        class Failing(ReplayComputer):
+            """A machine whose next click fails the way the test says."""
+            first: Any = None
+
+            async def act(self, actions: Any, frame_id: str) -> Any:
+                if self.first is not None and actions[0].kind == "click":
+                    first, self.first = self.first, None
+                    return [first]
+                return await super().act(actions, frame_id)
+
+        send = call("click", element="e2", note="send it")
+        cases = ((ActionResult(False, "no_answer", "it may or\r\nmay  not have happened", maybe=True),
+                  "-> failed: no_answer (it may or may not have happened)\n", [False, True]),
+                 (ActionResult(False, "not_allowed", "nothing was sent hello world"),     # (typed text is scrubbed)
+                  "-> failed: not_allowed (nothing was sent [text])\n", [False, False]),
+                 (ActionResult(False, "no_answer"), "-> failed: no_answer\n", [False, False]),
+                 # A machine that says both "look again" and "it may have happened" is not tried again unasked.
+                 (ActionResult(False, STALE_FRAME, "it may or may not have happened", maybe=True),
+                  "-> failed: stale_frame (it may or may not have happened)\n", [False, True]))
+        for first, told, marked in cases:
+            with self.subTest(first=first):
+                machine = Failing(scenario())
+                machine.goto("typed")
+                machine.first = first
+                script = Script([WRITE, send, send, DONE], [YES])
+                backend, _ = make(script, machine)
+                backend.trace = []
+                _, events = await turn(backend, answer="allow")
+                self.assertEqual(events[-1].type, "turn_complete")
+                self.assertIn(told, script.text_of(2))                           # the model reads it next
+                self.assertEqual(["again" in e.title for e in events if asks(e)], marked)
+                failed = [step for step in backend.trace if step.get("result") == first.code]
+                self.assertEqual([step.get("effect") for step in failed], [told[told.find("(") + 1:-2] or None]
+                                 if "(" in told else [None])
+                self.assertNotIn("hello world", json.dumps(backend.trace))
+
     def test_typed_text_is_taken_out_of_what_a_machine_says_however_it_is_spaced(self):
         typed = [_Typed.of("hello world"), _Typed.of("pass\u200dword 12")]
         for said in ("hello world", "hello\r\nworld", "hello  world", "hello\n\nworld", "hello\tworld",

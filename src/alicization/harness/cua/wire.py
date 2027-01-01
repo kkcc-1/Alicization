@@ -256,20 +256,32 @@ class McpSession:
         return tool_reply(await self._request("tools/call", {"name": tool, "arguments": arguments or {}}, timeout))
 
     async def close(self) -> None:
-        """End the session: stop reading, fail what waits, close the writer. Safe to call again."""
+        """End the session: stop reading, fail what waits, close the writer. Safe to call again. The writer is
+        closed whatever becomes of this call, and a call that is itself stopped while it waits says so."""
         self._fail("the link to the driver is closed")
         task, self._task = self._task, None
-        if task is not None and task is not asyncio.current_task():
-            task.cancel()
-            try:
-                await task
-            except asyncio.CancelledError:
-                if not task.cancelled():      # it is this close() that is being cancelled, not the reader
-                    raise
         writer, self._writer = self._writer, None
+        me = asyncio.current_task()
+        asked = me.cancelling() if me is not None else 0
+        try:
+            if task is not None and task is not me:
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    # The reader's own end, which was asked for. It is this close() that is being stopped when
+                    # the reader did not end that way, or when one more request to stop arrived meanwhile (a
+                    # close() in the cleanup of a task that was stopped before is not stopped again by that).
+                    if not task.cancelled() or (me is not None and me.cancelling() > asked):
+                        raise
+        finally:
+            if writer is not None:
+                try:
+                    writer.close()
+                except (OSError, RuntimeError):
+                    pass
         if writer is not None:
             try:
-                writer.close()
                 await asyncio.wait_for(writer.wait_closed(), 2.0)
             except (OSError, asyncio.TimeoutError, RuntimeError):
                 pass

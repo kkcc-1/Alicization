@@ -170,8 +170,10 @@ def _usage(args: argparse.Namespace, on_stdio: bool) -> None:
     if args.probe is not None:
         if args.task is not None or args.task_file is not None or args.out is not None or args.auto_allow:
             raise ValueError("--probe only looks: it takes no task, no --out and no --auto-allow")
+        if not args.probe.strip():
+            raise ValueError("--probe needs a directory to write into")
     else:
-        if not args.out:
+        if not (args.out or "").strip():
             raise ValueError("--driver-stdio needs --out: standard output is the link to the driver")
         if args.task is None and args.task_file is None:
             raise ValueError("--driver-stdio needs a task: --task or --task-file")
@@ -300,7 +302,11 @@ class _Outlet(asyncio.BaseProtocol):
 
     A session closes its writer last, when nothing reads any more. So the reading end of the same link is handed
     to this object (``inlet``) and closed with it: both ends are then shut, and known to be, before the loop
-    ends."""
+    ends.
+
+    The two pipes are one link. When the far side stops reading, nothing more can be asked of it, so the reading
+    end is closed too (as a socket ends in both directions): the session then sees the end of the stream at once,
+    and a call that waits fails as closed instead of waiting out its time."""
 
     def __init__(self) -> None:
         self._transport: Any = None
@@ -322,15 +328,22 @@ class _Outlet(asyncio.BaseProtocol):
         if not self._lost.done():
             self._lost.set_result(None)
         self._room.set()
+        if self.inlet is not None:
+            self.inlet[0].close()
+
+    def _shut(self) -> bool:
+        """Whether nothing can be written any more. A pipe whose far side is gone is closing from the moment a
+        write to it fails, a turn of the loop before that is said with ``connection_lost``."""
+        return self._transport is None or self._lost.done() or self._transport.is_closing()
 
     def write(self, data: bytes) -> None:
-        if self._transport is None or self._lost.done():
+        if self._shut():
             raise ConnectionResetError("the pipe is closed")
         self._transport.write(data)
 
     async def drain(self) -> None:
         await self._room.wait()
-        if self._lost.done():
+        if self._shut():
             raise ConnectionResetError("the pipe is closed")
 
     def close(self) -> None:
@@ -388,7 +401,7 @@ async def _stdio() -> tuple[asyncio.StreamReader, _Outlet]:
 def _private_dir(path: str) -> int:
     """Open the directory a probe writes into, making it when it is not there: a real directory of this user that
     nobody else can enter, with neither of the probe's files in it. Returns its descriptor."""
-    path = path.rstrip("/") or "/"
+    path = path.rstrip("/") or path[:1]              # ("dir/" is "dir"; "/" stays what it is; nothing stays nothing)
     try:
         if not os.path.lexists(path):
             os.mkdir(path, 0o700)
@@ -577,6 +590,9 @@ async def _work(args: argparse.Namespace, session: McpSession, offered: dict[str
         "cost_usd": _total(calls, "cost"),
         "wall_s": round(time.monotonic() - started, 2),
     }
+    if computer.uncertain:                           # said where the person reads: such an action is not a no
+        say(f"not confirmed: {computer.uncertain} action{'s' if computer.uncertain != 1 else ''} may or may not "
+            f"have taken effect")
     say(f"done: {last.summary}" if done else f"stopped: {error}" + (f" ({detail})" if detail else ""))
     return (0 if done else 1), trace
 

@@ -46,7 +46,7 @@ SRC = os.path.join(os.path.dirname(TESTS), "src")
 LINK_SCRIPT = os.path.join(os.path.dirname(TESTS), "scripts", "cua_mac_link.sh")
 sys.path.insert(0, TESTS)                                            # the scripted model lives in test_cua.py
 
-from test_cua import DONE, LLM, YES, Script, call, turn  # noqa: E402
+from test_cua import DONE, LLM, YES, Script, asks, call, turn  # noqa: E402
 
 from alicization.harness.cua import RunnerSettings  # noqa: E402
 from alicization.harness.cua import __main__ as command  # noqa: E402
@@ -436,6 +436,64 @@ class WireTests(LinkCase):
         reply = tool_reply({"content": [{"type": "text", "text": t} for t in ("a", "", "b" * 1500, "c" * 1500, "d")]})
         self.assertEqual(reply.text, "a\n" + "b" * 1500 + "\n" + "c" * 497)      # bounded, empty parts left out
         self.assertEqual(len(reply.text), 2000)
+
+    async def test_a_close_that_is_stopped_still_closes_the_writer_and_says_that_it_was_stopped(self):
+        class SlowToStop:
+            """A stream whose reading takes a moment to stop."""
+
+            async def read(self, _: int) -> bytes:
+                try:
+                    await asyncio.sleep(30)
+                except asyncio.CancelledError:
+                    await asyncio.sleep(0.2)
+                    raise
+                return b""
+
+        class Writer:
+            closed = 0
+
+            def write(self, _: bytes) -> None:
+                pass
+
+            async def drain(self) -> None:
+                pass
+
+            def close(self) -> None:
+                Writer.closed += 1
+
+            async def wait_closed(self) -> None:
+                pass
+
+        session = McpSession(SlowToStop(), Writer())
+        await self.fails(session.start(timeout=0.01), TIMEOUT)                   # (the reader is running)
+        closing = asyncio.ensure_future(session.close())
+        await asyncio.sleep(0.05)                                                # it waits for the reader to end
+        self.assertFalse(closing.done())
+        closing.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await asyncio.wait_for(closing, 5)
+        self.assertEqual((closing.cancelled(), Writer.closed, session.closed), (True, 1, True))
+        await session.close()                                                    # and again: nothing more to do
+        self.assertEqual(Writer.closed, 1)
+
+        # A close() in the cleanup of a task that was stopped before is not stopped by that: it finishes.
+        Writer.closed = 0
+        session, finished = McpSession(SlowToStop(), Writer()), []
+        await self.fails(session.start(timeout=0.01), TIMEOUT)
+
+        async def work() -> None:
+            try:
+                await asyncio.sleep(30)
+            finally:
+                await session.close()
+                finished.append(Writer.closed)
+
+        working = asyncio.ensure_future(work())
+        await asyncio.sleep(0.05)
+        working.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await asyncio.wait_for(working, 5)
+        self.assertEqual(finished, [1])
 
     async def test_handshake_listing_and_a_call(self):
         session, peer = await self.linked()
@@ -1111,6 +1169,7 @@ class ActTests(MachineCase):
                 stand.answers["click"] = [answer]
                 result = (await self.act(computer, obs.frame_id, Action("click", element=obs.elements[0].ref)))[0]
                 self.assertEqual((result.ok, result.code, result.message), (False, code, message))
+                self.assertEqual(result.maybe, message is maybe)                # said to the executor as a fact too
         self.assertEqual(stand.count, 0)
         self.assertEqual(computer.carried_out, 0)
         self.assertNotIn("free text", " ".join(self.lines))
@@ -1246,6 +1305,7 @@ class ActTests(MachineCase):
             with self.subTest(code=code):
                 result, stand, computer, obs = await case(None, key_answer)
                 self.assertEqual((result.ok, result.code), (False, code))       # never "look again and retry"
+                self.assertTrue(result.maybe)                                   # in part it was done: the text
                 self.assertEqual(stand.typed, ["dear all"])
                 self.assertIn("the text was typed", result.message)
                 self.assertEqual((computer.carried_out, computer.uncertain), (1, int(code == "enter_uncertain")))
@@ -1401,6 +1461,35 @@ class ExecutorTests(MachineCase):
         self.assertEqual((events[-1].type, stand.count), ("turn_complete", 1))
         self.assertEqual([c["element_token"] for c in self.sent(stand, "click")], ["s00000001:0", "s00000066:0"])
 
+    async def test_what_the_driver_cannot_account_for_is_told_to_the_model_and_marks_the_next_asking(self):
+        send = call("click", element="e6", note="send it")
+        cases = ((rpc_error(-32603), "-> failed: driver_error (it may or may not have happened)\n", True),
+                 (fault("operation_failed", effect="unknown"),
+                  "-> failed: operation_failed (it may or may not have happened)\n", True),
+                 (turned_away("not_allowed"), "-> failed: not_allowed (nothing was sent)\n", False))
+        for first, told, marked in cases:
+            with self.subTest(told=told):
+                script = Script([send, send, DONE], [YES])
+                backend, stand = await self.executor(script)
+                backend.trace = []
+                stand.answers["click"] = [first]
+                _, events = await turn(backend, answer="allow")
+                self.assertEqual((events[-1].type, len(self.sent(stand, "click"))), ("turn_complete", 2))
+                self.assertIn(told, script.text_of(1))
+                again = " (again: this was already done once in this task)" if marked else ""
+                self.assertEqual([e.title for e in events if asks(e)], ['Click "Send"', 'Click "Send"' + again])
+                self.assertEqual(backend.trace[0]["effect"], told[told.find("(") + 1:-2])
+                self.assertNotIn("free text", json.dumps(backend.trace) + script.text_of(1))
+        # Text that is typed while Enter is not known to have been pressed: the model is told both halves.
+        write = call("type_text", element="e3", text="dear all", submit=True, note="write the title")
+        script = Script([write, DONE], [YES])
+        backend, stand = await self.executor(script)
+        stand.answers["press_key"] = [rpc_error(-32603)]
+        _, events = await turn(backend, answer="allow")
+        self.assertIn("-> failed: enter_uncertain (the text was typed; Enter may or may not have been pressed)\n",
+                      script.text_of(1))
+        self.assertEqual(stand.typed, ["dear all"])
+
     async def test_while_the_screen_is_locked_nothing_is_sent_and_the_turn_ends_in_time(self):
         script = Script([ADD, DONE], [YES])
         backend, stand = await self.executor(script, pause_timeout_s=0.2)
@@ -1526,6 +1615,7 @@ class LiveTests(CommandCase):
         code, trace, said = await self.work(Script([ADD, DONE]), stand=stand)
         self.assertEqual((code, trace["actions_carried_out"], trace["actions_not_confirmed"]), (1, 0, 1))
         self.assertIn('click button "Add" -> ', said)
+        self.assertEqual(said.splitlines()[-2], "not confirmed: 1 action may or may not have taken effect")
 
     async def test_a_driver_that_does_not_offer_what_is_needed_is_not_used(self):
         stand = StandIn()
@@ -1623,6 +1713,12 @@ class UsageTests(unittest.TestCase):
             self.refused("only looks", "--driver-stdio", "--app", "Notes", "--probe", tmp, "--task", "Do it.")
             self.refused("only looks", "--driver-stdio", "--app", "Notes", "--probe", tmp, "--auto-allow")
             self.refused("only looks", "--driver-stdio", "--app", "Notes", "--probe", tmp, "--out", out)
+            for empty in ("", "  "):
+                self.refused("--probe needs a directory", "--driver-stdio", "--app", "Notes", "--probe", empty)
+                self.refused("needs --out", "--driver-stdio", "--app", "Notes", "--task", "Do it.", "--out", empty,
+                             *model)
+            with self.assertRaisesRegex(ValueError, "--probe '' is not a directory"):    # never "/" for nothing
+                command._private_dir("")
             self.refused("go with --driver-stdio", "--scenario", "x", "--app", "Notes", *model)
             self.refused("go with --driver-stdio", "--scenario", "x", "--probe", tmp, *model)
             with mock.patch.object(command, "_is_link", return_value=False):
@@ -1873,6 +1969,66 @@ class _KeptOpen:
         pass
 
 
+class OutletTests(LinkCase):
+    """The writing pipe of the command and its reading pipe are one link."""
+
+    async def joined(self) -> tuple[McpSession, Any, int]:
+        """A session over two pipes joined the way the command joins its standard streams, its writing end, and
+        the descriptor the far side reads from. The far side never hangs up."""
+        loop = asyncio.get_running_loop()
+        to_here, far_writing = os.pipe()
+        far_reading, from_here = os.pipe()
+        reader = asyncio.StreamReader()
+        reading, inlet = await loop.connect_read_pipe(lambda: command._Inlet(reader),
+                                                      os.fdopen(to_here, "rb", buffering=0))
+        _, outlet = await loop.connect_write_pipe(command._Outlet, os.fdopen(from_here, "wb", buffering=0))
+        outlet.inlet = (reading, inlet.lost)
+        session = McpSession(reader, outlet)
+        self.addCleanup(os.close, far_writing)
+        self.addAsyncCleanup(session.close)
+        return session, outlet, far_reading
+
+    async def test_a_far_side_that_stops_reading_ends_the_link_at_once(self):
+        # Gone before the request is written: the write fails, and the call with it.
+        session, outlet, far_reading = await self.joined()
+        os.close(far_reading)
+        started = time.monotonic()
+        error = await self.fails(session.start(timeout=20), CLOSED)
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual((str(error), session.closed), ("the link to the driver is closed", True))
+        await asyncio.wait_for(outlet.wait_closed(), 5)                          # both ends, and known to be
+
+        # Gone while a call waits for its answer: the reading end ends with it.
+        session, outlet, far_reading = await self.joined()
+        starting = asyncio.ensure_future(session.start(timeout=20))
+        os.set_blocking(far_reading, False)
+        arrived: list[bytes] = []
+
+        def request_arrived() -> bool:
+            try:
+                arrived.append(os.read(far_reading, 65536))
+            except BlockingIOError:
+                return False
+            return True
+
+        await self.until(request_arrived)
+        os.close(far_reading)
+        started = time.monotonic()
+        await self.fails(starting, CLOSED)
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertIn(b'"initialize"', arrived[0])
+        await asyncio.wait_for(outlet.wait_closed(), 5)
+
+    async def test_a_writing_end_that_is_closing_takes_nothing_more(self):
+        _, outlet, far_reading = await self.joined()
+        os.close(far_reading)
+        with self.assertRaises(ConnectionResetError):                            # in the same turn of the loop
+            outlet.write(b"{}\n")
+            await outlet.drain()
+        with self.assertRaises(ConnectionResetError):
+            outlet.write(b"{}\n")
+
+
 class ProcessTests(LinkCase):
     """The command as it is started over ssh: a process whose standard input and output are the link."""
 
@@ -1935,6 +2091,26 @@ class ProcessTests(LinkCase):
                     self.assertEqual((done.returncode, done.stdout or ""), (2, ""))
                     self.assertEqual(done.stderr.splitlines(), [f"error: {command.NOT_A_LINK}"])
                     self.assertFalse(os.path.exists(folder))                    # and before anything was made
+
+    def test_a_far_side_that_stops_reading_ends_the_command_at_once(self):
+        folder = os.path.join(self.tmp, "probe")
+        proc = subprocess.Popen([*CHILD, "--driver-stdio", "--app", "Notes", "--probe", folder], text=True,
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                env=child_env())
+        try:
+            proc.stdout.close()                       # nobody reads what the command writes; its input stays open
+            started = time.monotonic()
+            code = proc.wait(timeout=60)
+            self.assertLess(time.monotonic() - started, 15)                      # (it would wait 30 s for an answer)
+            self.assertEqual((code, proc.stderr.read().splitlines()),
+                             (2, ["error: the driver could not be reached: the link to the driver is closed (is it "
+                                  "installed and running? try: cua-driver status)"]))
+            self.assertFalse(os.path.exists(os.path.join(folder, "probe.json")))
+        finally:
+            proc.kill()
+            proc.wait()
+            proc.stdin.close()
+            proc.stderr.close()
 
     async def test_a_task_over_pipes_and_a_signal_that_stops_one(self):
         out = os.path.join(self.tmp, "trace.json")
