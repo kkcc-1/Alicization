@@ -13,7 +13,8 @@ The canvas is off by default. Turned off, nothing of it reaches the reply model:
 the per-turn reminder are byte-identical to a build without the feature.
 
 The logic is covered by unit tests with scripted agents and a scripted model endpoint, and the panel by a
-browser test. It has not yet been run end to end with live voice; see [Known limits](#known-limits).
+browser test. Live runs so far are short sessions with one synthetic voice on one deployment; see
+[Known limits](#known-limits).
 
 ## Turning it on
 
@@ -399,7 +400,7 @@ under TWS yet.
   catches what does not fit.
 - The check for a reply that promises page work and calls nothing is a word pattern for Chinese, Japanese and
   English, and a word pattern misses phrasings: a request or a commitment in words it does not know gets no
-  call ("再来一页" names no making verb). It is unit-tested and has fired in one live session.
+  call ("再来一页" names no making verb). It is unit-tested and has fired in a few live sessions.
 - Desktop-hosted agents (Electron client) cannot make a canvas: their files are on your computer, where
   the server cannot watch them. A canvas goes to an agent on the server instead.
 - The panel was tested in current Chrome only.
