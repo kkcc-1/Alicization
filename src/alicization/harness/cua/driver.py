@@ -11,8 +11,10 @@ scripted one. So this adapter is narrow on purpose:
   size the driver declares), the controls the driver can address (their ``ref`` is the driver's one-frame token),
   and after them the rows it can only show (static text: a dialog's question lives there). The latter get a ref
   made here and are acted on by their place.
-* **Names.** A name is the control's label. What a text field holds is never used as its name: the driver falls
-  back to a field's content when it has no label, and such a label is dropped.
+* **Names.** A name is the control's label. What a text field holds is never used as its name. The driver fills
+  the label from the title, else the description, else what the field holds, and only then its placeholder; so a
+  label that is the field's content is dropped, and the name is what the app itself calls the field (title,
+  description, placeholder or help, which the driver also gives one by one), or nothing.
 * **Secure fields.** macOS marks them by role or subrole; any positive sign makes the element ``secure``, and
   typing into one is refused here as well as by the gate.
 * **Long names.** Names and roles are kept up to a bound. The gate decides on what it is given, so an element
@@ -520,11 +522,14 @@ class DriverComputer:
             if sub and sub != role:
                 role = f"{role} ({sub})"
             label, value = row.get("label"), row.get("value")
-            named_by_app = {v for v in (row.get(k) for k in ("title", "description", "placeholder"))
-                            if isinstance(v, str)}
+            named_by_app = [v for v in (row.get(k) for k in ("title", "description", "placeholder", "help"))
+                            if isinstance(v, str) and _line(v)]
             if entry and isinstance(label, str) and label == value and label not in named_by_app:
-                label = ""                            # the driver fell back to what the field holds
-                facts["unnamed_text_entry"] += 1
+                label = ""                            # the driver fell back to what the field holds: never a name
+            if not _line(label) and named_by_app:
+                label = named_by_app[0]               # what the app calls it (a placeholder comes after the value
+            if entry and not _line(label):            # in the driver's label, so a field that holds text has
+                facts["unnamed_text_entry"] += 1      # lost it there)
             rect = _box(row.get("screenshot_frame")) if addressable else None
             if rect is None and window is not None:
                 at = _box(row.get("frame"))
@@ -665,12 +670,13 @@ class DriverComputer:
             self._say(f"{said} and press Enter")
             notes = [n for n in (typed.note, pressed.note and f"Enter: {pressed.note}") if n]
             return self._done("; ".join(notes) or None)
-        # The text is there. Whatever happened to Enter, "look again and retry" would type it a second time.
+        # The text went out. Whatever happened to Enter, "look again and retry" would type it a second time.
         self._say(f"{said}; Enter -> {pressed.code}")
         self.uncertain += typed.note is not None or not pressed.sure
+        text_was = "typed" if typed.note is None else typed.note        # (no more than the driver said of it)
         return ActionResult(False, "enter_not_pressed" if pressed.sure else "enter_uncertain",
-                            "the text was typed; Enter " + ("was not pressed" if pressed.sure
-                                                            else "may or may not have been pressed"), maybe=True)
+                            f"the text was {text_was}; Enter " + ("was not pressed" if pressed.sure
+                                                                  else "may or may not have been pressed"), maybe=True)
 
     @staticmethod
     def _touched(frame: _Frame, aim: _Aim) -> list[Element]:

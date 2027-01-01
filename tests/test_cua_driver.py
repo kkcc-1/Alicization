@@ -883,6 +883,41 @@ class ObserveTests(MachineCase):
         self.assertEqual((await computer.observe()).title, "Draft")          # the front one of the ordinary three
         self.assertEqual(self.sent(stand, "list_windows"), [{"pid": 700, "on_screen_only": True}])
 
+    async def test_a_field_is_named_by_what_the_app_calls_it_and_never_by_what_it_holds(self):
+        def field(**given: Any) -> dict[str, Any]:
+            return {"role": "AXTextField", "frame": {"x": 120, "y": 110, "w": 200, "h": 20}, **given}
+
+        cases = [
+            # The driver's label is the title, else the description, else what the field holds, else the
+            # placeholder. A field that holds text and has a placeholder only comes with its content as label.
+            (field(label="old text", value="old text", placeholder="Passcode"), "Passcode"),
+            (field(label="cats", value="cats", placeholder="Search"), "Search"),
+            (field(label="Search", value="Search", placeholder="Search"), "Search"),   # holds the word itself
+            (field(label="old text", value="old text", description="Amount", placeholder="0.00"), "Amount"),
+            (field(label="", value="old text", description="Body", title=""), "Body"),   # an empty title came first
+            (field(value="old text", placeholder="Note"), "Note"),                       # no label at all
+            (field(label="old text", value="old text"), ""),                             # the app calls it nothing
+            (field(label="old text", value="old text", placeholder="  \n "), ""),
+            (field(label="old text", value="old text", placeholder=7, title=["x"]), ""),
+            (field(label="old text", value="old text", title="   ", placeholder="Passcode"), "Passcode"),
+            (field(label="   ", value="old text", title="   ", placeholder="Passcode"), "Passcode"),
+            (field(label="Title", value="old text", title="Title", placeholder="Passcode"), "Title"),   # as given
+            ({"role": "AXButton", "label": "", "description": "Close", "frame": {"x": 1, "y": 1, "w": 9, "h": 9}},
+             "Close"),
+            # Called something by its help only (a button that is a picture; a field with a hint on hovering).
+            ({"role": "AXButton", "help": "Delete this note", "frame": {"x": 1, "y": 1, "w": 9, "h": 9}},
+             "Delete this note"),
+            (field(label="old text", value="old text", help="Your password"), "Your password"),
+            (field(label="old text", value="old text", placeholder="Code", help="Your password"), "Code"),
+        ]
+        for row, name in cases:
+            with self.subTest(row=row):
+                computer, stand = await self.machine()
+                stand.rows[2] = row
+                obs = await computer.observe()
+                self.assertEqual(obs.elements[2].name, name)
+                self.assertNotIn("old text", [e.name for e in obs.elements])
+
     async def test_an_app_or_window_that_cannot_be_told_is_an_error(self):
         async def case(words: str, change: Any, app: str = "Notes") -> None:
             with self.subTest(words):
@@ -1400,6 +1435,16 @@ class ActTests(MachineCase):
                 self.assertEqual(stand.typed, ["dear all"])
                 self.assertIn("the text was typed", result.message)
                 self.assertEqual((computer.carried_out, computer.uncertain), (1, int(code == "enter_uncertain")))
+        # Text the driver could not verify, and then no Enter: no more is said of the text than the driver said.
+        result, stand, computer, _ = await case("unverifiable", turned_away("stale_element_token"))
+        self.assertEqual((result.code, result.message, result.maybe),
+                         ("enter_not_pressed", "the text was sent, effect not verified; Enter was not pressed", True))
+        self.assertEqual((stand.typed, computer.carried_out, computer.uncertain), (["dear all"], 1, 1))
+        result, _, _, _ = await case("unverifiable", rpc_error(-32603))
+        self.assertEqual((result.code, result.message), (
+            "enter_uncertain", "the text was sent, effect not verified; Enter may or may not have been pressed"))
+        result, _, _, _ = await case(None, rpc_error(-32603))
+        self.assertEqual(result.message, "the text was typed; Enter may or may not have been pressed")
         with mock.patch.object(driver, "ACTION_TIMEOUT_S", 0.05):
             result, stand, computer, obs = await case(None, "hang")
         self.assertEqual((result.code, stand.typed), ("enter_uncertain", ["dear all"]))
@@ -1580,6 +1625,31 @@ class ExecutorTests(MachineCase):
         self.assertIn("-> failed: enter_uncertain (the text was typed; Enter may or may not have been pressed)\n",
                       script.text_of(1))
         self.assertEqual(stand.typed, ["dear all"])
+
+    async def test_the_gate_reads_the_name_the_app_gives_a_field_that_already_holds_text(self):
+        def held(placeholder: str) -> dict[str, Any]:
+            return {"role": "AXTextField", "label": "old text", "value": "old text", "placeholder": placeholder,
+                    "frame": {"x": 120, "y": 110, "w": 200, "h": 20}}
+
+        # It asks for a secret by its placeholder: nothing is typed into it.
+        script = Script([call("type_text", element="e3", text="1234", note="enter the code"), DONE], [YES])
+        backend, stand = await self.executor(script)
+        stand.rows[2] = held("Passcode")
+        _, events = await turn(backend, answer="allow")
+        self.assertEqual((stand.typed, [e.title for e in events if asks(e)]), ([], []))
+        self.assertIn("typing into a password field is never done", script.text_of(1))
+        self.assertIn('text field "Passcode"', script.text_of(0))
+        # It is a search field by its placeholder: Enter there is not a thing to ask about.
+        find = call("type_text", element="e3", text="cats", submit=True, note="look for cats")
+        backend, stand = await self.executor(Script([find, DONE], [YES]))
+        stand.rows[2] = held("Search")
+        _, events = await turn(backend)
+        self.assertEqual((stand.typed, len(stand.keys), [e.title for e in events if asks(e)]), (["cats"], 1, []))
+        # It is called nothing: Enter there is asked about.
+        backend, stand = await self.executor(Script([find, DONE], [YES]))
+        stand.rows[2] = {k: v for k, v in held("").items() if k != "placeholder"}
+        _, events = await turn(backend, answer="deny")
+        self.assertEqual((stand.typed, len([e for e in events if asks(e)])), ([], 1))
 
     async def test_while_the_screen_is_locked_nothing_is_sent_and_the_turn_ends_in_time(self):
         script = Script([ADD, DONE], [YES])
