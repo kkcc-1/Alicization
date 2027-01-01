@@ -1,0 +1,1837 @@
+"""CPU tests for the link from the computer-use executor to a real desktop (``alicization.harness.cua.wire`` and
+``alicization.harness.cua.driver``), the live mode and the probe of the development command, and the helper script
+that joins the two ends.
+
+No desktop and no driver are involved: the far end is a scripted stand-in that speaks the driver's wire format
+(``StandIn`` below), in this process over a socket pair or as a child process on pipes, and the model is the
+scripted endpoint of ``test_cua.py``.
+
+Run without GPU or network:
+    PYTHONPATH=src python3 -m unittest discover -s tests -p 'test_cua_driver.py' -v
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import contextlib
+import copy
+import io
+import json
+import logging
+import os
+import re
+import shutil
+import signal
+import socket
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import zlib
+from typing import Any
+from unittest import mock
+
+TESTS = os.path.dirname(os.path.abspath(__file__))
+SRC = os.path.join(os.path.dirname(TESTS), "src")
+LINK_SCRIPT = os.path.join(os.path.dirname(TESTS), "scripts", "cua_mac_link.sh")
+sys.path.insert(0, TESTS)                                            # the scripted model lives in test_cua.py
+
+from test_cua import DONE, LLM, YES, Script, call, turn  # noqa: E402
+
+from alicization.harness.cua import RunnerSettings  # noqa: E402
+from alicization.harness.cua import __main__ as command  # noqa: E402
+from alicization.harness.cua import driver  # noqa: E402
+from alicization.harness.cua.__main__ import build_parser, live  # noqa: E402
+from alicization.harness.cua.__main__ import main as cli_main  # noqa: E402
+from alicization.harness.cua.driver import NOT_DONE, DriverComputer, check_tools, png_size, to_pixels  # noqa: E402
+from alicization.harness.cua.runner import CuaRunnerBackend  # noqa: E402
+from alicization.harness.cua.types import (MAX_IMAGE_BYTES, NOT_FOUND, STALE_FRAME, UNSUPPORTED,  # noqa: E402
+                                           USER_BUSY, Action, ComputerError, Rect)
+from alicization.harness.cua.wire import (CLOSED, PROTOCOL, RPC, TIMEOUT, TOO_LARGE, UNREADABLE,  # noqa: E402
+                                          UNSENDABLE, LinkError, McpSession)
+
+HELLO = {"protocolVersion": PROTOCOL, "capabilities": {"tools": {}}, "serverInfo": {"name": "stand-in", "version": "0"}}
+
+
+def png(width: int, height: int, pad: int = 0) -> bytes:
+    """A real PNG of that size (one flat grey), ``pad`` bytes heavier when asked."""
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    pixels = zlib.compress((b"\x00" + b"\x80" * width) * height)
+    extra = chunk(b"tEXt", b"pad\x00" + b"x" * pad) if pad else b""
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)) + extra
+            + chunk(b"IDAT", pixels) + chunk(b"IEND", b""))
+
+
+# ---------------------------------------------------------------- the driver's answers, as its sources give them
+def done(effect: str = "confirmed", **more: Any) -> dict[str, Any]:
+    """A closed action result."""
+    return {"content": [{"type": "text", "text": "free text that must go nowhere: hunter2"}],
+            "structuredContent": {"effect": effect, "route": "accessibility", "delivery": {"mode": "background"},
+                                  "summary": "free text that must go nowhere: hunter2", **more}}
+
+
+def turned_away(code: str) -> dict[str, Any]:
+    """Turned away before anything was tried: a status and a nested code, no effect."""
+    return {"content": [{"type": "text", "text": f"{code}: free text"}], "isError": True,
+            "structuredContent": {"status": "refused", "refusal": {"code": code, "message": f"{code}: free text"}}}
+
+
+def fault(code: str, effect: str = "refused", **more: Any) -> dict[str, Any]:
+    """A native fault: the code at the top and nested, with how far it got."""
+    return {"content": [{"type": "text", "text": f"{code}: free text"}], "isError": True,
+            "structuredContent": {"code": code, "effect": effect, "status": "refused" if effect == "refused" else
+                                  "failed", "refusal": {"code": code, "message": "free text"}, "hint": "free text",
+                                  **more}}
+
+
+def flat(code: str, **more: Any) -> dict[str, Any]:
+    """A diagnostic with nothing but a code."""
+    return {"content": [{"type": "text", "text": "free text"}], "isError": True,
+            "structuredContent": {"code": code, **more}}
+
+
+def rpc_error(code: int, message: str = "free text") -> Any:
+    """An answer that is a JSON-RPC error, not a tool result."""
+    return lambda request: json.dumps({"jsonrpc": "2.0", "id": request["id"],
+                                       "error": {"code": code, "message": message}}).encode() + b"\n"
+
+
+WINDOW_TARGET = {"type": "object", "required": ["kind"], "properties": {"kind": {}, "pid": {}, "window_id": {}}}
+AIM = {"session": {}, "target": WINDOW_TARGET, "pid": {}, "window_id": {}, "delivery_mode": {}, "element_token": {},
+       "x": {}, "y": {}, "capture_id": {}}
+SCHEMAS: dict[str, dict[str, Any]] = {
+    "list_apps": {"defaults_only": {}, "session": {}},
+    "list_windows": {"pid": {}, "app": {}, "on_screen_only": {}, "session": {}},
+    "screen_lock": {"after": {}, "timeout_ms": {}, "session": {}},
+    "get_window_state": {"pid": {}, "window_id": {}, "session": {}, "include_accessibility_tree": {},
+                         "include_screenshot": {}, "screenshot_out_file": {}, "tree_format": {}, "query": {},
+                         "max_elements": {}, "max_depth": {}, "max_image_dimension": {}, "timeout_ms": {}},
+    "click": {**AIM, "button": {}, "count": {}, "modifier": {}},
+    "type_text": {**AIM, "text": {}, "delay_ms": {}, "literal": {}},
+    "press_key": {**AIM, "key": {}, "modifiers": {}},
+    "launch_app": {"name": {}},
+    "clipboard_read": {},
+}
+
+
+class StandIn:
+    """A scripted driver. It answers the seven tools the way the real one does, for one small app: a window
+    "Draft" of "Notes" with a button that counts its clicks, a search field, a titled field, a password field, a
+    text area that has text and no label, a "Send" button, a disabled button and one line of static text.
+
+    ``calls`` keeps every tool call it received. ``answers[tool]`` is a queue of things to do instead of the
+    ordinary answer for the next calls of that tool: a result to send as it is, bytes to write raw, "hang" (no
+    answer), "close" (end the stream), or a function of the request that returns one of these. Like the real
+    driver it refuses an argument its schema does not list.
+    """
+
+    def __init__(self) -> None:
+        self.apps = [
+            {"pid": 700, "name": "Notes", "running": True, "active": True, "bundle_id": "com.example.notes",
+             "kind": "desktop", "last_used": None, "launch_path": "/Applications/Notes.app"},
+            {"pid": 0, "name": "Mail", "running": False, "active": False, "bundle_id": "com.example.mail",
+             "kind": "desktop", "last_used": None, "launch_path": "/Applications/Mail.app"}]
+        self.windows = [{"window_id": 41, "pid": 700, "app_name": "Notes", "title": "Draft",
+                         "bounds": {"x": 100, "y": 50, "width": 400, "height": 300}, "z_index": 3,
+                         "is_on_screen": True, "layer": 0, "current_space_id": 1, "on_current_space": True,
+                         "space_ids": [1]}]
+        self.rows: list[dict[str, Any]] = [
+            {"role": "AXButton", "label": "Add", "title": "Add", "frame": {"x": 120, "y": 70, "w": 60, "h": 20},
+             "enabled": True, "actions": ["press"]},
+            {"role": "AXTextField", "subrole": "AXSearchField", "label": "Search", "placeholder": "Search",
+             "frame": {"x": 200, "y": 70, "w": 150, "h": 20}},
+            {"role": "AXTextField", "label": "Title", "title": "Title", "value": "",
+             "frame": {"x": 120, "y": 110, "w": 200, "h": 20}},
+            {"role": "AXTextField", "subrole": "AXSecureTextField", "label": "Password", "title": "Password",
+             "frame": {"x": 120, "y": 140, "w": 200, "h": 20}},
+            {"role": "AXTextArea", "label": "dear diary", "value": "dear diary",
+             "frame": {"x": 120, "y": 170, "w": 300, "h": 100}},
+            {"role": "AXButton", "label": "Send", "title": "Send", "frame": {"x": 120, "y": 280, "w": 60, "h": 20}},
+            {"role": "AXButton", "label": "Off", "title": "Off", "enabled": False,
+             "frame": {"x": 200, "y": 280, "w": 60, "h": 20}}]
+        self.notes: list[dict[str, Any]] = [
+            {"role": "AXStaticText", "depth": 2, "label": "Count: 0", "value": "Count: 0",
+             "frame": {"x": 120, "y": 310, "w": 100, "h": 16}}]
+        self.native = 2.0                     # pixels per screen point before any downsizing
+        self.pad: dict[int, int] = {}         # asked dimension -> bytes of padding in the PNG
+        self.window_extra: dict[str, Any] = {}    # merged into every window observation
+        self.tools = "individual"             # or "packed": what a driver started without --legacy-mcp lists
+        self.hello = copy.deepcopy(HELLO)
+        self.schemas = copy.deepcopy(SCHEMAS)
+        self.lock: dict[str, Any] = {"state": "unlocked", "screen_locked": False}
+        self.answers: dict[str, list[Any]] = {}
+        self.effects: dict[str, list[str]] = {}   # tool -> effects of its next ordinary answers
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.requests: list[dict[str, Any]] = []  # every record received
+        self.typed: list[str] = []
+        self.keys: list[dict[str, Any]] = []
+        self.count = 0
+        self.snapshot = 0
+        self.repeat_snapshot = False          # hand out the same snapshot id again
+        self.capture: str | None = None
+        self.size = (0, 0)                    # of the last screenshot delivered
+
+    def window(self) -> dict[str, Any] | None:
+        """The window the app's rows belong to (id 41), while it is listed."""
+        return next((w for w in self.windows if w["window_id"] == 41), None)
+
+    # ------------------------------------------------------------------ serving
+    async def serve(self, reader: asyncio.StreamReader, writer: Any) -> None:
+        try:
+            while line := await reader.readline():
+                request = json.loads(line)
+                self.requests.append(request)
+                if "id" not in request:
+                    continue
+                method, params = request.get("method"), request.get("params") or {}
+                if method == "initialize":
+                    result: Any = self.hello
+                elif method == "tools/list":
+                    result = {"tools": self.listing()}
+                elif method == "tools/call":
+                    name, arguments = params.get("name"), params.get("arguments") or {}
+                    self.calls.append((name, copy.deepcopy(arguments)))
+                    queue = self.answers.get(name) or []
+                    result = queue.pop(0) if queue else self.answer(name, arguments)
+                    if callable(result):
+                        result = result(request)
+                else:
+                    result = None
+                if result == "hang":
+                    continue
+                if result == "close":
+                    break
+                if isinstance(result, bytes):
+                    writer.write(result)
+                elif result is None:
+                    writer.write(json.dumps({"jsonrpc": "2.0", "id": request["id"],
+                                             "error": {"code": -32601, "message": "Method not found"}}).encode()
+                                 + b"\n")
+                else:
+                    writer.write(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}).encode()
+                                 + b"\n")
+                await writer.drain()
+        except (ConnectionError, asyncio.CancelledError):
+            pass
+        finally:
+            writer.close()
+
+    def listing(self) -> list[dict[str, Any]]:
+        if self.tools == "packed":
+            return [{"name": "apps", "inputSchema": {"type": "object"}}, {"name": "computer"}]
+        return [{"name": name, "description": "free text", "inputSchema": {
+            "type": "object", "additionalProperties": False, "properties": properties}}
+            for name, properties in self.schemas.items()]
+
+    # ------------------------------------------------------------------ the tools
+    def answer(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        if name not in self.schemas or any(key not in self.schemas[name] for key in arguments):
+            return flat("invalid_arguments")
+        if name == "list_apps":
+            return {"content": [{"type": "text", "text": "apps"}],
+                    "structuredContent": {"apps": self.apps, "processes": [], "default_apps": {}}}
+        if name == "list_windows":
+            listed = [w for w in self.windows if arguments.get("pid") in (None, w["pid"])]
+            return {"content": [], "structuredContent": {"windows": listed, "current_space_id": 1}}
+        if name == "screen_lock":
+            return {"content": [], "structuredContent": self.lock}
+        if name == "get_window_state":
+            return self.window_state(arguments)
+        if self.lock.get("screen_locked") is True:
+            return fault("screen_locked")
+        effect = (self.effects.get(name) or ["confirmed"]).pop(0) if self.effects.get(name) else "confirmed"
+        row = self.aimed(arguments)
+        if isinstance(row, dict) and "content" in row:
+            return row
+        if name == "click":
+            if row is not None and row.get("label") == "Add":
+                self.count += 1
+                self.notes[0]["label"] = self.notes[0]["value"] = f"Count: {self.count}"
+        elif name == "type_text":
+            self.typed.append(arguments["text"])
+            if row is not None:
+                row["value"] = (row.get("value") or "") + arguments["text"].rstrip("\n")
+        elif name == "press_key":
+            self.keys.append(arguments)
+        return done(effect)
+
+    def aimed(self, arguments: dict[str, Any]) -> Any:
+        """The row a call is aimed at (None for the window itself), or the refusal it earns."""
+        token = arguments.get("element_token")
+        if token is not None:
+            if "target" in arguments:
+                return flat("conflicting_element_target", effect="refused")
+            snapshot, _, index = token.partition(":")
+            if snapshot != self.snapshot_id():
+                return turned_away("stale_element_token")
+            return self.rows[int(index)]
+        target = arguments.get("target")
+        if self.window() is None or target != {"kind": "window", "pid": 700, "window_id": 41}:
+            return fault("window_not_found", pid=700)
+        if "capture_id" in arguments:
+            if arguments["capture_id"] != self.capture:
+                return flat("capture_not_found", effect="refused")
+            self.capture = None
+        if "x" not in arguments:
+            return None
+        if self.size == (0, 0):
+            return flat("screenshot_context_missing", effect="refused", reason="window_never_read")
+        for row in (r for r in self.rows if "frame" in r):
+            box = self.pixels(row["frame"])
+            if box["x"] <= arguments["x"] < box["x"] + box["w"] and box["y"] <= arguments["y"] < box["y"] + box["h"]:
+                return row
+        return None
+
+    def snapshot_id(self) -> str:
+        return f"s{self.snapshot:08x}"
+
+    def expire(self) -> None:
+        """The idle session is gone: its snapshot, tokens and screenshot context with it."""
+        self.snapshot += 100
+        self.capture, self.size = None, (0, 0)
+
+    def pixels(self, frame: dict[str, Any]) -> dict[str, int]:
+        bounds = self.windows[0]["bounds"] if self.window() is None else self.window()["bounds"]
+        scale = self.size[0] / bounds["width"]
+
+        def near(value: float) -> int:
+            return int(value + 0.5) if value >= 0 else -int(-value + 0.5)
+
+        return {"x": near((frame["x"] - bounds["x"]) * scale), "y": near((frame["y"] - bounds["y"]) * scale),
+                "w": near(frame["w"] * scale), "h": near(frame["h"] * scale)}
+
+    def window_state(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        window = self.window()
+        if window is None or (arguments.get("pid"), arguments.get("window_id")) != (700, 41):
+            return fault("window_not_found", pid=arguments.get("pid"), window_id=arguments.get("window_id"))
+        if self.lock.get("screen_locked") is True:
+            return fault("screen_locked")
+        bounds = window["bounds"]
+        width, height = round(bounds["width"] * self.native), round(bounds["height"] * self.native)
+        asked = arguments.get("max_image_dimension", 1366)
+        if asked and max(width, height) > asked:
+            shrink = asked / max(width, height)
+            width, height = round(width * shrink), round(height * shrink)
+        self.size = (width, height)
+        if not self.repeat_snapshot:
+            self.snapshot += 1
+        self.capture = f"capture-{self.snapshot}-{len(self.calls)}"
+        rows = []
+        for index, row in enumerate(self.rows[:arguments.get("max_elements", 250)]):
+            shown = {"element_index": index, "element_token": f"{self.snapshot_id()}:{index}", "depth": 1, **row}
+            if "frame" in row:
+                shown["screenshot_frame"] = self.pixels(row["frame"])
+            rows.append(shown)
+        structured = {
+            "pid": 700, "window_id": window["window_id"], "app_name": window["app_name"],
+            "window_title": window["title"], "window_bounds": bounds, "coordinate_frame": "window",
+            "snapshot_id": self.snapshot_id(), "tree_format": "elements", "elements": rows,
+            "observations": copy.deepcopy(self.notes), "element_count": len(self.rows),
+            "total_element_count": len(self.rows), "returned_element_count": len(rows), "elements_complete": True,
+            "screenshot_width": width, "screenshot_height": height, "screenshot_scale": self.native,
+            "screenshot_frame_valid": True, "screenshot_mime_type": "image/png", "capture_id": self.capture,
+            "coordinate_space": {"width": width, "height": height}, **self.window_extra}
+        picture = base64.b64encode(png(width, height, self.pad.get(asked, 0))).decode()
+        return {"content": [{"type": "image", "mimeType": "image/png", "data": picture},
+                            {"type": "text", "text": "window_id=41 pid=700 free text"}],
+                "structuredContent": structured}
+
+
+async def pipe() -> tuple[tuple[asyncio.StreamReader, asyncio.StreamWriter],
+                          tuple[asyncio.StreamReader, asyncio.StreamWriter]]:
+    """Two ends of one stream, each as a reader and a writer."""
+    a, b = socket.socketpair()
+    return await asyncio.open_connection(sock=a), await asyncio.open_connection(sock=b)
+
+
+class Peer:
+    """The far end of a link, moved by the test one record at a time."""
+
+    def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+        self.reader, self.writer = reader, writer
+
+    async def take(self, within: float = 5.0) -> dict[str, Any]:
+        return json.loads(await asyncio.wait_for(self.reader.readline(), within))
+
+    async def give(self, record: Any) -> None:
+        data = record if isinstance(record, bytes) else json.dumps(record).encode() + b"\n"
+        self.writer.write(data)
+        await self.writer.drain()
+
+    async def answer(self, request: dict[str, Any], result: Any) -> None:
+        await self.give({"jsonrpc": "2.0", "id": request["id"], "result": result})
+
+    async def hello(self) -> None:
+        request = await self.take()
+        assert request["method"] == "initialize", request
+        await self.answer(request, HELLO)
+        assert (await self.take())["method"] == "notifications/initialized"
+
+    def hang_up(self) -> None:
+        self.writer.close()
+
+
+class LinkCase(unittest.IsolatedAsyncioTestCase):
+    """A test on an event loop where nothing may fail unseen: an exception no task owner looked at fails the
+    test."""
+
+    async def asyncSetUp(self) -> None:
+        self.unseen: list[dict[str, Any]] = []
+        asyncio.get_running_loop().set_exception_handler(lambda _loop, context: self.unseen.append(context))
+
+    async def asyncTearDown(self) -> None:
+        await asyncio.sleep(0)
+        self.assertEqual(self.unseen, [])
+
+    async def linked(self, **limits: Any) -> tuple[McpSession, Peer]:
+        """A started session and its peer."""
+        near, far = await pipe()
+        session, peer = McpSession(*near, **limits), Peer(*far)
+        self.addAsyncCleanup(session.close)
+        self.addCleanup(peer.hang_up)
+        started = asyncio.ensure_future(session.start())
+        await peer.hello()
+        await started
+        return session, peer
+
+    async def calling(self, session: McpSession, peer: Peer, tool: str = "click", arguments: Any = None,
+                      **kw: Any) -> tuple[asyncio.Future[Any], dict[str, Any]]:
+        """A call under way, and the request the peer received for it."""
+        task = asyncio.ensure_future(session.call(tool, arguments, **kw))
+        return task, await peer.take()
+
+    async def fails(self, awaitable: Any, kind: str) -> LinkError:
+        with self.assertRaises(LinkError) as caught:
+            await asyncio.wait_for(awaitable, 5)
+        self.assertEqual(caught.exception.kind, kind, str(caught.exception))
+        return caught.exception
+
+
+class WireTests(LinkCase):
+    async def test_handshake_listing_and_a_call(self):
+        session, peer = await self.linked()
+        self.assertEqual(session.server, {"name": "stand-in", "version": "0", "protocol": PROTOCOL})
+        listing = asyncio.ensure_future(session.tools())
+        request = await peer.take()
+        self.assertEqual((request["jsonrpc"], request["method"]), ("2.0", "tools/list"))
+        await peer.answer(request, {"tools": [{"name": "click", "inputSchema": {"properties": {"x": {}}}},
+                                              {"name": "bare"}, {"name": 7}, "junk"]})
+        self.assertEqual(await listing, {"click": {"properties": {"x": {}}}, "bare": {}})
+        task, request = await self.calling(session, peer, "click", {"x": 3})
+        self.assertEqual(request["params"], {"name": "click", "arguments": {"x": 3}})
+        picture = base64.b64encode(b"\x89PNG").decode()
+        await peer.answer(request, {"content": [{"type": "text", "text": "done"},
+                                                {"type": "image", "mimeType": "image/png", "data": picture},
+                                                {"type": "resource", "uri": "x"}],
+                                    "structuredContent": {"effect": "confirmed"}, "isError": False})
+        reply = await task
+        self.assertEqual((reply.structured, reply.images, reply.text, reply.is_error),
+                         ({"effect": "confirmed"}, (("image/png", b"\x89PNG"),), "done", False))
+
+    async def test_a_listing_follows_its_pages_and_stops(self):
+        session, peer = await self.linked()
+        listing = asyncio.ensure_future(session.tools())
+        first = await peer.take()
+        await peer.answer(first, {"tools": [{"name": "a"}], "nextCursor": "more"})
+        second = await peer.take()
+        self.assertEqual(second["params"], {"cursor": "more"})
+        await peer.answer(second, {"tools": [{"name": "b"}]})
+        self.assertEqual(sorted(await listing), ["a", "b"])
+        listing = asyncio.ensure_future(session.tools())
+        await peer.answer(await peer.take(), {"tools": "none"})
+        await self.fails(listing, UNREADABLE)
+
+    async def test_records_may_be_split_or_come_together(self):
+        session, peer = await self.linked()
+        first, request = await self.calling(session, peer)
+        data = json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": {"structuredContent": {"n": 1}}}).encode()
+        for i in range(0, len(data), 7):
+            await peer.give(data[i:i + 7])
+            await asyncio.sleep(0)
+        await peer.give(b"\n")
+        self.assertEqual((await first).structured, {"n": 1})
+        second, request = await self.calling(session, peer)
+        note = json.dumps({"jsonrpc": "2.0", "method": "notifications/message", "params": {}}).encode()
+        answer = json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": {"structuredContent": {"n": 2}}}).encode()
+        await peer.give(note + b"\n\n" + answer + b"\r\n")
+        self.assertEqual((await second).structured, {"n": 2})
+
+    async def test_a_late_reply_is_dropped(self):
+        session, peer = await self.linked()
+        slow, old = await self.calling(session, peer, timeout=0.05)
+        error = await self.fails(slow, TIMEOUT)
+        self.assertTrue(error.sent)
+        task, new = await self.calling(session, peer)
+        self.assertNotEqual(old["id"], new["id"])
+        await peer.answer(old, {"structuredContent": {"from": "the old call"}})
+        await peer.answer(new, {"structuredContent": {"from": "the new call"}})
+        self.assertEqual((await task).structured, {"from": "the new call"})
+
+    async def test_a_cancelled_call_leaves_the_session_usable(self):
+        session, peer = await self.linked()
+        gone, old = await self.calling(session, peer)
+        gone.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await gone
+        task, new = await self.calling(session, peer)
+        await peer.answer(old, {"structuredContent": {"n": 1}})
+        await peer.answer(new, {"structuredContent": {"n": 2}})
+        self.assertEqual((await task).structured, {"n": 2})
+
+    async def test_what_the_peer_asks_and_announces(self):
+        session, peer = await self.linked()
+        task, request = await self.calling(session, peer)
+        await peer.give({"jsonrpc": "2.0", "id": "p1", "method": "sampling/createMessage", "params": {}})
+        self.assertEqual(await peer.take(), {"jsonrpc": "2.0", "id": "p1",
+                                             "error": {"code": -32601, "message": "method not found"}})
+        await peer.give({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
+        await peer.give({"jsonrpc": "2.0", "id": True, "method": "ping"})       # cannot be answered: dropped
+        await peer.answer(request, {"structuredContent": {}})
+        self.assertFalse((await task).is_error)
+
+    async def test_an_oversized_record_is_skipped(self):
+        session, peer = await self.linked(max_reply_bytes=2000)
+        task, request = await self.calling(session, peer)
+        huge = json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": {"pad": "x" * 300_000}}).encode()
+        await peer.give(huge + b"\n")
+        await self.fails(task, TOO_LARGE)
+        self.assertLess(len(session._lines._buf), 70_000)            # the line was not kept
+        again, request = await self.calling(session, peer)
+        await peer.answer(request, {"structuredContent": {"ok": True}})
+        self.assertEqual((await again).structured, {"ok": True})
+
+    async def test_calls_go_out_one_at_a_time(self):
+        session, peer = await self.linked()
+        first = asyncio.ensure_future(session.call("a"))
+        second = asyncio.ensure_future(session.call("b"))
+        request = await peer.take()
+        self.assertEqual(request["params"]["name"], "a")
+        with self.assertRaises(asyncio.TimeoutError):
+            await peer.take(within=0.05)                             # the second waits for the first
+        await peer.answer(request, {})
+        await first
+        request = await peer.take()
+        self.assertEqual(request["params"]["name"], "b")
+        await peer.answer(request, {})
+        await second
+
+    async def test_what_cannot_be_read_fails_the_call_and_nothing_else(self):
+        session, peer = await self.linked()
+
+        def reply(rid: Any, body: str) -> bytes:
+            return b'{"jsonrpc":"2.0","id":' + json.dumps(rid).encode() + b"," + body.encode() + b"}\n"
+
+        deep = '"result":' + "[" * 100_000 + "]" * 100_000
+        bad = {
+            "not JSON": lambda rid: b"{nope\n",
+            "not an object": lambda rid: b"[1,2,3]\n",
+            "a duplicate key": lambda rid: reply(rid, '"result":{},"result":{}'),
+            "NaN": lambda rid: reply(rid, '"result":{"structuredContent":{"x":NaN}}'),
+            "Infinity": lambda rid: reply(rid, '"result":{"structuredContent":{"x":-Infinity}}'),
+            "a number out of range": lambda rid: reply(rid, '"result":{"structuredContent":{"x":1e999}}'),
+            "a boolean id": lambda rid: b'{"jsonrpc":"2.0","id":true,"result":{}}\n',
+            "a text id": lambda rid: b'{"jsonrpc":"2.0","id":"1","result":{}}\n',
+            "a fractional id": lambda rid: b'{"jsonrpc":"2.0","id":1.5,"result":{}}\n',
+            "neither result nor error": lambda rid: reply(rid, '"other":1'),
+            "a result that is no object": lambda rid: reply(rid, '"result":[1]'),
+            "content of the wrong type": lambda rid: reply(rid, '"result":{"content":"text"}'),
+            "a content part of the wrong type": lambda rid: reply(rid, '"result":{"content":[3]}'),
+            "an error flag of the wrong type": lambda rid: reply(rid, '"result":{"isError":"no"}'),
+            "structured content of the wrong type": lambda rid: reply(rid, '"result":{"structuredContent":[1]}'),
+            "image data that is not base64": lambda rid: reply(
+                rid, '"result":{"content":[{"type":"image","mimeType":"image/png","data":"@@not base64@@"}]}'),
+            "an image without data": lambda rid: reply(rid, '"result":{"content":[{"type":"image"}]}'),
+            "nesting too deep": lambda rid: reply(rid, deep),
+            "bytes that are not UTF-8": lambda rid: b'\xff\xfe{"jsonrpc":"2.0","id":1,"result":{}}\n',
+        }
+        for what, line in bad.items():
+            with self.subTest(what):
+                task, request = await self.calling(session, peer)
+                await peer.give(line(request["id"]))
+                await self.fails(task, UNREADABLE)
+        task, request = await self.calling(session, peer)               # and the session is still there
+        await peer.answer(request, {"structuredContent": {"ok": True}})
+        self.assertEqual((await task).structured, {"ok": True})
+
+    async def test_the_stream_closing_fails_the_call_and_every_later_one(self):
+        session, peer = await self.linked()
+        task, _ = await self.calling(session, peer)
+        peer.hang_up()
+        error = await self.fails(task, CLOSED)
+        self.assertTrue(error.sent)
+        self.assertTrue(session.closed)
+        error = await self.fails(session.call("click"), CLOSED)
+        self.assertFalse(error.sent)
+        await self.fails(session.tools(), CLOSED)
+
+    async def test_no_answer_in_time(self):
+        session, peer = await self.linked()
+        task, request = await self.calling(session, peer, timeout=0.05)
+        await self.fails(task, TIMEOUT)
+        again, request = await self.calling(session, peer)
+        await peer.answer(request, {})
+        await again
+
+    async def test_an_error_answer_is_not_a_tool_result(self):
+        session, peer = await self.linked()
+        task, request = await self.calling(session, peer)
+        await peer.give({"jsonrpc": "2.0", "id": request["id"],
+                         "error": {"code": -32602, "message": "bad\narguments \x1b[31m" + "x" * 5000}})
+        error = await self.fails(task, RPC)
+        self.assertEqual(error.code, -32602)
+        self.assertLess(len(str(error)), 300)
+        self.assertNotIn("\x1b", str(error))
+        self.assertNotIn("\n", str(error))
+        task, request = await self.calling(session, peer)               # a tool that failed is an answer
+        await peer.answer(request, {"isError": True, "structuredContent": {"status": "refused"}})
+        self.assertTrue((await task).is_error)
+        task, request = await self.calling(session, peer)
+        await peer.give({"jsonrpc": "2.0", "id": request["id"], "error": "broken"})
+        self.assertIsNone((await self.fails(task, RPC)).code)
+
+    async def test_a_request_that_cannot_go_out_is_refused_before_a_byte_is_written(self):
+        session, peer = await self.linked(max_request_bytes=500)
+        for arguments, kind in (({"text": "x" * 600}, TOO_LARGE), ({"x": float("nan")}, UNSENDABLE),
+                                ({"text": "\ud800"}, UNSENDABLE), ({"x": {1, 2}}, UNSENDABLE)):
+            error = await self.fails(session.call("type_text", arguments), kind)
+            self.assertFalse(error.sent)
+        with self.assertRaises(asyncio.TimeoutError):
+            await peer.take(within=0.05)
+        task, request = await self.calling(session, peer)
+        await peer.answer(request, {})
+        await task
+
+    async def test_another_protocol_is_refused(self):
+        near, far = await pipe()
+        session, peer = McpSession(*near), Peer(*far)
+        self.addAsyncCleanup(session.close)
+        self.addCleanup(peer.hang_up)
+        started = asyncio.ensure_future(session.start())
+        await peer.answer(await peer.take(), {"protocolVersion": "2026-07-28", "serverInfo": {"name": 5}})
+        error = await self.fails(started, UNREADABLE)
+        self.assertIn("2026-07-28", str(error))
+
+    async def test_close_ends_everything_and_can_be_repeated(self):
+        session, peer = await self.linked()
+        task, _ = await self.calling(session, peer)
+        await session.close()
+        await self.fails(task, CLOSED)
+        await session.close()
+        self.assertEqual(await peer.reader.read(), b"")                 # the peer sees the end of the stream
+        self.assertFalse((await self.fails(session.call("click"), CLOSED)).sent)
+        self.assertEqual([t for t in asyncio.all_tasks() if t is not asyncio.current_task() and not t.done()], [])
+
+
+class MachineCase(LinkCase):
+    """Tests with a ``DriverComputer`` on a stand-in driver."""
+
+    async def machine(self, stand: StandIn | None = None, app: str = "Notes", limits: dict[str, Any] | None = None,
+                      **kw: Any) -> tuple[DriverComputer, StandIn]:
+        stand = stand or StandIn()
+        near, far = await pipe()
+        serving = asyncio.ensure_future(stand.serve(*far))
+        session = McpSession(*near, **(limits or {}))
+
+        async def stop() -> None:
+            await session.close()
+            await asyncio.wait_for(serving, 5)
+
+        self.addAsyncCleanup(stop)
+        await session.start()
+        problems, offered = check_tools(await session.tools())
+        self.assertEqual(problems, [])
+        self.lines: list[str] = []
+        self.session = session
+        return DriverComputer(session, app, offered=offered, say=self.lines.append, **kw), stand
+
+    @staticmethod
+    def sent(stand: StandIn, *tools: str) -> list[dict[str, Any]]:
+        return [arguments for name, arguments in stand.calls if name in tools]
+
+    @staticmethod
+    def named(obs: Any, name: str) -> Any:
+        return next(e for e in obs.elements if e.name == name)
+
+    async def refuses(self, awaitable: Any, words: str) -> None:
+        with self.assertRaises(ComputerError) as caught:
+            await asyncio.wait_for(awaitable, 5)
+        self.assertIn(words, str(caught.exception))
+
+    async def act(self, computer: DriverComputer, frame_id: str, *actions: Action) -> list[Any]:
+        return await asyncio.wait_for(computer.act(list(actions), frame_id), 5)
+
+    async def looking(self, **kw: Any) -> tuple[DriverComputer, StandIn, Any]:
+        """A machine that has looked once."""
+        computer, stand = await self.machine(**kw)
+        return computer, stand, await computer.observe()
+
+
+INPUT = ("click", "type_text", "press_key")
+ADD = call("click", element="e1", note="press Add")
+TARGET = {"kind": "window", "pid": 700, "window_id": 41}
+
+
+class ObserveTests(MachineCase):
+    async def test_a_frame_of_the_pinned_window(self):
+        computer, stand = await self.machine()
+        obs = await computer.observe()
+        self.assertEqual((obs.frame_id, obs.mime, obs.width, obs.height, obs.app, obs.title),
+                         ("frame-1", "image/png", 800, 600, "Notes", "Draft"))
+        self.assertEqual(png_size(obs.image), (800, 600))
+        self.assertEqual([(e.role, e.name, e.enabled, e.secure) for e in obs.elements], [
+            ("button", "Add", True, False),
+            ("text field (search field)", "Search", True, False),
+            ("text field", "Title", True, False),
+            ("text field (secure text field)", "Password", True, True),
+            ("text area", "", True, False),                 # its label was what it holds
+            ("button", "Send", True, False),
+            ("button", "Off", False, False),
+            ("static text", "Count: 0", True, False)])
+        self.assertEqual(self.named(obs, "Add").rect, Rect(40, 40, 120, 40))
+        self.assertEqual(self.named(obs, "Count: 0").rect, Rect(40, 520, 200, 32))    # converted here
+        self.assertEqual([e.ref for e in obs.elements[:2]], ["s00000001:0", "s00000001:1"])
+        self.assertEqual(obs.elements[-1].ref, "row1")
+        self.assertEqual(self.sent(stand, "get_window_state"), [
+            {"pid": 700, "window_id": 41, "include_screenshot": True, "tree_format": "elements",
+             "max_image_dimension": 1280, "max_elements": 1000, "timeout_ms": 3000}])
+        stand.repeat_snapshot = True                        # the driver may hand out the same snapshot again
+        self.assertEqual((await computer.observe()).frame_id, "frame-2")
+        self.assertEqual(self.lines, ["window: Notes - Draft"])
+
+    async def test_which_app_and_which_window(self):
+        for app in ("com.example.notes", "COM.Example.Notes", "notes", " Notes "):
+            with self.subTest(app):
+                computer, stand = await self.machine(app=app)
+                await computer.observe()
+        computer, stand = await self.machine()
+        stand.windows.insert(0, {**stand.windows[0], "window_id": 40, "z_index": 1, "title": "Behind"})
+        stand.windows.append({**stand.windows[0], "window_id": 42, "z_index": 9, "layer": 101, "title": "Menu"})
+        stand.windows.append({**stand.windows[0], "window_id": 43, "z_index": 8, "kind": "passive_popup"})
+        stand.windows.append({**stand.windows[0], "window_id": 44, "z_index": None, "is_on_screen": False})
+        self.assertEqual((await computer.observe()).title, "Draft")          # the front one of the ordinary two
+        self.assertEqual(self.sent(stand, "list_windows"), [{"pid": 700, "on_screen_only": True}])
+
+    async def test_an_app_or_window_that_cannot_be_told_is_an_error(self):
+        async def case(words: str, change: Any, app: str = "Notes") -> None:
+            with self.subTest(words):
+                computer, stand = await self.machine(app=app)
+                change(stand)
+                await self.refuses(computer.observe(), words)
+                self.assertEqual(self.sent(stand, "get_window_state"), [])
+
+        await case("not running", lambda st: None, app="Mail")              # installed, not running
+        await case("not running", lambda st: None, app="Note")              # no nearest match
+        await case("not running", lambda st: None, app="  ")
+        await case("more than one running process", lambda st: st.apps.append({**st.apps[0], "pid": 701}))
+        await case("no window on the screen", lambda st: st.windows.clear())
+        await case("no window on the screen", lambda st: st.windows[0].update(is_on_screen=False))
+        await case("no window on the screen", lambda st: st.windows[0].update(pid=999))
+        await case("cannot tell which is in front",
+                   lambda st: st.windows.append({**st.windows[0], "window_id": 40, "z_index": None}))
+        await case("could not do it", lambda st: st.answers.update(list_apps=[fault("app_unresponsive")]))
+        await case("Accessibility and Screen Recording",
+                   lambda st: st.answers.update(list_apps=[turned_away("permissions_pending")]))
+
+    async def test_the_window_is_never_replaced(self):
+        computer, stand = await self.machine()
+        await computer.observe()
+        stand.windows[0]["window_id"] = 55                                  # it was closed and another opened
+        await self.refuses(computer.observe(), "the window is gone")
+        self.assertEqual([c["window_id"] for c in self.sent(stand, "get_window_state")], [41, 41])
+        for result in await self.act(computer, "frame-1", Action("click", element="s00000001:0")):
+            self.assertEqual(result.code, STALE_FRAME)                      # the old frame went with it
+        stand.windows[0]["window_id"] = 41
+        stand.answers["get_window_state"] = [
+            {"content": [], "structuredContent": {"pid": 701, "window_id": 41}}]
+        await self.refuses(computer.observe(), "another window")
+
+    async def test_a_screenshot_that_cannot_be_stood_behind_is_an_error(self):
+        async def case(words: str, change: Any) -> None:
+            with self.subTest(words):
+                computer, stand = await self.machine()
+                good = stand.window_state({"pid": 700, "window_id": 41, "max_image_dimension": 1280})
+                change(good)
+                stand.answers["get_window_state"] = [good]
+                await self.refuses(computer.observe(), words)
+
+        def picture(data: bytes, mime: str = "image/png") -> Any:
+            return lambda r: r["content"].__setitem__(0, {"type": "image", "mimeType": mime,
+                                                          "data": base64.b64encode(data).decode()})
+
+        await case("no usable screenshot", lambda r: r["content"].pop(0))
+        await case("(capture_unavailable)", lambda r: r["structuredContent"].update(
+            screenshot_frame_valid=False, screenshot_error={"code": "capture_unavailable"}))
+        await case("not a PNG", picture(b"\xff\xd8\xff\xe0 a JPEG", "image/jpeg"))
+        await case("not a PNG", picture(b"\x89PNG\r\n\x1a\n cut short"))
+        await case("not the size", picture(png(640, 480)))
+        await case("not the size", lambda r: r["structuredContent"].pop("screenshot_width"))
+        await case("larger than", lambda r: (picture(png(9000, 4))(r), r["structuredContent"].update(
+            screenshot_width=9000, screenshot_height=4)))
+        await case("the screen is locked", lambda r: (r.clear(), r.update(fault("screen_locked"))))
+
+    async def test_where_things_are(self):
+        self.assertEqual(to_pixels(Rect(-1100.5, -250.25, 10.25, 3), Rect(-1200, -300, 800, 600), 1600, 1200),
+                         Rect(199, 100, 21, 6))                             # halves go away from zero
+        self.assertEqual(to_pixels(Rect(-1201.25, -300, 1, 1), Rect(-1200, -300, 800, 600), 1600, 1200).x, -3)
+        self.assertEqual(to_pixels(Rect(100, 100, 50, 50), Rect(0, 0, 1000, 500), 720, 360), Rect(72, 72, 36, 36))
+        self.assertEqual(to_pixels(Rect(10, 10, 5, 5), Rect(0, 0, 800, 600), 800, 300), Rect(5, 5, 3, 3))
+        self.assertEqual(to_pixels(Rect(3, 4, 5, 6), Rect(0, 0, 0, 0), 10, 10), Rect(3, 4, 5, 6))
+        computer, stand = await self.machine(dimensions=(300,))
+        stand.native = 1.0
+        stand.windows[0]["bounds"].update(x=-900, y=-40)                    # a second screen to the left
+        for row in stand.rows + stand.notes:
+            row["frame"]["x"] -= 1000
+            row["frame"]["y"] -= 90
+        del stand.rows[6]["frame"]
+        obs = await computer.observe()
+        self.assertEqual((obs.width, obs.height), (300, 225))
+        self.assertEqual(self.named(obs, "Add").rect, Rect(15, 15, 45, 15))
+        self.assertEqual(self.named(obs, "Count: 0").rect, Rect(15, 195, 75, 12))
+        self.assertIsNone(self.named(obs, "Off").rect)
+
+    async def test_a_frame_that_is_too_heavy_is_asked_for_again_smaller(self):
+        computer, stand = await self.machine()
+        stand.pad = {1280: MAX_IMAGE_BYTES}
+        obs = await computer.observe()
+        self.assertLess(len(obs.image), MAX_IMAGE_BYTES)
+        self.assertEqual([c["max_image_dimension"] for c in self.sent(stand, "get_window_state")], [1280, 960])
+        self.assertEqual(obs.frame_id, "frame-2")
+        stand.calls.clear()
+        stand.pad = {1280: MAX_IMAGE_BYTES, 960: MAX_IMAGE_BYTES, 720: MAX_IMAGE_BYTES}
+        obs = await computer.observe()                                      # none fits: the executor will say so
+        self.assertGreater(len(obs.image), MAX_IMAGE_BYTES)
+        self.assertEqual([c["max_image_dimension"] for c in self.sent(stand, "get_window_state")], [1280, 960, 720])
+        computer, stand = await self.machine(limits={"max_reply_bytes": 400_000})
+        stand.pad = {1280: 400_000}                                         # too long a record for the link
+        await computer.observe()
+        self.assertEqual([c["max_image_dimension"] for c in self.sent(stand, "get_window_state")], [1280, 960])
+        stand.pad = {1280: 400_000, 960: 400_000, 720: 400_000}
+        await self.refuses(computer.observe(), "too large")
+
+    async def test_an_incomplete_window_takes_no_bare_points(self):
+        for extra in ({"truncated": True}, {"degraded": True}, {"elements_complete": False},
+                      {"observations_truncated": True}, {"returned_element_count": 3}):
+            with self.subTest(extra):
+                computer, stand = await self.machine()
+                stand.window_extra = extra
+                obs = await computer.observe()
+                point = await self.act(computer, obs.frame_id, Action("click", point=(50.0, 50.0)))
+                self.assertEqual((point[0].ok, point[0].code), (False, UNSUPPORTED))
+                self.assertIn("incomplete", point[0].message)
+                self.assertEqual(self.sent(stand, *INPUT), [])
+                named = await self.act(computer, obs.frame_id, Action("click", element=self.named(obs, "Add").ref))
+                self.assertTrue(named[0].ok)
+        computer, stand = await self.machine()
+        obs = await computer.observe()                                      # and a complete one does
+        self.assertTrue((await self.act(computer, obs.frame_id, Action("click", point=(50.0, 50.0))))[0].ok)
+
+    async def test_rows_that_cannot_be_read(self):
+        computer, stand = await self.machine()
+        good = stand.window_state({"pid": 700, "window_id": 41, "max_image_dimension": 1280})
+        rows = good["structuredContent"]["elements"]
+        rows[0]["element_token"] = "s00000001:0; rm -rf"                    # not a token
+        rows[1]["element_token"] = rows[2]["element_token"]                 # the same token on two rows
+        del rows[5]["element_token"]                                        # a row the driver cannot address
+        rows[6] = "junk"
+        rows.append({"role": 7})
+        rows.append({"role": "AXGroup", "label": {"deep": [1]}, "title": ["x"], "subrole": 9, "frame": [1, 2],
+                     "screenshot_frame": {"x": 1e300, "y": 0, "w": 1, "h": 1}, "enabled": "yes",
+                     "element_token": "s00000001:99"})
+        good["structuredContent"]["observations"].append(None)
+        stand.answers["get_window_state"] = [good]
+        obs = await computer.observe()
+        by_name = {e.name: e for e in obs.elements}
+        self.assertTrue(by_name["Add"].ref.startswith("row"))               # never made up from its row number
+        self.assertTrue(by_name["Send"].ref.startswith("row"))
+        self.assertTrue(by_name["Search"].ref.startswith("row") and by_name["Title"].ref.startswith("row"))
+        self.assertEqual(sum(e.ref.startswith("s") for e in obs.elements), 3)
+        self.assertEqual(obs.elements[6].role, "group")
+        self.assertEqual((obs.elements[6].name, obs.elements[6].rect), ("", None))
+        result = await self.act(computer, obs.frame_id, Action("click", point=(50.0, 50.0)))
+        self.assertEqual(result[0].code, UNSUPPORTED)                       # the frame counts as incomplete
+        result = await self.act(computer, obs.frame_id, Action("click", element=by_name["Send"].ref))
+        self.assertEqual(result[0].code, UNSUPPORTED)                       # it could only be clicked by its place
+        result = await self.act(computer, obs.frame_id, Action("click", element=by_name["Password"].ref))
+        self.assertTrue(result[0].ok)                                       # one the driver addresses still goes
+        self.assertEqual([sorted(c) for c in self.sent(stand, "click")], [["delivery_mode", "element_token"]])
+        for wrong in ({"elements": "none"}, {"elements": [{"role": "AXButton"}] * 5000}):
+            good = stand.window_state({"pid": 700, "window_id": 41, "max_image_dimension": 1280})
+            good["structuredContent"].update(wrong)
+            stand.answers["get_window_state"] = [good]
+            obs = await computer.observe()
+            result = await self.act(computer, obs.frame_id, Action("click", point=(5.0, 5.0)))
+            self.assertEqual(result[0].code, UNSUPPORTED)
+
+    async def test_a_secure_field_by_any_sign_and_names_that_are_not_contents(self):
+        computer, stand = await self.machine()
+        stand.rows[:] = [
+            {"role": "AXSecureTextField", "label": "PIN", "frame": {"x": 120, "y": 70, "w": 60, "h": 20}},
+            {"role": "AXTextField", "subrole": "AXSecureTextField", "is_password": False, "label": "Code",
+             "title": "Code", "frame": {"x": 120, "y": 100, "w": 60, "h": 20}},
+            {"role": "AXTextField", "is_password": True, "label": "Key", "title": "Key",
+             "frame": {"x": 120, "y": 130, "w": 60, "h": 20}},
+            {"role": "AXTextField", "label": "Search", "value": "Search",       # holds the word, is not named so
+             "frame": {"x": 120, "y": 160, "w": 60, "h": 20}},
+            {"role": "AXComboBox", "label": "Colour", "value": "Colour", "description": "Colour",
+             "frame": {"x": 120, "y": 190, "w": 60, "h": 20}},
+            {"role": "AXTextField", "label": "my secret note", "value": "my secret note",
+             "frame": {"x": 120, "y": 220, "w": 60, "h": 20}},
+            {"role": "AXButton", "label": "7", "value": "7", "frame": {"x": 120, "y": 250, "w": 60, "h": 20}}]
+        obs = await computer.observe()
+        self.assertEqual([(e.name, e.secure) for e in obs.elements[:7]], [
+            ("PIN", True), ("Code", True), ("Key", True), ("", False), ("Colour", False), ("", False),
+            ("7", False)])
+        self.assertNotIn("secret", json.dumps([e.name for e in obs.elements]))
+
+
+class ActTests(MachineCase):
+    async def test_a_click_on_an_element_on_a_point_and_on_static_text(self):
+        computer, stand, obs = await self.looking()
+        add = self.named(obs, "Add").ref
+        result = await self.act(computer, obs.frame_id, Action("click", element=add))
+        self.assertEqual((result[0].ok, result[0].code, result[0].message), (True, None, None))
+        self.assertEqual(self.sent(stand, *INPUT), [{"element_token": "s00000001:0", "delivery_mode": "background"}])
+        self.assertEqual(self.lines[-1], 'click button "Add"')
+        await self.act(computer, obs.frame_id, Action("click", element=add, count=2),
+                       Action("click", element=add, button="right"))
+        self.assertEqual(self.sent(stand, *INPUT)[1:], [
+            {"element_token": "s00000001:0", "delivery_mode": "background", "button": "left", "count": 2},
+            {"element_token": "s00000001:0", "delivery_mode": "background", "button": "right", "count": 1}])
+        obs = await computer.observe()
+        stand.calls.clear()
+        first, second = await self.act(computer, obs.frame_id, Action("click", point=(50.0, 50.5)),
+                                       Action("click", point=(51.0, 50.0), button="left", count=2))
+        self.assertTrue(first.ok and second.ok)
+        one, two = self.sent(stand, "click")
+        self.assertEqual(one, {"target": TARGET, "delivery_mode": "background", "x": 50.0, "y": 50.5,
+                               "capture_id": one.get("capture_id"), "button": "left", "count": 1})
+        self.assertTrue(one["capture_id"].startswith("capture-"))
+        self.assertEqual(two, {"target": TARGET, "delivery_mode": "background", "x": 51.0, "y": 50.0,
+                               "button": "left", "count": 2})             # the capture was good for one action
+        self.assertEqual(stand.count, 5)
+        obs = await computer.observe()
+        stand.calls.clear()
+        label = self.named(obs, "Count: 5")
+        result = await self.act(computer, obs.frame_id, Action("click", element=label.ref, button="right"))
+        self.assertTrue(result[0].ok)
+        self.assertEqual({k: v for k, v in self.sent(stand, "click")[0].items() if k != "capture_id"},
+                         {"target": TARGET, "delivery_mode": "background", "x": 140.0, "y": 536.0,
+                          "button": "right", "count": 1})
+        self.assertEqual(computer.carried_out, 6)
+
+    async def test_typing_is_one_addressed_call_and_enter_a_second(self):
+        computer, stand, obs = await self.looking()
+        title = self.named(obs, "Title").ref
+        await self.act(computer, obs.frame_id, Action("type", element=title, text="hel\r\nlo\rthere 👨‍👩‍👧"))
+        self.assertEqual(stand.calls[-1], ("type_text", {"element_token": "s00000001:2", "delivery_mode":
+                                                         "background", "text": "hel\nlo\nthere 👨‍👩‍👧",
+                                                         "literal": True}))
+        self.assertEqual(self.sent(stand, "click", "press_key"), [])           # no click to focus, no Enter
+        stand.calls.clear()
+        result = await self.act(computer, obs.frame_id, Action("type", element=title, text="x", submit=True))
+        self.assertEqual((result[0].ok, result[0].message), (True, None))
+        self.assertEqual([name for name, _ in stand.calls], ["type_text", "press_key"])
+        self.assertEqual(stand.calls[-1][1], {"element_token": "s00000001:2", "delivery_mode": "background",
+                                              "key": "return"})
+        self.assertEqual(self.lines[-1], 'type 1 characters into text field "Title" and press Enter')
+        stand.calls.clear()
+        await self.act(computer, obs.frame_id, Action("type", element=title, text="line\n", submit=True))
+        self.assertEqual([name for name, _ in stand.calls], ["type_text"])      # the text ends the line itself
+        obs = await computer.observe()
+        stand.calls.clear()
+        await self.act(computer, obs.frame_id, Action("type", point=(60.0, 130.0), text="pt", submit=True))
+        typed, pressed = stand.calls
+        self.assertEqual({k: v for k, v in typed[1].items() if k != "capture_id"},
+                         {"target": TARGET, "delivery_mode": "background", "x": 60.0, "y": 130.0, "text": "pt",
+                          "literal": True})
+        self.assertIn("capture_id", typed[1])
+        self.assertEqual(pressed, ("press_key", {"target": TARGET, "delivery_mode": "background", "key": "return"}))
+        self.assertEqual(stand.typed, ["hel\nlo\nthere 👨‍👩‍👧", "x", "line\n", "pt"])
+        self.assertNotIn("hel", " ".join(self.lines))                           # the terminal sees a length only
+
+    async def test_an_argument_the_driver_does_not_list_is_not_sent(self):
+        stand = StandIn()
+        for tool, name in (("type_text", "literal"), ("type_text", "capture_id"), ("click", "capture_id"),
+                           ("get_window_state", "timeout_ms")):
+            del stand.schemas[tool][name]
+        computer, stand, obs = await self.looking(stand=stand)
+        results = await self.act(computer, obs.frame_id, Action("type", point=(60.0, 130.0), text="a"),
+                                 Action("click", point=(50.0, 50.0)))
+        self.assertTrue(all(r.ok for r in results), results)
+        self.assertEqual([sorted(arguments) for _, arguments in stand.calls[-3:]], [
+            ["include_screenshot", "max_elements", "max_image_dimension", "pid", "tree_format", "window_id"],
+            ["delivery_mode", "target", "text", "x", "y"],
+            ["button", "count", "delivery_mode", "target", "x", "y"]])
+
+    async def test_what_the_driver_can_and_cannot_confirm(self):
+        for effect, note in driver.NOTES.items():
+            with self.subTest(effect):
+                computer, stand, obs = await self.looking()
+                add = self.named(obs, "Add").ref
+                stand.effects["click"] = [effect]
+                first, second = await self.act(computer, obs.frame_id, Action("click", element=add),
+                                               Action("click", element=add))
+                self.assertEqual((first.ok, first.code, first.message), (True, None, note))
+                self.assertEqual((second.ok, second.code), (False, NOT_DONE))
+                self.assertEqual(len(self.sent(stand, "click")), 1)
+                self.assertEqual((computer.carried_out, computer.uncertain), (1, 1))
+                again = await self.act(computer, obs.frame_id, Action("click", element=add))
+                self.assertEqual(again[0].code, STALE_FRAME)                    # look first
+                self.assertEqual(len(self.sent(stand, "click")), 1)
+        computer, stand, obs = await self.looking()
+        add = self.named(obs, "Add").ref
+        results = await self.act(computer, obs.frame_id, Action("click", element=add), Action("wait", seconds=0.01),
+                                 Action("click", element=add))
+        self.assertEqual([(r.ok, r.message) for r in results], [(True, None)] * 3)
+        self.assertEqual((stand.count, computer.uncertain), (2, 0))
+
+    async def test_refusals_in_every_shape(self):
+        sent, maybe = driver.NOTHING_SENT, driver.MAYBE
+        cases = [
+            (done("refused", error={"code": "point_outside_window", "hint": "free text"}),
+             "point_outside_window", sent),
+            (turned_away("stale_element_token"), STALE_FRAME, sent),
+            (flat("screenshot_context_missing", effect="refused", reason="window_never_read"), STALE_FRAME, sent),
+            (flat("capture_expired", effect="refused"), STALE_FRAME, sent),
+            (fault("user_busy"), USER_BUSY, sent),
+            (fault("screen_locked"), USER_BUSY, sent),
+            (fault("element_disabled"), "element_disabled", sent),
+            (turned_away("permissions_pending"), "permissions_pending", sent),
+            (flat("invalid_arguments", reason="type_text_synthesis_budget_exceeded"), UNSUPPORTED, sent),
+            (flat("tool_invocation_failed"), "tool_invocation_failed", maybe),
+            (fault("operation_failed", effect="unknown", reason="type_text_incomplete"), "operation_failed", maybe),
+            (fault("operation_failed", effect="none"), "operation_failed", maybe),
+            (fault("stale_element_token", effect="unknown"), "stale_element_token", maybe),   # says both: not sure
+            (turned_away("Weird Code; rm -rf"), "refused", sent),
+            ({"isError": True, "structuredContent": {}}, "refused", maybe),
+            ({"structuredContent": {}}, "unreadable", maybe),                   # no effect named: not done
+            ({"structuredContent": {"effect": "splendid"}}, "unreadable", maybe),
+            ({"isError": True, "structuredContent": {"effect": "confirmed"}}, "refused", maybe),
+            (done("confirmed", status="failed"), "refused", maybe),
+            (rpc_error(-32602), "turned_down", sent),
+            (rpc_error(-32000, "A call is in progress. No actions queued."), "turned_down", sent),
+            (rpc_error(-32603, "Daemon disconnected. Earlier actions may have run. Do not replay."),
+             "driver_error", maybe),
+        ]
+        computer, stand = await self.machine()
+        for answer, code, message in cases:
+            with self.subTest(code=code, answer=str(answer)[:60]):
+                obs = await computer.observe()
+                stand.answers["click"] = [answer]
+                result = (await self.act(computer, obs.frame_id, Action("click", element=obs.elements[0].ref)))[0]
+                self.assertEqual((result.ok, result.code, result.message), (False, code, message))
+        self.assertEqual(stand.count, 0)
+        self.assertEqual(computer.carried_out, 0)
+        self.assertNotIn("free text", " ".join(self.lines))
+        self.assertNotIn("hunter2", " ".join(self.lines))
+
+    async def test_nothing_is_sent_for_what_the_frame_does_not_cover(self):
+        computer, stand, first = await self.looking()
+        obs = await computer.observe()
+        add = self.named(obs, "Add").ref
+        stand.rows[5].pop("frame")
+        stand.notes.append({"role": "AXStaticText", "depth": 1, "label": "nowhere", "value": "nowhere"})
+        stand.notes.append({"role": "AXStaticText", "depth": 1, "label": "off screen", "value": "off screen",
+                            "frame": {"x": 900, "y": 900, "w": 10, "h": 10}})
+        stale = await self.act(computer, first.frame_id, Action("click", element=add), Action("wait", seconds=0))
+        self.assertEqual([r.code for r in stale], [STALE_FRAME, STALE_FRAME])
+        stale = await self.act(computer, "frame-99", Action("click", element=add))
+        self.assertEqual(stale[0].code, STALE_FRAME)
+        obs = await computer.observe()
+        stand.calls.clear()
+        refused = {
+            "a ref of an older frame": (Action("click", element=add), NOT_FOUND),
+            "a ref that is none": (Action("click", element="e1"), NOT_FOUND),
+            "a ref of the wrong type": (Action("click", element=7), NOT_FOUND),
+            "a point outside": (Action("click", point=(800.0, 10.0)), UNSUPPORTED),
+            "a negative point": (Action("click", point=(-1.0, 10.0)), UNSUPPORTED),
+            "a point that is no number": (Action("click", point=(float("nan"), 10.0)), UNSUPPORTED),
+            "a point of the wrong shape": (Action("click", point=(1.0,)), UNSUPPORTED),
+            "a click at nothing": (Action("click"), UNSUPPORTED),
+            "text for wherever the keyboard is": (Action("type", text="hunter2"), UNSUPPORTED),
+            "static text without a place": (Action("click", element=self.named(obs, "nowhere").ref), UNSUPPORTED),
+            "static text off the picture": (Action("click", element=self.named(obs, "off screen").ref), UNSUPPORTED),
+            "a right double click": (Action("click", element=obs.elements[0].ref, button="right", count=2),
+                                     UNSUPPORTED),
+            "four clicks": (Action("click", element=obs.elements[0].ref, count=4), UNSUPPORTED),
+            "no clicks": (Action("click", element=obs.elements[0].ref, count=0), UNSUPPORTED),
+            "a button there is not": (Action("click", element=obs.elements[0].ref, button="back"), UNSUPPORTED),
+            "another kind of action": (Action("scroll", element=obs.elements[0].ref), UNSUPPORTED),
+        }
+        for what, (action, code) in refused.items():
+            with self.subTest(what):
+                result = (await self.act(computer, obs.frame_id, action))[0]
+                self.assertEqual((result.ok, result.code), (False, code))
+        self.assertEqual(stand.calls, [])
+
+    async def test_text_that_is_never_typed(self):
+        computer, stand, obs = await self.looking()
+        title, password = self.named(obs, "Title").ref, self.named(obs, "Password").ref
+        stand.calls.clear()
+        refused = {
+            "a tab": Action("type", element=title, text="a\tb"),
+            "an escape": Action("type", element=title, text="a\x1b[2J"),
+            "a null": Action("type", element=title, text="a\x00b"),
+            "nothing": Action("type", element=title, text=""),
+            "no text": Action("type", element=title),
+            "not text": Action("type", element=title, text=5),
+            "too much": Action("type", element=title, text="x" * 10_001),
+            "into a password field": Action("type", element=password, text="hunter2"),
+            "at a point on a password field": Action("type", point=(60.0, 190.0), text="hunter2"),
+        }
+        for what, action in refused.items():
+            with self.subTest(what):
+                result = (await self.act(computer, obs.frame_id, action))[0]
+                self.assertEqual((result.ok, result.code), (False, UNSUPPORTED))
+        self.assertEqual(stand.calls, [])
+        self.assertEqual(stand.typed, [])
+
+    async def test_enter_only_follows_text_that_is_there_and_text_goes_out_once(self):
+        async def case(text_answer: Any, key_answer: Any) -> tuple[Any, StandIn, DriverComputer, Any]:
+            computer, stand, obs = await self.looking()
+            if text_answer is not None:
+                stand.effects["type_text"] = [text_answer] if isinstance(text_answer, str) else []
+                if not isinstance(text_answer, str):
+                    stand.answers["type_text"] = [text_answer]
+            if key_answer is not None:
+                stand.answers["press_key"] = [key_answer]
+            action = Action("type", element=self.named(obs, "Title").ref, text="dear all", submit=True)
+            return (await self.act(computer, obs.frame_id, action))[0], stand, computer, obs
+
+        result, stand, _, _ = await case("unverifiable", None)
+        self.assertEqual((result.ok, result.message), (True, "sent, effect not verified"))
+        self.assertEqual(len(stand.keys), 1)                                    # likely there: Enter follows
+        result, stand, _, _ = await case(None, done("unverifiable"))
+        self.assertEqual((result.ok, result.message), (True, "Enter: sent, effect not verified"))
+        for effect in ("partial", "suspected_noop"):
+            result, stand, _, _ = await case(effect, None)
+            self.assertEqual((result.ok, result.message), (True, f"{driver.NOTES[effect]}; Enter was not pressed"))
+            self.assertEqual(stand.keys, [])
+        result, stand, _, _ = await case(turned_away("stale_element_token"), None)
+        self.assertEqual((result.code, stand.typed, stand.keys), (STALE_FRAME, [], []))   # nothing went out yet
+        for key_answer, code in ((turned_away("stale_element_token"), "enter_not_pressed"),
+                                 (fault("operation_failed", effect="unknown"), "enter_uncertain"),
+                                 (rpc_error(-32603), "enter_uncertain")):
+            with self.subTest(code=code):
+                result, stand, computer, obs = await case(None, key_answer)
+                self.assertEqual((result.ok, result.code), (False, code))       # never "look again and retry"
+                self.assertEqual(stand.typed, ["dear all"])
+                self.assertIn("the text was typed", result.message)
+                self.assertEqual((computer.carried_out, computer.uncertain), (1, int(code == "enter_uncertain")))
+        with mock.patch.object(driver, "ACTION_TIMEOUT_S", 0.05):
+            result, stand, computer, obs = await case(None, "hang")
+        self.assertEqual((result.code, stand.typed), ("enter_uncertain", ["dear all"]))
+        again = await self.act(computer, obs.frame_id, Action("click", element=obs.elements[0].ref))
+        self.assertEqual(again[0].code, STALE_FRAME)
+
+    async def test_background_only_and_nothing_the_driver_suggests(self):
+        computer, stand, obs = await self.looking()
+        stand.answers["click"] = [done("suspected_noop", escalation={"target": "foreground", "reason":
+                                                                     "suspected_noop"},
+                                       hint="free text", next_call={"tool": "launch_app", "arguments":
+                                                                    {"name": "Terminal"}})]
+        await self.act(computer, obs.frame_id, Action("click", element=obs.elements[0].ref))
+        obs = await computer.observe()
+        await self.act(computer, obs.frame_id, Action("type", element=self.named(obs, "Title").ref, text="hi",
+                                                      submit=True), Action("click", point=(50.0, 50.0)))
+        await computer.status()
+        self.assertEqual({name for name, _ in stand.calls},
+                         {"list_apps", "list_windows", "get_window_state", "click", "type_text", "press_key",
+                          "screen_lock"})
+        for name, arguments in stand.calls:
+            self.assertNotIn("session", arguments)
+            if name in INPUT:
+                self.assertEqual(arguments["delivery_mode"], "background")
+        self.assertEqual([r["method"] for r in stand.requests if "id" not in r], ["notifications/initialized"])
+
+
+class LifeTests(MachineCase):
+    async def test_the_lock_state_is_read_and_nothing_is_sent_for_it(self):
+        computer, stand = await self.machine()
+        states = [({"state": "locked", "screen_locked": True}, True),
+                  ({"state": "unlocked", "screen_locked": False}, False),
+                  ({"state": "unknown", "screen_locked": False}, False),
+                  ({"state": "unavailable", "screen_locked": False}, False),
+                  ({"state": "unlocked", "screen_locked": True}, True),         # any sign of a lock counts
+                  ({"state": 5, "screen_locked": "yes"}, False),
+                  ({}, False)]
+        for lock, paused in states:
+            with self.subTest(lock):
+                stand.lock = lock
+                status = await computer.status()
+                self.assertEqual((status.paused, status.connected), (paused, True))
+        stand.answers["screen_lock"] = [turned_away("permissions_pending"), rpc_error(-32603), b"junk\n"]
+        for _ in range(3):
+            status = await computer.status()
+            self.assertEqual((status.paused, status.connected), (False, True))
+        self.assertEqual({name for name, _ in stand.calls}, {"screen_lock"})
+        self.assertEqual(self.sent(stand, "screen_lock")[0], {})
+
+    async def test_a_link_that_is_gone(self):
+        computer, stand, obs = await self.looking()
+        stand.answers["click"] = ["close"]
+        await self.refuses(self.act(computer, obs.frame_id, Action("click", element=obs.elements[0].ref)),
+                           "closed while an action was being carried out")
+        status = await computer.status()
+        self.assertEqual((status.connected, status.paused), (False, False))
+        await self.refuses(computer.observe(), "the link to the desktop is closed")
+        await self.refuses(self.act(computer, obs.frame_id, Action("wait", seconds=0)), "closed")
+        computer, stand = await self.machine()
+        stand.answers["list_apps"] = ["close"]
+        await self.refuses(computer.observe(), "the link to the desktop is closed")
+        computer, stand = await self.machine()
+        stand.answers["screen_lock"] = ["close"]
+        self.assertFalse((await computer.status()).connected)
+
+    async def test_close_is_repeatable_and_leaves_the_session_to_its_owner(self):
+        computer, stand, obs = await self.looking()
+        await computer.close()
+        await computer.close()
+        self.assertFalse(self.session.closed)
+        self.assertFalse((await computer.status()).connected)
+        await self.refuses(computer.observe(), "closed")
+        await self.refuses(self.act(computer, obs.frame_id, Action("wait", seconds=0)), "closed")
+        other = DriverComputer(self.session, "Notes")                           # the session is still good
+        self.assertEqual((await other.observe()).title, "Draft")
+
+    async def test_an_expired_session_of_the_driver_means_look_again(self):
+        computer, stand, obs = await self.looking()
+        stand.expire()
+        add = self.named(obs, "Add").ref
+        result = await self.act(computer, obs.frame_id, Action("click", element=add))
+        self.assertEqual((result[0].code, result[0].message), (STALE_FRAME, driver.NOTHING_SENT))
+        obs = await computer.observe()
+        stand.expire()
+        result = await self.act(computer, obs.frame_id, Action("click", point=(50.0, 50.0)))
+        self.assertEqual(result[0].code, STALE_FRAME)
+        self.assertEqual(stand.count, 0)
+
+    async def test_a_call_that_was_cut_short_retires_the_frame(self):
+        computer, stand, obs = await self.looking()
+        add = self.named(obs, "Add").ref
+        stand.answers["click"] = ["hang"]
+        with mock.patch.object(driver, "ACTION_TIMEOUT_S", 0.05):
+            result = await self.act(computer, obs.frame_id, Action("click", element=add))
+        self.assertEqual((result[0].ok, result[0].code, result[0].message), (False, "no_answer", driver.MAYBE))
+        again = await self.act(computer, obs.frame_id, Action("click", element=add))
+        self.assertEqual(again[0].code, STALE_FRAME)
+        self.assertEqual(len(self.sent(stand, "click")), 1)
+        obs = await computer.observe()                                          # and the link is still good
+        stand.answers["click"] = ["hang"]
+        task = asyncio.ensure_future(computer.act([Action("click", element=self.named(obs, "Add").ref)],
+                                                  obs.frame_id))
+        while len(self.sent(stand, "click")) < 2:
+            await asyncio.sleep(0.005)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        again = await self.act(computer, obs.frame_id, Action("click", element=self.named(obs, "Add").ref))
+        self.assertEqual(again[0].code, STALE_FRAME)
+        self.assertEqual(len(self.sent(stand, "click")), 2)
+        self.assertEqual((await computer.observe()).frame_id, "frame-3")
+
+
+class ExecutorTests(MachineCase):
+    """The executor on this machine: what it already does for any machine holds for a desktop's driver."""
+
+    async def executor(self, script: Script, **settings: Any) -> tuple[CuaRunnerBackend, StandIn]:
+        computer, stand = await self.machine()
+        cfg = RunnerSettings.from_mapping({"settle_s": 0, "pause_poll_s": 0.01, **settings})
+        backend = CuaRunnerBackend(computer, LLM, settings=cfg, transport=script.transport())
+        self.addAsyncCleanup(backend.close)
+        return backend, stand
+
+    async def test_an_expired_session_of_the_driver_is_recovered_by_looking_again(self):
+        async def expire_then_add() -> Any:
+            stand.expire()                            # between the look and the action, as an idle minute would
+            return ADD
+
+        backend, stand = await self.executor(Script([expire_then_add, DONE], [YES]))
+        _, events = await turn(backend)
+        self.assertEqual((events[-1].type, stand.count), ("turn_complete", 1))
+        self.assertEqual([c["element_token"] for c in self.sent(stand, "click")], ["s00000001:0", "s00000066:0"])
+
+    async def test_while_the_screen_is_locked_nothing_is_sent_and_the_turn_ends_in_time(self):
+        script = Script([ADD, DONE], [YES])
+        backend, stand = await self.executor(script, pause_timeout_s=0.2)
+        stand.lock = {"state": "locked", "screen_locked": True}
+        started = time.monotonic()
+        _, events = await turn(backend)
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual(events[-1].type, "turn_error")
+        self.assertEqual({name for name, _ in stand.calls}, {"screen_lock"})
+        self.assertEqual(script.bodies, [])
+
+
+# ---------------------------------------------------------------- the command
+class CommandCase(LinkCase):
+    """Tests of the development command with a stand-in driver at the other end of its link."""
+
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.out = os.path.join(self.tmp, "trace.json")
+
+    async def live(self, flags: list[str], script: Script, stand: StandIn | None = None) -> tuple[int, Any, str]:
+        """Run the command in this process on a link to ``stand``. The exit code, the trace and what was said."""
+        self.stand = stand = stand or StandIn()
+        near, far = await pipe()
+        self.far = far
+        serving = asyncio.ensure_future(stand.serve(*far))
+
+        async def stop() -> None:
+            near[1].close()
+            await asyncio.wait_for(serving, 5)
+
+        self.addAsyncCleanup(stop)
+        args = build_parser().parse_args(["--driver-stdio", "--app", "Notes", *flags])
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said):
+            try:
+                code, trace = await asyncio.wait_for(live(args, script.transport(), near), 10)
+            finally:
+                self.said = said.getvalue()
+        return code, trace, self.said
+
+    async def work(self, script: Script, *flags: str, stand: StandIn | None = None) -> tuple[int, Any, str]:
+        return await self.live(["--task", "Do it.", "--out", self.out, "--base-url", LLM["base_url"], "--model",
+                                LLM["model"], "--settle-s", "0", *flags], script, stand)
+
+    @staticmethod
+    def sent(stand: StandIn, *tools: str) -> list[dict[str, Any]]:
+        return [arguments for name, arguments in stand.calls if name in tools]
+
+
+class LiveTests(CommandCase):
+    async def test_a_task_is_carried_out_in_the_window(self):
+        script = Script([ADD, call("type_text", element="e3", text="hello", note="write the title"),
+                         call("done", summary="Added one and wrote the title.")], [YES])
+        code, trace, said = await self.work(script)
+        self.assertEqual((code, trace["verified"], trace["mode"], trace["app"], trace["error"]),
+                         (0, True, "driver", "Notes", None))
+        self.assertEqual(trace["driver"], {"name": "stand-in", "version": "0", "protocol": PROTOCOL})
+        self.assertEqual((trace["actions_carried_out"], trace["actions_not_confirmed"], trace["task_from"]),
+                         (2, 0, "argument"))
+        self.assertEqual([(s["kind"], s.get("target"), s.get("result")) for s in trace["steps"]],
+                         [("click", '"Add"', "ok"), ("type", '"Title"', "ok"), ("done", None, None)])
+        for replay_only in ("goal_reached", "final_state", "scenario"):
+            self.assertNotIn(replay_only, trace)
+        self.assertEqual((self.stand.count, self.stand.typed), (1, ["hello"]))
+        self.assertNotIn("hello", json.dumps(trace))
+        self.assertNotIn("Do it.", json.dumps(trace))
+        for of_the_driver in ("hunter2", "free text"):                          # its summaries and hints
+            self.assertNotIn(of_the_driver, json.dumps(trace) + said)
+        self.assertEqual(said.splitlines(), [
+            "connected to stand-in 0", "window: Notes - Draft", 'click button "Add"',
+            'type 5 characters into text field "Title"', "done: Added one and wrote the title."])
+
+    async def test_a_commit_is_denied_unless_it_is_allowed(self):
+        send = call("click", element="e6", note="send it")
+        code, trace, said = await self.work(Script([send, DONE]))
+        self.assertEqual((code, trace["verified"], self.sent(self.stand, *INPUT)), (1, False, []))
+        self.assertEqual([c["answer"] for c in trace["confirmations"]], ["deny"])
+        self.assertIn("-> deny", said)
+        self.assertIn("stopped: the user did not allow", said)
+        code, trace, said = await self.work(Script([send, DONE], [YES]), "--auto-allow")
+        self.assertEqual((code, len(self.sent(self.stand, "click"))), (0, 1))
+        self.assertIn("-> allow", said)
+
+    async def test_the_model_reads_what_could_not_be_verified(self):
+        stand = StandIn()
+        stand.effects["click"] = ["unverifiable"]
+        script = Script([ADD, DONE], [YES])
+        code, trace, _ = await self.work(script, stand=stand)
+        self.assertIn("(press Add) -> ok (sent, effect not verified)", script.text_of(1))
+        self.assertEqual((code, trace["actions_carried_out"], trace["actions_not_confirmed"]), (0, 1, 1))
+        self.assertEqual(trace["steps"][0]["effect"], "sent, effect not verified")
+
+    async def test_the_task_can_come_from_a_file(self):
+        path = os.path.join(self.tmp, "task.txt")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("  Press Add once.\n")
+        script = Script([ADD, DONE], [YES])
+        code, trace, _ = await self.live(["--task-file", path, "--out", self.out, "--base-url", LLM["base_url"],
+                                          "--model", LLM["model"], "--settle-s", "0"], script)
+        self.assertEqual((code, trace["task_from"]), (0, "file"))
+        self.assertIn("1. Press Add once.", script.text_of(0))
+
+    async def test_a_link_that_closes_ends_the_run_in_words_and_soon(self):
+        async def hang_up() -> Any:
+            self.far[1].close()                       # the other machine is gone while the model is thinking
+            await asyncio.sleep(30)
+
+        started = time.monotonic()
+        code, trace, said = await self.work(Script([ADD, hang_up]))
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual((code, trace["verified"], trace["error"]), (1, False, "the link to the desktop closed"))
+        self.assertIn("stopped: the link to the desktop closed", said)
+        self.assertEqual(self.stand.count, 1)
+        stand = StandIn()
+        stand.answers["get_window_state"] = ["close"]                           # or in the middle of a look
+        code, trace, said = await self.work(Script([ADD, DONE]), stand=stand)
+        self.assertEqual((code, "closed" in trace["error"], trace["actions_carried_out"]), (1, True, 0))
+
+    async def test_a_driver_that_does_not_offer_what_is_needed_is_not_used(self):
+        stand = StandIn()
+        stand.tools = "packed"
+        with self.assertRaises(ValueError) as caught:
+            await self.work(Script(), stand=stand)
+        lines = str(caught.exception).split("\n")
+        self.assertIn("the tool list_apps is not offered", lines[0])
+        self.assertEqual(lines[1:], ["it offers: apps, computer", "start the driver with: cua-driver mcp --legacy-mcp"])
+        self.assertEqual(stand.calls, [])
+        stand = StandIn()
+        del stand.schemas["click"]["element_token"]
+        stand.schemas.update({f"tool_{n:03}": {} for n in range(60)})
+        stand.schemas["odd\x1b[2J" + "n" * 70] = {}
+        with self.assertRaises(ValueError) as caught:
+            await self.work(Script(), stand=stand)
+        lines = str(caught.exception).split("\n")
+        self.assertEqual(lines[0], "the driver does not offer what is needed: click does not take element_token")
+        self.assertTrue(lines[1].endswith("and 49 more") and len(lines[1]) < 400, lines[1])
+        self.assertEqual(stand.calls, [])
+
+    async def test_nothing_is_asked_of_the_desktop_before_the_run_can_start(self):
+        async def refused(words: str, *flags: str) -> None:
+            with self.subTest(words), self.assertRaises((ValueError, OSError)) as caught:
+                await self.live(list(flags), Script())
+            self.assertIn(words, str(caught.exception))
+            self.assertEqual(self.stand.requests, [])
+
+        model = ["--base-url", LLM["base_url"], "--model", LLM["model"]]
+        task = ["--task", "Do it.", "--out", self.out]
+        with mock.patch.dict(os.environ):
+            os.environ.pop("CUA_TEST_ABSENT_KEY", None)
+            await refused("CUA_TEST_ABSENT_KEY is not set", *task, *model, "--api-key-env", "CUA_TEST_ABSENT_KEY",
+                          "--allow-api-key-billing")
+        await refused("--allow-api-key-billing", *task, *model, "--api-key-env", "CUA_TEST_ABSENT_KEY")
+        await refused("--base-url and --model", *task)
+        await refused("the task is empty", "--task", "   ", "--out", self.out, *model)
+        await refused("does not exist", "--task", "Do it.", "--out", os.path.join(self.tmp, "none", "t.json"),
+                      *model)
+        path = os.path.join(self.tmp, "task.bin")
+        for data, words in ((b"x" * 16_001, "more than 16000 bytes"), (b"\xff\xfe\x00", "not UTF-8"),
+                            (b" \n", "the task is empty")):
+            with open(path, "wb") as fh:
+                fh.write(data)
+            await refused(words, "--task-file", path, "--out", self.out, *model)
+        await refused("No such file", "--task-file", os.path.join(self.tmp, "absent.txt"), "--out", self.out,
+                      *model)
+
+    async def test_what_the_desktop_says_reaches_the_terminal_as_plain_lines(self):
+        stand = StandIn()
+        stand.hello["serverInfo"] = {"name": "cua\x1b[2J-driver\nsecond", "version": "0.91.0\x07"}
+        stand.windows[0]["title"] = "Dra\x1b]0;owned\x07ft\nrm -rf\u202e" + "t" * 900
+        stand.rows[0]["label"] = stand.rows[0]["title"] = "Add\x1b[31m\r\nnow\x00"
+        code, trace, said = await self.work(Script([ADD, call("done", summary="ok\x1b[0m\ndone")], [YES]), stand=stand)
+        lines = said.splitlines()
+        self.assertEqual((code, len(lines)), (0, 4), said)
+        for line in lines:
+            self.assertTrue(line.isprintable() and len(line) <= 400, repr(line))
+        self.assertTrue(lines[1].startswith("window: Notes - Dra ]0;owned ft rm -rf"), lines[1])
+        self.assertEqual(lines[2], 'click button "Add [31m now"')
+
+    def test_a_trace_never_goes_to_the_link(self):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            kept = command._deliver("{}\n", os.path.join(self.tmp, "none", "trace.json"), None)
+        self.assertEqual((kept, out.getvalue()), (False, ""))
+        self.assertIn("could not be written", err.getvalue())
+        self.assertNotIn("standard output", err.getvalue())
+
+
+class UsageTests(unittest.TestCase):
+    def refused(self, words: str, *flags: str) -> None:
+        said = io.StringIO()
+        with self.subTest(words), contextlib.redirect_stderr(said), \
+                mock.patch.object(command, "_stdio", side_effect=AssertionError("the link was opened")):
+            self.assertEqual(cli_main(list(flags)), 2)
+            self.assertIn(words, said.getvalue())
+
+    def test_options_that_say_two_things_or_too_little(self):
+        model = ["--base-url", LLM["base_url"], "--model", LLM["model"]]
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "trace.json")
+            live_run = ["--driver-stdio", "--app", "Notes", "--task", "Do it.", "--out", out, *model]
+            self.refused("exactly one of --scenario and --driver-stdio", *live_run, "--scenario", "x")
+            self.refused("exactly one of --scenario and --driver-stdio", "--task", "Do it.", *model)
+            self.refused("needs --app", "--driver-stdio", "--task", "Do it.", "--out", out, *model)
+            self.refused("needs --app", "--driver-stdio", "--app", "  ", "--task", "Do it.", "--out", out, *model)
+            self.refused("needs --out", "--driver-stdio", "--app", "Notes", "--task", "Do it.", *model)
+            self.refused("needs a task", "--driver-stdio", "--app", "Notes", "--out", out, *model)
+            self.refused("give the task once", *live_run, "--task-file", out)
+            self.refused("--settle-s must be", *live_run, "--settle-s", "nan")
+            self.refused("only looks", "--driver-stdio", "--app", "Notes", "--probe", tmp, "--task", "Do it.")
+            self.refused("only looks", "--driver-stdio", "--app", "Notes", "--probe", tmp, "--auto-allow")
+            self.refused("only looks", "--driver-stdio", "--app", "Notes", "--probe", tmp, "--out", out)
+            self.refused("go with --driver-stdio", "--scenario", "x", "--app", "Notes", *model)
+            self.refused("go with --driver-stdio", "--scenario", "x", "--probe", tmp, *model)
+            with mock.patch("os.isatty", return_value=True):
+                self.refused("not a terminal", *live_run)
+                self.refused("not a terminal", "--driver-stdio", "--app", "Notes", "--probe", os.path.join(tmp, "p"))
+            self.assertEqual(os.listdir(tmp), [])
+
+    def test_a_log_record_is_shown_as_plain_lines_too(self):
+        said = io.StringIO()
+        record = logging.LogRecord("x", logging.ERROR, __file__, 1, "failed: %s", ("Dra\x1b[2Jft\nsecond\x07",), None)
+        with contextlib.redirect_stderr(said):
+            command._Said().emit(record)
+        self.assertEqual(said.getvalue().splitlines(), ["failed: Dra [2Jft", "second"])
+
+
+class ProbeTests(CommandCase):
+    async def probe(self, folder: str, stand: StandIn | None = None, app: str = "Notes") -> tuple[int, str, Script]:
+        script = Script()
+        code, trace, said = await self.live(["--app", app, "--probe", folder], script, stand)
+        self.assertIsNone(trace)
+        return code, said, script
+
+    @staticmethod
+    def mode(path: str) -> int:
+        return stat.S_IMODE(os.stat(path).st_mode)
+
+    def record(self, folder: str) -> tuple[dict[str, Any], str]:
+        with open(os.path.join(folder, "probe.json"), encoding="utf-8") as fh:
+            raw = fh.read()
+        return json.loads(raw), raw
+
+    async def test_a_probe_looks_and_sends_no_input(self):
+        folder = os.path.join(self.tmp, "probe")
+        code, said, script = await self.probe(folder)
+        self.assertEqual((code, script.bodies), (0, []))                        # no model was asked
+        self.assertEqual([name for name, _ in self.stand.calls],
+                         ["list_apps", "list_windows", "get_window_state", "screen_lock"])
+        self.assertEqual([r["method"] for r in self.stand.requests],
+                         ["initialize", "notifications/initialized", "tools/list"] + ["tools/call"] * 4)
+        self.assertEqual((self.mode(folder), sorted(os.listdir(folder))), (0o700, ["probe.json", "window.png"]))
+        self.assertEqual({self.mode(os.path.join(folder, name)) for name in os.listdir(folder)}, {0o600})
+        with open(os.path.join(folder, "window.png"), "rb") as fh:
+            self.assertEqual(png_size(fh.read()), (800, 600))
+        record, raw = self.record(folder)
+        self.assertEqual((record["error"], record["missing"]), (None, []))
+        self.assertEqual(record["driver"], {"name": "stand-in", "version": "0", "protocol": PROTOCOL})
+        self.assertIn("launch_app", record["tools_offered"])
+        self.assertEqual(set(record["arguments"]), set(driver.NEEDED))
+        click = record["arguments"]["click"]
+        self.assertEqual((click["offered"], click["needed_and_missing"], click["optional_and_offered"]),
+                         (True, [], ["capture_id"]))
+        chosen = record["choice_of_window"]
+        self.assertEqual((chosen["matching_processes"], chosen["windows_listed"], chosen["windows_usable"]),
+                         (1, 1, 1))
+        self.assertEqual((chosen["windows"][0]["layer"], chosen["windows"][0]["size"]), (0, [400, 300]))
+        state = record["window_state"]
+        self.assertEqual(state["window_bounds"], [100, 50, 400, 300])
+        self.assertEqual((state["screenshot"]["declared"], state["screenshot"]["png"], state["screenshot"]["scale"]),
+                         ([800, 600], [800, 600], 2.0))
+        self.assertEqual(state["counts"], {"elements": 7, "observations": 1, "total_element_count": 7,
+                                           "returned_element_count": 7})
+        self.assertEqual(state["flags"]["elements_complete"], True)
+        self.assertEqual(state["conversion"], {"compared": 7, "differing_by_more_than_1px": 0,
+                                               "largest_difference": 0.0})
+        self.assertIn("snapshot_id", state["keys"])
+        row = state["rows"][3]
+        self.assertEqual((row["role"], row["subrole"], row["has_token"], row["name_chars"], row["frame"],
+                          row["screenshot_frame"], row["converted"]),
+                         ("AXTextField", "AXSecureTextField", True, 8, [120, 140, 200, 20], [40, 180, 400, 40],
+                          [40, 180, 400, 40]))
+        self.assertTrue(state["rows"][4]["label_is_value"])
+        self.assertEqual(record["frame"], {"addressable": 7, "shown_only": 1, "secure": 1, "unnamed_text_entry": 1,
+                                           "unreadable": 0, "complete": True, "width": 800, "height": 600,
+                                           "title_chars": 5})
+        self.assertEqual(record["lock"], {"is_error": False, "state": "unlocked", "screen_locked": False})
+        for shown_on_the_screen in ("Draft", "dear diary", "Count:", "Password", '"Send"', '"Add"'):
+            self.assertNotIn(shown_on_the_screen, raw)
+        self.assertIn("sent no input", said)
+
+    async def test_a_place_that_is_not_private_or_not_empty_is_refused(self):
+        async def refused(words: str, folder: str) -> None:
+            before = sorted(os.listdir(self.tmp))
+            with self.subTest(words), self.assertRaises(ValueError) as caught:
+                await self.probe(folder)
+            self.assertIn(words, str(caught.exception))
+            self.assertEqual((self.stand.requests, sorted(os.listdir(self.tmp))), ([], before))
+
+        real = os.path.join(self.tmp, "real")
+        os.mkdir(real, 0o700)
+        os.symlink(real, os.path.join(self.tmp, "link"))
+        await refused("not a directory that can be used", os.path.join(self.tmp, "link"))
+        self.assertEqual(os.listdir(real), [])
+        with open(os.path.join(self.tmp, "file"), "w"):
+            pass
+        await refused("not a directory that can be used", os.path.join(self.tmp, "file"))
+        await refused("not a directory that can be used", os.path.join(self.tmp, "no", "such", "parent"))
+        for mode in (0o750, 0o705, 0o777):
+            os.chmod(real, mode)
+            await refused("open to others", real)
+        os.chmod(real, 0o700)
+        with mock.patch("os.getuid", return_value=os.getuid() + 1):
+            await refused("belongs to someone else", real)
+        for name in ("probe.json", "window.png"):
+            path = os.path.join(real, name)
+            with open(path, "w") as fh:
+                fh.write("kept")
+            await refused("nothing is overwritten", real)
+            with open(path) as fh:
+                self.assertEqual(fh.read(), "kept")
+            os.remove(path)
+        os.symlink(os.path.join(self.tmp, "file"), os.path.join(real, "window.png"))     # a link that dangles or not
+        await refused("nothing is overwritten", real)
+
+    async def test_a_driver_with_packed_tools_gets_the_hint_and_a_record(self):
+        stand = StandIn()
+        stand.tools = "packed"
+        folder = os.path.join(self.tmp, "probe")
+        code, said, _ = await self.probe(folder, stand)
+        record, _ = self.record(folder)
+        self.assertEqual((code, os.listdir(folder), stand.calls), (2, ["probe.json"], []))
+        self.assertEqual((record["tools_offered"], len(record["missing"])), (["apps", "computer"], 7))
+        self.assertFalse(record["arguments"]["click"]["offered"])
+        self.assertIn("probe: it offers: apps, computer", said)
+        self.assertIn("cua-driver mcp --legacy-mcp", said)
+
+    async def test_a_step_that_fails_ends_the_probe_in_words_and_keeps_the_record(self):
+        folder = os.path.join(self.tmp, "one")
+        code, said, _ = await self.probe(folder, app="Mail")
+        record, _ = self.record(folder)
+        self.assertEqual((code, os.listdir(folder)), (2, ["probe.json"]))
+        self.assertEqual(record["error"], "the app is not running: Mail")
+        self.assertEqual(record["choice_of_window"]["matching_processes"], 0)
+        self.assertIn("probe: the app is not running: Mail", said)
+        stand = StandIn()
+        blind = stand.window_state({"pid": 700, "window_id": 41, "max_image_dimension": 1280})
+        blind["content"].pop(0)
+        blind["structuredContent"].update(screenshot_frame_valid=False, screenshot_error={"code": "capture_denied"})
+        stand.answers["get_window_state"] = [blind]
+        folder = os.path.join(self.tmp, "two")
+        code, said, _ = await self.probe(folder, stand)
+        record, _ = self.record(folder)
+        self.assertEqual((code, os.listdir(folder)), (2, ["probe.json"]))
+        self.assertIn("no usable screenshot of the window (capture_denied)", record["error"])
+        self.assertEqual(record["window_state"]["screenshot"]["frame_valid"], False)
+        self.assertEqual(self.sent(stand, *INPUT), [])
+
+
+# ---------------------------------------------------------------- the command as a process of its own
+def child_env(**more: str) -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
+    return {**env, "PYTHONPATH": SRC, **more}
+
+
+class ModelEndpoint:
+    """A local OpenAI-compatible endpoint for a child process: it answers decisions from a list ("stall": never)
+    and a check with yes, and keeps the request bodies."""
+
+    def __init__(self, decisions: list[Any]):
+        self.decisions, self.bodies, self.tasks = decisions, [], set()
+
+    async def start(self) -> str:
+        self.server = await asyncio.start_server(self._handle, "127.0.0.1", 0)
+        return f"http://127.0.0.1:{self.server.sockets[0].getsockname()[1]}/v1"
+
+    async def stop(self) -> None:
+        self.server.close()
+        for task in list(self.tasks):
+            task.cancel()
+        await asyncio.gather(*self.tasks, return_exceptions=True)
+        await self.server.wait_closed()
+
+    async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        self.tasks.add(asyncio.current_task())
+        try:
+            while True:
+                head = await reader.readuntil(b"\r\n\r\n")
+                length = int(re.search(rb"content-length: *(\d+)", head, re.I).group(1))
+                body = json.loads(await reader.readexactly(length))
+                self.bodies.append(body)
+                if "tools" in body:
+                    item = self.decisions.pop(0) if self.decisions else call("fail", reason="the script ran out")
+                    if item == "stall":
+                        await asyncio.sleep(60)
+                    message = {"role": "assistant", "content": None, "tool_calls": [item]}
+                else:
+                    message = {"role": "assistant", "content": json.dumps(YES)}
+                answer = json.dumps({"choices": [{"message": message, "finish_reason": "stop"}], "model": LLM["model"],
+                                     "usage": {"prompt_tokens": 10, "completion_tokens": 2}}).encode()
+                writer.write(b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: "
+                             + str(len(answer)).encode() + b"\r\n\r\n" + answer)
+                await writer.drain()
+        except (asyncio.IncompleteReadError, ConnectionError, asyncio.CancelledError):
+            pass
+        finally:
+            self.tasks.discard(asyncio.current_task())
+            writer.close()
+
+
+class ProcessTests(LinkCase):
+    """The command as it is started over ssh: a process whose standard input and output are the link."""
+
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    async def start(self, stand: StandIn, *flags: str) -> tuple[Any, Any]:
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable, "-m", "alicization.harness.cua", "--driver-stdio", "--app", "Notes", *flags,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=child_env())
+        # the stand-in reads the child's standard output: anything there that is not a record fails its task
+        return proc, asyncio.ensure_future(stand.serve(proc.stdout, proc.stdin))
+
+    async def finish(self, proc: Any, serving: Any) -> tuple[int, str]:
+        said = (await asyncio.wait_for(proc.stderr.read(), 30)).decode()
+        code = await asyncio.wait_for(proc.wait(), 30)
+        await asyncio.wait_for(serving, 5)
+        return code, said
+
+    async def test_a_probe_over_pipes(self):
+        stand, folder = StandIn(), os.path.join(self.tmp, "probe")
+        code, said = await self.finish(*await self.start(stand, "--probe", folder))
+        self.assertEqual((code, sorted(os.listdir(folder))), (0, ["probe.json", "window.png"]), said)
+        self.assertEqual({stat.S_IMODE(os.stat(os.path.join(folder, n)).st_mode) for n in os.listdir(folder)},
+                         {0o600})
+        self.assertEqual(stat.S_IMODE(os.stat(folder).st_mode), 0o700)
+        self.assertEqual([name for name, _ in stand.calls],
+                         ["list_apps", "list_windows", "get_window_state", "screen_lock"])
+        self.assertEqual(said.splitlines()[0], "connected to stand-in 0")
+
+    async def test_a_task_over_pipes_and_a_signal_that_stops_one(self):
+        out = os.path.join(self.tmp, "trace.json")
+        endpoint = ModelEndpoint([ADD, call("done", summary="Pressed Add.")])
+        url = await endpoint.start()
+        self.addAsyncCleanup(endpoint.stop)
+        flags = ["--task", "Press Add.", "--out", out, "--base-url", url, "--model", LLM["model"], "--settle-s", "0"]
+        stand = StandIn()
+        code, said = await self.finish(*await self.start(stand, *flags))
+        with open(out, encoding="utf-8") as fh:
+            trace = json.load(fh)
+        self.assertEqual((code, trace["verified"], trace["actions_carried_out"], stand.count), (0, True, 1, 1), said)
+        self.assertEqual(said.splitlines(), ["connected to stand-in 0", "window: Notes - Draft",
+                                             'click button "Add"', "done: Pressed Add."])
+        os.remove(out)
+        endpoint.decisions[:] = [ADD, "stall"]
+        del endpoint.bodies[:]
+        stand = StandIn()
+        proc, serving = await self.start(stand, *flags)
+        for _ in range(2000):
+            if len(endpoint.bodies) == 2:             # the second decision has been asked for and will not come
+                break
+            await asyncio.sleep(0.01)
+        proc.send_signal(signal.SIGTERM)
+        code, said = await self.finish(proc, serving)
+        with open(out, encoding="utf-8") as fh:
+            trace = json.load(fh)
+        self.assertEqual((code, trace["verified"], trace["error"], stand.count), (1, False, "stopped by a signal", 1))
+        self.assertIn("stopped: stopped by a signal", said)
+
+
+# ---------------------------------------------------------------- the script that joins the two ends
+class LinkScriptTests(unittest.TestCase):
+    """``scripts/cua_mac_link.sh`` with this file's stand-in as the driver command."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.scratch = os.path.join(self.tmp, "scratch")                        # where the script makes its fifos
+        os.mkdir(self.scratch)
+        self.env = child_env(TMPDIR=self.scratch, CUA_LINK_GRACE="1",
+                             CUA_LINK_DRIVER=f"{sys.executable} {os.path.abspath(__file__)} --stand-in")
+        if " " in sys.executable + os.path.abspath(__file__):
+            self.skipTest("the driver command is split at spaces")
+
+    def link(self, *remote: str, **env: str) -> subprocess.CompletedProcess[str]:
+        done = subprocess.run(["sh", LINK_SCRIPT, *remote], env={**self.env, **env}, capture_output=True, text=True,
+                              timeout=30, stdin=subprocess.DEVNULL)
+        self.assertEqual(os.listdir(self.scratch), [], done.stderr)             # nothing is left behind
+        return done
+
+    def test_a_probe_through_the_script(self):
+        folder = os.path.join(self.tmp, "probe")
+        done = self.link(sys.executable, "-m", "alicization.harness.cua", "--driver-stdio", "--app", "Notes",
+                         "--probe", folder)
+        self.assertEqual((done.returncode, done.stdout), (0, ""), done.stderr)
+        self.assertEqual(sorted(os.listdir(folder)), ["probe.json", "window.png"])
+        self.assertIn("probe: looked at one window of Notes and sent no input", done.stderr)
+
+    def test_arguments_and_the_status_of_the_remote_command_pass_through(self):
+        seen = os.path.join(self.tmp, "seen.json")
+        words = ["two words", "a'b \"c\"", "$HOME;*", ""]
+        done = self.link(sys.executable, "-c", "import json, sys; json.dump(sys.argv[2:], open(sys.argv[1], 'w'))",
+                         seen, *words)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        with open(seen) as fh:
+            self.assertEqual(json.load(fh), words)
+        self.assertEqual(self.link("sh", "-c", "exit 7").returncode, 7)
+
+    def test_a_call_that_cannot_work_says_so_and_ends(self):
+        done = self.link("true", CUA_LINK_DRIVER="/nonexistent/cua-driver mcp --legacy-mcp")
+        self.assertEqual(done.returncode, 127)
+        self.assertIn("not found", done.stderr)
+        self.assertEqual(self.link().returncode, 2)
+        self.assertEqual(self.link("true", CUA_LINK_GRACE="soon").returncode, 2)
+
+    def test_when_the_driver_ends_the_remote_command_is_ended_too(self):
+        started = time.monotonic()
+        done = self.link("sleep", "30", CUA_LINK_DRIVER="true")
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertNotEqual(done.returncode, 0)
+
+    def test_a_signal_ends_both_sides_and_tidies_up(self):
+        pidfile, program = os.path.join(self.tmp, "pid"), os.path.join(self.tmp, "driver.sh")
+        with open(program, "w") as fh:
+            fh.write(f'#!/bin/sh\necho $$ > "{pidfile}"\nexec sleep 30\n')
+        os.chmod(program, 0o700)
+        proc = subprocess.Popen(["sh", LINK_SCRIPT, "sleep", "30"], env={**self.env, "CUA_LINK_DRIVER": program},
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            for _ in range(500):
+                if os.path.exists(pidfile) and os.path.getsize(pidfile):
+                    break
+                time.sleep(0.01)
+            with open(pidfile) as fh:
+                pid = int(fh.read())
+            proc.send_signal(signal.SIGTERM)
+            self.assertEqual(proc.wait(10), 143)
+        finally:
+            proc.kill()
+            proc.wait()
+        for _ in range(300):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.01)
+        else:
+            self.fail("the driver outlived the script")
+        self.assertEqual(os.listdir(self.scratch), [])
+
+
+class _Blocking:
+    """Standard input and output as the stream pair ``StandIn.serve`` takes, for a process that does nothing else."""
+
+    async def readline(self) -> bytes:
+        return sys.stdin.buffer.readline()
+
+    def write(self, data: bytes) -> None:
+        sys.stdout.buffer.write(data)
+        sys.stdout.buffer.flush()
+
+    async def drain(self) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--stand-in"]:                # the stand-in as a driver command
+        with contextlib.suppress(BrokenPipeError, KeyboardInterrupt):
+            asyncio.run(StandIn().serve(_Blocking(), _Blocking()))
+    else:
+        unittest.main()

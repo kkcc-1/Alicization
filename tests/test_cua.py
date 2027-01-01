@@ -33,8 +33,8 @@ from alicization.harness.cua.model import CuaModel, ModelError, Profile
 from alicization.harness.cua.replay import ReplayComputer, load_scenario
 from alicization.harness.cua.risk import COMMIT, NAVIGATE, OBSERVE, REFUSED, REJECTED, classify
 from alicization.harness.cua.runner import CuaRunnerBackend, _same_target
-from alicization.harness.cua.types import (NOT_FOUND, STALE_FRAME, UNSUPPORTED, USER_BUSY, Action, Computer,
-                                           ComputerStatus, Element, Observation, Rect)
+from alicization.harness.cua.types import (NOT_FOUND, STALE_FRAME, UNSUPPORTED, USER_BUSY, Action, ActionResult,
+                                           Computer, ComputerError, ComputerStatus, Element, Observation, Rect)
 from alicization.harness.llm import ChatClient
 
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "cua")
@@ -1439,6 +1439,50 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events[-1].error, "the computer failed (TimeoutError)")
         self.assertIn("may or may not have happened: open the form", events[-1].detail)
         self.assertNotIn("internal detail", json.dumps([e.to_dict() for e in events]))
+
+    async def test_a_machine_that_says_why_it_cannot_go_on_is_quoted_in_one_bounded_line(self):
+        class Gone(ReplayComputer):
+            said = "the window is gone"
+
+            async def act(self, actions: Any, frame_id: str) -> Any:
+                raise ComputerError(self.said)
+
+        backend, _ = make(Script([OPEN]), Gone(scenario()))
+        with self.assertNoLogs("alicization.harness.cua.runner", level="ERROR"):
+            _, events = await turn(backend)
+        self.assertEqual((events[-1].type, events[-1].error), ("turn_error", "the computer failed: the window is gone"))
+        Gone.said = "line one\nline two\x1b[2J\x00 " + "x" * 5000
+        backend, _ = make(Script([OPEN]), Gone(scenario()))
+        _, events = await turn(backend)
+        said = events[-1].error
+        self.assertTrue(said.startswith("the computer failed: line one line two [2J x"), said)
+        self.assertTrue(said.isprintable() and len(said) <= 230, len(said))
+        Gone.said = ""
+        backend, _ = make(Script([OPEN]), Gone(scenario()))
+        _, events = await turn(backend)
+        self.assertEqual(events[-1].error, "the computer failed: no reason given")
+
+    async def test_what_a_machine_says_of_a_carried_out_action_reaches_the_model_and_the_trace(self):
+        class Unsure(ReplayComputer):
+            async def act(self, actions: Any, frame_id: str) -> Any:
+                results = await super().act(actions, frame_id)
+                typed = next((a.text for a in actions if a.kind == "type"), "")
+                note = f"sent, effect\nnot verified {typed} " + "y" * 500
+                return [ActionResult(True, None, note) if r.ok else r for r in results]
+
+        script = Script([OPEN, WRITE, DONE], [YES])
+        backend, _ = make(script, Unsure(scenario()))
+        backend.trace = []
+        _, events = await turn(backend)
+        self.assertEqual(events[-1].type, "turn_complete")
+        history = script.text_of(1)
+        self.assertIn("1. click", history)
+        self.assertIn("-> ok (sent, effect not verified", history)
+        self.assertNotIn("hello world", script.text_of(2).split("-> ok (", 2)[2])     # typed text is scrubbed
+        effects = [step["effect"] for step in backend.trace if "effect" in step]
+        self.assertEqual(len(effects), 2)
+        self.assertTrue(all(e.startswith("sent, effect not verified") and len(e) <= 200 for e in effects), effects)
+        self.assertNotIn("hello world", json.dumps(backend.trace))
 
     async def test_every_pause_is_said_once(self):
         machine = ReplayComputer(scenario())

@@ -49,8 +49,9 @@ typed, so any run of ``SCRUB_RUN`` characters they share with it is cut out, as 
 That is a filter, not a guarantee: a paraphrase gets through, and so does a typed text of fewer than
 ``SCRUB_SHORTEST`` characters, which cannot be told from ordinary words. A session remembers the last
 ``TYPED_KEPT`` typed texts for this; older ones are no longer looked for. Names of elements are not scrubbed
-either: when the screen itself shows what was typed as the name of something (a message that was sent), a
-confirmation or a step about that element names it as the screen does.
+either, and that is a decision, not an omission: when the screen itself shows what was typed as the name of
+something (a message that was sent), a confirmation or a step about that element names it as the screen does,
+because a person who is asked for a yes has to be able to see what it is for.
 
 An action the machine had in hand when the turn ended (stopped, out of time, or the machine failed) may or may not
 have happened. The terminal event says so, the session history keeps a line about it, and when it needed a yes a
@@ -81,11 +82,12 @@ from alicization.harness.backends.types import (BackendCapabilities, BackendEven
                                                  PermissionOption, PreflightReport, Receipt)
 from alicization.harness.cua import NAME, RunnerSettings
 from alicization.harness.cua.actions import (action_point, element_label, elements_at, find_element, index_elements,
-                                             led_by, sendable, target_label)
+                                             led_by, one_line, sendable, target_label)
 from alicization.harness.cua.model import CallInfo, CuaModel, ModelError, Profile
 from alicization.harness.cua.risk import COMMIT, REFUSED, REJECTED, Verdict, classify
 from alicization.harness.cua.types import (STALE_FRAME, UNSUPPORTED, USER_BUSY, Action, ActionResult, Computer,
-                                           ComputerStatus, Element, Observation, Rect, frame_too_large)
+                                           ComputerError, ComputerStatus, Element, Observation, Rect,
+                                           frame_too_large)
 from alicization.harness.llm import LLMConfig
 from alicization.harness.permissions import PermissionBroker, ResolveResult
 
@@ -96,6 +98,7 @@ INSTRUCTIONS_KEPT = 10
 TYPED_KEPT = 20        # typed texts a session keeps looking for in what the model says (the newest)
 SCRUB_RUN = 12         # a run this long shared with typed text is taken to be the typed text
 SCRUB_SHORTEST = 4     # typed text shorter than this is not looked for
+MACHINE_CHARS = 200    # what a machine says about its own failure, or about an action it carried out
 _OPTIONS = (PermissionOption("allow_once", "Allow once", "allow_once"),
             PermissionOption("reject_once", "Deny", "reject_once"))
 
@@ -194,6 +197,13 @@ def _scrub(text: str, typed: list[_Typed]) -> str:
     kept = ("[text]" if marked else "".join(c for c, _ in group)
             for marked, group in itertools.groupby(zip(text, cut, strict=True), key=lambda pair: pair[1]))
     return "".join(kept)
+
+
+def _plain(text: str, typed: list[_Typed]) -> str:
+    """What a machine said, fit to be shown and kept: one printable line of at most ``MACHINE_CHARS`` characters,
+    without what was typed."""
+    text = "".join(ch if ch.isprintable() else " " for ch in text[:4 * MACHINE_CHARS])
+    return one_line(_scrub(text, typed), MACHINE_CHARS)
 
 
 def _key(action: Action, target: Element | None) -> tuple[Any, ...]:
@@ -519,11 +529,15 @@ class CuaRunnerBackend:
         return _End("turn_error", error=f"time budget exhausted ({self.settings.max_seconds:g} s)")
 
     async def _machine(self, job: _Job, aw: Any) -> Any:
-        """Await the machine. Whatever it raises ends the turn, said as the machine's failure."""
+        """Await the machine. Whatever it raises ends the turn, said as the machine's failure: in the machine's
+        own words when it gave some (``ComputerError``), by the type of the exception otherwise."""
         try:
             return await self._bounded(job, aw)
         except (_End, asyncio.CancelledError):
             raise
+        except ComputerError as exc:
+            said = _plain(str(exc), job.session.typed) or "no reason given"
+            raise _End("turn_error", error=f"the computer failed: {said}") from None
         except Exception as exc:  # noqa: BLE001 - a machine is somebody else's code
             log.exception("%s: the computer failed", self.name)
             raise _End("turn_error", error=f"the computer failed ({type(exc).__name__})") from None
@@ -668,7 +682,10 @@ class CuaRunnerBackend:
             if result.ok:
                 error_run = 0
                 job.pause_said = False
-                s.history.append(f"{s.steps}. {what} ({note}) -> ok")
+                seen = _plain(result.message or "", s.typed)
+                if seen:                             # what the machine could say about it (its effect was not
+                    rec["effect"] = seen             # verified, say): the model reads it on its next step
+                s.history.append(f"{s.steps}. {what} ({note}) -> ok" + (f" ({seen})" if seen else ""))
                 if verdict.cls == COMMIT:
                     s.committed.add(key)
                 self._emit(job, "activity", kind="tool", text=note, tool_status="completed")

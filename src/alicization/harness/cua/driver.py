@@ -1,0 +1,829 @@
+"""A window of a real desktop as a ``Computer``: what stands between the executor and a desktop driver (Cua
+Driver on macOS) that is reached over an ``McpSession``.
+
+The executor's gate and its approvals are only as good as the frame they are shown, and a real desktop is not a
+scripted one. So this adapter is narrow on purpose:
+
+* **One window.** The app is named by the person who starts the link (exact bundle id, or exact name without
+  regard to case). Its process and its front window are fixed at the first observation and never replaced: a
+  window that is gone ends the work, it is not swapped for the next one.
+* **What a frame holds.** The window's screenshot (a PNG whose size is read from the PNG itself and must be the
+  size the driver declares), the controls the driver can address (their ``ref`` is the driver's one-frame token),
+  and after them the rows it can only show (static text: a dialog's question lives there). The latter get a ref
+  made here and are acted on by their place.
+* **Names.** A name is the control's label. What a text field holds is never used as its name: the driver falls
+  back to a field's content when it has no label, and such a label is dropped.
+* **Secure fields.** macOS marks them by role or subrole; any positive sign makes the element ``secure``, and
+  typing into one is refused here as well as by the gate.
+* **Incomplete frames.** When the driver says it did not see the whole window, or a row cannot be read, an action
+  that is delivered to a point is refused (nobody knows what is there): a bare point, and a row that can only
+  be acted on by its place. One aimed at a control the driver addresses is still carried out.
+* **Sending.** Background delivery only. One ``click`` or one addressed ``type_text`` per action; Return, when
+  asked for, is a second call and is only sent once the text is known or likely to be there. Refs and points are
+  checked against the latest frame before anything is sent. Text is never typed "to wherever the keyboard is":
+  what is there cannot be seen, and it may be a password field.
+* **Reporting.** The driver says how far it can account for an action. Confirmed is ``ok``; sent but not
+  verified, partly done and probably without effect are ``ok`` with a note, and nothing further of a batch is
+  carried out; a refusal is a failure with the driver's code. ``stale_frame`` is only answered when nothing can
+  have been sent, because the executor answers it by trying again. Nothing the driver writes for a person
+  (summary, hint, message) is passed on: only codes and the sentences of this module.
+
+Nothing here can be tried on the machine the tests run on; it follows the driver's sources and is exercised
+against a scripted stand-in. ``probe`` is what the first connection of a real machine runs: it looks, sends no
+input, and records what is needed to check these assumptions.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import math
+import re
+import struct
+import unicodedata
+from collections import Counter
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+from alicization.harness.cua.actions import TEXT_CHARS, number, one_line
+from alicization.harness.cua.types import (MAX_IMAGE_BYTES, NOT_FOUND, STALE_FRAME, UNSUPPORTED, USER_BUSY, Action,
+                                           ActionResult, ComputerError, ComputerStatus, Element, Observation, Rect)
+from alicization.harness.cua.wire import CLOSED, RPC, TIMEOUT, TOO_LARGE, LinkError, McpSession, ToolReply
+
+# ---------------------------------------------------------------- what is asked of the driver
+DIMENSIONS = (1280, 960, 720)     # longest edge of the screenshot asked for, tried in turn until a frame fits
+ROWS_ASKED = 1000                 # addressable rows asked for per frame
+WALK_MS = 3000                    # time the driver may spend reading the window's controls
+OBSERVE_TIMEOUT_S = 30.0
+ACTION_TIMEOUT_S = 30.0
+STATUS_TIMEOUT_S = 10.0
+MAX_WAIT_S = 30.0                 # the longest a ``wait`` action sleeps
+MAX_SIDE = 8192                   # the longest edge of a screenshot that is taken
+MAX_ROWS = 4000                   # rows of one kind looked at in an answer
+NAME_CHARS = 200
+ROLE_CHARS = 60
+LABEL_CHARS = 80                  # an app name or window title as it is shown
+LARGEST = 1_000_000               # a coordinate beyond this is not one
+
+# The tools used, with the argument names that must be on offer for each. The driver's schemas are closed: an
+# argument it does not list is refused, so the names are checked when the link starts.
+NEEDED: dict[str, tuple[str, ...]] = {
+    "list_apps": (),
+    "list_windows": ("pid", "on_screen_only"),
+    "get_window_state": ("pid", "window_id", "include_screenshot", "tree_format", "max_image_dimension",
+                         "max_elements"),
+    "click": ("target", "delivery_mode", "element_token", "x", "y", "button", "count"),
+    "type_text": ("text", "target", "delivery_mode", "element_token", "x", "y"),
+    "press_key": ("key", "target", "delivery_mode", "element_token"),
+    "screen_lock": (),
+}
+# Sent only when the driver lists them.
+WANTED: dict[str, tuple[str, ...]] = {
+    "get_window_state": ("timeout_ms",),
+    "click": ("capture_id",),
+    "type_text": ("capture_id", "literal"),
+}
+RETURN_KEY = "return"
+BACKGROUND = "background"
+
+_TOKEN = re.compile(r"s[0-9a-f]{8}:[0-9]{1,9}\Z")
+_CODE = re.compile(r"[a-z][a-z0-9_]{0,47}\Z")
+_CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+_TEXT_ENTRY = re.compile(r"\b(?:text field|text area|combo box|search field)\b")
+_SECURE = re.compile(r"\bsecure\b")
+
+# Codes with which the driver turns a call away before anything is delivered.
+_BEFORE_DELIVERY = frozenset({
+    "stale_element_token", "invalid_element_token", "conflicting_element_target", "invalid_action_target",
+    "stale_revision", "screenshot_context_missing", "capture_id_invalid", "capture_action_refused",
+    "capture_not_found", "capture_expired", "capture_generation_mismatch", "capture_target_mismatch",
+    "capture_coordinate_invalid", "capture_frame_mismatch", "permissions_pending", "invalid_arguments"})
+# Of those, the ones that mean "what you looked at is no longer what is there": looking again helps.
+_LOOK_AGAIN = frozenset({"stale_element_token", "stale_revision", "screenshot_context_missing", "capture_not_found",
+                         "capture_expired", "capture_generation_mismatch", "capture_frame_mismatch"})
+_USER_FIRST = frozenset({"user_busy", "screen_locked", "display_asleep"})
+# JSON-RPC errors that are answered before a request is carried out.
+_RPC_BEFORE = frozenset({-32700, -32600, -32601, -32602, -32022, -32000})
+
+NOT_DONE = "not_carried_out"      # ActionResult.code of an action that was skipped after an unconfirmed one
+NOTES = {"unverifiable": "sent, effect not verified", "partial": "only partly done",
+         "suspected_noop": "sent, but it probably had no effect"}
+NOTHING_SENT = "nothing was sent"
+MAYBE = "it may or may not have happened"
+LINK_GONE = "the link to the desktop is closed"
+
+
+# ---------------------------------------------------------------- small readers of what the driver sends
+def _slug(value: Any) -> str | None:
+    """A code of the driver, when it is one."""
+    return value if isinstance(value, str) and _CODE.match(value) else None
+
+
+def _dig(value: Any, *path: str) -> Any:
+    for key in path:
+        value = value.get(key) if isinstance(value, dict) else None
+    return value
+
+
+def _whole(value: Any, limit: int) -> int | None:
+    """A whole number from 1 to ``limit``, or None."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and 0 < value <= limit else None
+
+
+def _words(value: Any) -> str:
+    """A role as words: ``AXSecureTextField`` -> ``secure text field``."""
+    if not isinstance(value, str):
+        return ""
+    text = value[:4 * ROLE_CHARS]
+    text = _CAMEL.sub(" ", text[2:] if text.startswith("AX") else text)
+    return one_line("".join(ch if ch.isprintable() else " " for ch in text).lower(), ROLE_CHARS)
+
+
+def _shown(value: Any, limit: int) -> str:
+    """Text from the screen as one printable line."""
+    if not isinstance(value, str):
+        return ""
+    return one_line("".join(ch if ch.isprintable() else " " for ch in value[:4 * limit]), limit)
+
+
+def _box(value: Any) -> Rect | None:
+    """``{x, y, w, h}`` as a box, or None."""
+    if not isinstance(value, dict):
+        return None
+    x, y, w, h = (number(value.get(k)) for k in ("x", "y", "w", "h"))
+    if x is None or y is None or w is None or h is None or w < 0 or h < 0 or max(abs(x), abs(y), w, h) > LARGEST:
+        return None
+    return Rect(x, y, w, h)
+
+
+def _bounds(value: Any) -> Rect | None:
+    """``{x, y, width, height}`` (a window's place on the screen) as a box, or None."""
+    if not isinstance(value, dict):
+        return None
+    return _box({"x": value.get("x"), "y": value.get("y"), "w": value.get("width"), "h": value.get("height")})
+
+
+def _nearest(value: float) -> int:
+    """Rounded the way the driver rounds: halves away from zero."""
+    return int(math.copysign(math.floor(abs(value) + 0.5), value))
+
+
+def to_pixels(frame: Rect, window: Rect, width: int, height: int) -> Rect:
+    """A box in screen points as a box in the pixels of the window's screenshot, by the driver's own rule: one
+    scale for both axes, taken from the widths unless they are equal, and every component rounded by itself."""
+    if window.w > 0 and width / window.w != 1:
+        scale = width / window.w
+    elif window.h > 0:
+        scale = height / window.h
+    else:
+        scale = 1.0
+    return Rect(_nearest((frame.x - window.x) * scale), _nearest((frame.y - window.y) * scale),
+                _nearest(frame.w * scale), _nearest(frame.h * scale))
+
+
+def png_size(data: bytes) -> tuple[int, int] | None:
+    """Width and height of a PNG, from its header; None for anything else."""
+    if len(data) < 24 or data[:8] != b"\x89PNG\r\n\x1a\n" or data[12:16] != b"IHDR":
+        return None
+    width, height = struct.unpack(">II", data[16:24])
+    return (width, height) if width > 0 and height > 0 else None
+
+
+def check_tools(listing: Mapping[str, Any]) -> tuple[list[str], dict[str, frozenset[str]]]:
+    """What is missing of the tools and argument names this adapter uses, in words, and the argument names each
+    of its tools offers."""
+    problems: list[str] = []
+    offered: dict[str, frozenset[str]] = {}
+    for tool, names in NEEDED.items():
+        if tool not in listing:
+            problems.append(f"the tool {tool} is not offered")
+            continue
+        properties = _dig(listing[tool], "properties")
+        if not isinstance(properties, dict):
+            if names:
+                problems.append(f"the arguments of {tool} are not listed")
+            offered[tool] = frozenset()
+            continue
+        offered[tool] = frozenset(k for k in properties if isinstance(k, str) and len(k) <= ROLE_CHARS)
+        missing = [n for n in names if n not in offered[tool]]
+        if missing:
+            problems.append(f"{tool} does not take {', '.join(missing)}")
+    return problems, offered
+
+
+# ---------------------------------------------------------------- one frame, as the adapter remembers it
+@dataclass
+class _Frame:
+    frame_id: str
+    width: int
+    height: int
+    elements: dict[str, Element]
+    tokens: dict[str, str]                 # ref -> the driver's token, for the rows it can address
+    complete: bool                         # the driver saw the whole window and every row could be read
+    capture_id: str | None = None          # binds one action at a point to exactly this screenshot
+    retired: bool = False                  # something may have been done that this frame does not show
+
+
+@dataclass
+class _Outcome:
+    """What came of one call to the driver. ``sure``: a failure of which it is certain that nothing was sent."""
+
+    ok: bool
+    effect: str = "confirmed"
+    code: str | None = None
+    sure: bool = False
+
+    @property
+    def note(self) -> str | None:
+        return NOTES.get(self.effect) if self.ok else None
+
+
+@dataclass
+class _Aim:
+    token: str | None = None
+    point: tuple[float, float] | None = None
+    element: Element | None = None
+    label: str = "the window"
+    refused: ActionResult | None = None
+
+
+@dataclass
+class _Parsed:
+    observation: Observation
+    frame: _Frame
+    facts: dict[str, Any] = field(default_factory=dict)    # counts a probe reports
+
+
+# ---------------------------------------------------------------- the machine
+class DriverComputer:
+    """See the module docstring. ``session`` is lent: ``close()`` leaves it open. ``offered`` is the second
+    result of ``check_tools`` (without it, only the argument names every driver must have are sent). ``say``
+    receives one line for a person about each thing that is done."""
+
+    def __init__(self, session: McpSession, app: str, *, offered: Mapping[str, Any] | None = None,
+                 say: Callable[[str], None] | None = None, dimensions: tuple[int, ...] = DIMENSIONS):
+        self._session = session
+        self._app = app
+        self._offered = {tool: frozenset(names) for tool, names in (offered or {}).items()}
+        self._say = say or (lambda line: None)
+        self._dimensions = dimensions
+        self._pid: int | None = None
+        self._window: int | None = None
+        self._frame: _Frame | None = None
+        self._frames = 0
+        self._announced = False
+        self._closed = False
+        self.app_name = _shown(app, LABEL_CHARS)
+        self.window_title = ""
+        self.pin_facts: dict[str, Any] = {}   # how the window was chosen, in numbers (a probe reports them)
+        self.carried_out = 0              # actions for which something was sent and that did not fail
+        self.uncertain = 0                # actions whose effect the driver could not confirm
+
+    # ------------------------------------------------------------------ the four verbs
+    async def observe(self) -> Observation:
+        self._usable()
+        self._frame = None                            # whatever comes of this, the frame before it is history
+        if self._pid is None:
+            await self._pin()
+        parsed: _Parsed | None = None
+        for dimension in self._dimensions:
+            try:
+                reply = await self._session.call("get_window_state", self._window_request(dimension),
+                                                 timeout=OBSERVE_TIMEOUT_S)
+            except LinkError as exc:
+                if exc.kind == TOO_LARGE and dimension != self._dimensions[-1]:
+                    continue                          # the picture did not fit the link: ask for a smaller one
+                raise self._gone(exc, "reading the window") from None
+            parsed = self._read_window(reply)
+            if len(parsed.observation.image) <= MAX_IMAGE_BYTES:
+                break
+        if parsed is None:
+            raise ComputerError("no screenshot size is set to ask the driver for")
+        if not self._announced:
+            self._announced = True
+            self._say(f"window: {self.app_name} - {self.window_title or '(no title)'}")
+        self._frame = parsed.frame
+        return parsed.observation
+
+    async def act(self, actions: list[Action], frame_id: str) -> list[ActionResult]:
+        self._usable()
+        frame = self._frame
+        if frame is None or frame.retired or frame.frame_id != frame_id:
+            return [ActionResult(False, STALE_FRAME, "the window has been looked at again, or changed, since")
+                    for _ in actions]
+        results: list[ActionResult] = []
+        skip = False
+        for action in actions:
+            if skip:
+                results.append(ActionResult(False, NOT_DONE, "not carried out: the action before it was not "
+                                                             "confirmed"))
+                continue
+            result = await self._carry_out(frame, action)
+            results.append(result)
+            skip = not result.ok or result.message is not None
+        return results
+
+    async def status(self) -> ComputerStatus:
+        if self._closed or self._session.closed:
+            return ComputerStatus(connected=False, reason=LINK_GONE)
+        try:
+            reply = await self._session.call("screen_lock", {}, timeout=STATUS_TIMEOUT_S)
+        except LinkError as exc:
+            if exc.kind == CLOSED:
+                return ComputerStatus(connected=False, reason=LINK_GONE)
+            return ComputerStatus()                   # the lock state is not known: that is not a pause
+        answer = reply.structured
+        if not reply.is_error and (answer.get("state") == "locked" or answer.get("screen_locked") is True):
+            return ComputerStatus(paused=True, reason="the screen is locked")
+        return ComputerStatus()
+
+    async def close(self) -> None:
+        self._closed = True
+
+    # ------------------------------------------------------------------ which window
+    def _usable(self) -> None:
+        if self._closed or self._session.closed:
+            raise ComputerError(LINK_GONE)
+
+    def _gone(self, exc: LinkError, doing: str) -> ComputerError:
+        """A failed call for looking, as words for a person."""
+        if exc.kind == CLOSED:
+            return ComputerError(LINK_GONE)
+        if exc.kind == TIMEOUT:
+            return ComputerError(f"the driver did not answer in time ({doing})")
+        if exc.kind == RPC:
+            return ComputerError(f"the driver turned the request down ({doing}, error {exc.code})")
+        if exc.kind == TOO_LARGE:
+            return ComputerError(f"the driver's answer was too large ({doing})")
+        return ComputerError(f"the driver's answer could not be read ({doing})")
+
+    async def _ask(self, tool: str, arguments: dict[str, Any], doing: str) -> dict[str, Any]:
+        """A call that only looks. Its answer, or ``ComputerError`` in words."""
+        try:
+            reply = await self._session.call(tool, arguments, timeout=OBSERVE_TIMEOUT_S)
+        except LinkError as exc:
+            raise self._gone(exc, doing) from None
+        self._not_refused(reply, doing)
+        return reply.structured
+
+    def _not_refused(self, reply: ToolReply, doing: str) -> None:
+        answer = reply.structured
+        code = _slug(answer.get("code")) or _slug(_dig(answer, "refusal", "code")) or _slug(_dig(answer, "error",
+                                                                                                 "code"))
+        if not reply.is_error and answer.get("effect") != "refused" and answer.get("status") != "refused":
+            return
+        if code in ("window_not_found", "window_pid_mismatch"):
+            raise ComputerError("the window is gone")
+        if code in ("screen_locked", "display_asleep"):
+            raise ComputerError("the screen is locked")
+        if code in ("permissions_pending", "permission_denied"):
+            raise ComputerError("the driver has not been given the Accessibility and Screen Recording permissions")
+        raise ComputerError(f"the driver could not do it ({doing}: {code or 'no reason given'})")
+
+    async def _pin(self) -> None:
+        """Find the app's process and its front window, once."""
+        wanted = self._app.strip().casefold()
+        apps = (await self._ask("list_apps", {}, "listing the apps")).get("apps")
+        running = [a for a in (apps if isinstance(apps, list) else [])[:MAX_ROWS]
+                   if isinstance(a, dict) and a.get("running") is True and _whole(a.get("pid"), 2**31 - 1)]
+        found = ([a for a in running if isinstance(a.get("bundle_id"), str) and a["bundle_id"].casefold() == wanted]
+                 or [a for a in running if isinstance(a.get("name"), str) and a["name"].casefold() == wanted])
+        pids = {a["pid"] for a in found}
+        self.pin_facts = {"apps_listed": len(apps) if isinstance(apps, list) else None, "running": len(running),
+                          "matching_entries": len(found), "matching_processes": len(pids)}
+        if not wanted or not pids:
+            raise ComputerError(f"the app is not running: {self.app_name or '(no name given)'}")
+        if len(pids) > 1:
+            raise ComputerError(f"more than one running process matches {self.app_name}; name the app by its "
+                                f"bundle id, or close the others")
+        pid = pids.pop()
+        listed = (await self._ask("list_windows", {"pid": pid, "on_screen_only": True},
+                                  "listing the windows")).get("windows")
+        listed = (listed if isinstance(listed, list) else [])[:MAX_ROWS]
+        windows = [w for w in listed if self._candidate(w, pid)]
+        self.pin_facts.update(windows_listed=len(listed), windows_usable=len(windows),
+                              windows=[_window_facts(w) for w in listed[:20] if isinstance(w, dict)])
+        if not windows:
+            raise ComputerError(f"{self.app_name} has no window on the screen")
+        if len(windows) > 1:
+            if any(_stacking(w) is None for w in windows):
+                raise ComputerError(f"{self.app_name} has {len(windows)} windows and the driver cannot tell which "
+                                    f"is in front; leave one open")
+            windows.sort(key=_stacking, reverse=True)
+        self._pid, self._window = pid, windows[0]["window_id"]
+        self.app_name = _shown(found[0].get("name"), LABEL_CHARS) or self.app_name
+
+    @staticmethod
+    def _candidate(window: Any, pid: int) -> bool:
+        """An ordinary window of the process that is on the screen now."""
+        if not isinstance(window, dict) or window.get("pid") != pid or window.get("is_on_screen") is not True:
+            return False
+        if not _whole(window.get("window_id"), 2**32 - 1) or window.get("kind") is not None:
+            return False                              # (a kind marks popups and indicators)
+        if window.get("layer") not in (0, None) or isinstance(window.get("layer"), bool):
+            return False                              # (menus and panels live on other layers)
+        if window.get("minimized") is True or window.get("on_current_space") is False:
+            return False
+        bounds = _bounds(window.get("bounds"))
+        return bounds is not None and bounds.area > 0
+
+    def _window_request(self, dimension: int) -> dict[str, Any]:
+        request = {"pid": self._pid, "window_id": self._window, "include_screenshot": True,
+                   "tree_format": "elements", "max_image_dimension": dimension, "max_elements": ROWS_ASKED}
+        if "timeout_ms" in self._offered.get("get_window_state", ()):
+            request["timeout_ms"] = WALK_MS
+        return request
+
+    # ------------------------------------------------------------------ one answer of get_window_state
+    def _read_window(self, reply: ToolReply) -> _Parsed:
+        self._not_refused(reply, "reading the window")
+        answer = reply.structured
+        if answer.get("pid") != self._pid or answer.get("window_id") != self._window:
+            raise ComputerError("the driver answered for another window")
+        if answer.get("screenshot_frame_valid") is False or not reply.images:
+            why = _slug(_dig(answer, "screenshot_error", "code")) or "no reason given"
+            raise ComputerError(f"the driver sent no usable screenshot of the window ({why})")
+        mime, image = reply.images[0]
+        size = png_size(image)
+        if mime != "image/png" or size is None:
+            raise ComputerError("the driver sent a screenshot that is not a PNG")
+        declared = (answer.get("screenshot_width"), answer.get("screenshot_height"))
+        if size != declared:
+            raise ComputerError("the screenshot is not the size the driver says it is")
+        width, height = size
+        if max(width, height) > MAX_SIDE:
+            raise ComputerError(f"the screenshot is larger than {MAX_SIDE} pixels on a side")
+        window = _bounds(answer.get("window_bounds"))
+
+        complete = not (answer.get("truncated") is True or answer.get("degraded") is True
+                        or answer.get("elements_complete") is False or answer.get("observations_truncated") is True)
+        total, returned = answer.get("total_element_count"), answer.get("returned_element_count")
+        if (isinstance(total, int) and isinstance(returned, int) and not isinstance(total, bool)
+                and not isinstance(returned, bool) and returned < total):
+            complete = False                          # the driver held rows back
+        rows = answer.get("elements") or []
+        notes = answer.get("observations") or []
+        if not isinstance(rows, list) or not isinstance(notes, list):
+            rows, notes, complete = (rows if isinstance(rows, list) else []), (notes if isinstance(notes, list)
+                                                                               else []), False
+        if len(rows) > MAX_ROWS or len(notes) > MAX_ROWS:
+            rows, notes, complete = rows[:MAX_ROWS], notes[:MAX_ROWS], False
+
+        carried = Counter(t for t in (r.get("element_token") for r in rows if isinstance(r, dict))
+                          if isinstance(t, str))
+        twice = {token for token, rows_with_it in carried.items() if rows_with_it > 1}
+        elements: dict[str, Element] = {}
+        tokens: dict[str, str] = {}
+        facts = {"addressable": 0, "shown_only": 0, "secure": 0, "unnamed_text_entry": 0, "unreadable": 0}
+        local = 0
+        for row, addressable in [(r, True) for r in rows] + [(r, False) for r in notes]:
+            if not isinstance(row, dict) or not isinstance(row.get("role"), str):
+                complete = False
+                facts["unreadable"] += 1
+                continue
+            role = _words(row.get("role"))
+            sub = _words(row.get("subrole")) if addressable else ""
+            if sub and sub != role:
+                role = one_line(f"{role} ({sub})", ROLE_CHARS)
+            secure = row.get("is_password") is True or bool(_SECURE.search(role))
+            entry = bool(_TEXT_ENTRY.search(role))
+            label, value = row.get("label"), row.get("value")
+            named_by_app = {v for v in (row.get(k) for k in ("title", "description", "placeholder"))
+                            if isinstance(v, str)}
+            if entry and isinstance(label, str) and label == value and label not in named_by_app:
+                label = ""                            # the driver fell back to what the field holds
+                facts["unnamed_text_entry"] += 1
+            rect = _box(row.get("screenshot_frame")) if addressable else None
+            if rect is None and window is not None:
+                at = _box(row.get("frame"))
+                rect = to_pixels(at, window, width, height) if at is not None else None
+            token = row.get("element_token") if addressable else None
+            if token is not None and (not isinstance(token, str) or not _TOKEN.match(token) or token in twice):
+                complete = False                      # a token that is not one, or one that two rows carry: it
+                facts["unreadable"] += 1              # cannot be known which of them it would act on
+                token = None
+            if token is None:
+                local += 1
+                ref = f"row{local}"
+                facts["shown_only"] += 1
+            else:
+                ref = tokens[token] = token
+                facts["addressable"] += 1
+            facts["secure"] += secure
+            elements[ref] = Element(ref, role or "element", _shown(label, NAME_CHARS), rect,
+                                    enabled=row.get("enabled") is not False, secure=secure)
+
+        self._frames += 1
+        self.window_title = _shown(answer.get("window_title"), LABEL_CHARS)
+        capture = answer.get("capture_id")
+        frame = _Frame(f"frame-{self._frames}", width, height, elements, tokens, complete,
+                       capture if isinstance(capture, str) and 0 < len(capture) <= NAME_CHARS else None)
+        observation = Observation(frame.frame_id, image, "image/png", width, height, tuple(elements.values()),
+                                  self.app_name or None, self.window_title or None)
+        facts["complete"] = complete
+        return _Parsed(observation, frame, facts)
+
+    # ------------------------------------------------------------------ one action
+    async def _carry_out(self, frame: _Frame, action: Action) -> ActionResult:
+        if action.kind == "wait":
+            await asyncio.sleep(min(max(number(action.seconds) or 0.0, 0.0), MAX_WAIT_S))
+            return ActionResult(True)
+        if action.kind not in ("click", "type"):
+            return ActionResult(False, UNSUPPORTED, f"this machine cannot do {_shown(action.kind, 20)!r}")
+        aim = self._aim(frame, action)
+        if aim.refused is not None:
+            return aim.refused
+        if action.kind == "click":
+            return await self._click(frame, action, aim)
+        return await self._type(frame, action, aim)
+
+    def _aim(self, frame: _Frame, action: Action) -> _Aim:
+        """What the action is aimed at, checked against the frame; nothing is sent for an aim that is refused."""
+        def no(code: str, why: str) -> _Aim:
+            return _Aim(refused=ActionResult(False, code, why))
+
+        if action.element is not None:
+            element = frame.elements.get(action.element) if isinstance(action.element, str) else None
+            if element is None:
+                return no(NOT_FOUND, "the element does not belong to this frame")
+            label = f'{element.role} "{element.name}"'
+            token = frame.tokens.get(action.element)
+            if token is not None:
+                return _Aim(token=token, element=element, label=label)
+            point = element.rect.center if element.rect is not None and element.rect.area > 0 else None
+            if point is None or not (0 <= point[0] < frame.width and 0 <= point[1] < frame.height):
+                return no(UNSUPPORTED, "this element has no place on the screenshot, so it cannot be acted on")
+            if not frame.complete:
+                return no(UNSUPPORTED, "this element can only be acted on by its place, and the list of controls "
+                                       "of this window is incomplete")
+            return _Aim(point=point, element=element, label=label)
+        if action.point is not None:
+            point = action.point if isinstance(action.point, tuple) and len(action.point) == 2 else (None, None)
+            x, y = number(point[0]), number(point[1])
+            if x is None or y is None or not (0 <= x < frame.width and 0 <= y < frame.height):
+                return no(UNSUPPORTED, "the point is outside the window")
+            if not frame.complete:
+                return no(UNSUPPORTED, "the list of controls of this window is incomplete, so a bare point "
+                                       "cannot be acted on: name an element")
+            return _Aim(point=(x, y), label=f"the point ({round(x)}, {round(y)})")
+        return no(UNSUPPORTED, "an action needs an element or a point to be aimed at")
+
+    def _where(self, frame: _Frame, tool: str, aim: _Aim) -> dict[str, Any]:
+        """The arguments that say where a call goes. A token names its own window; anything else names ours."""
+        if aim.token is not None:
+            return {"element_token": aim.token, "delivery_mode": BACKGROUND}
+        where: dict[str, Any] = {"target": {"kind": "window", "pid": self._pid, "window_id": self._window},
+                                 "delivery_mode": BACKGROUND}
+        if aim.point is not None:
+            where["x"], where["y"] = aim.point
+            if frame.capture_id is not None and "capture_id" in self._offered.get(tool, ()):
+                where["capture_id"], frame.capture_id = frame.capture_id, None     # good for one action
+        return where
+
+    async def _click(self, frame: _Frame, action: Action, aim: _Aim) -> ActionResult:
+        button, count = action.button, action.count
+        if button not in ("left", "right", "middle") or _whole(count, 3) is None or (button != "left" and count > 1):
+            return ActionResult(False, UNSUPPORTED, "this machine cannot click that way")
+        how = {"button": button, "count": count}
+        if aim.token is not None and (button, count) == ("left", 1):
+            how = {}                                  # the driver's own form of a plain press of a control
+        outcome = await self._send(frame, "click", {**self._where(frame, "click", aim), **how})
+        self._say(f"click {aim.label}" + ("" if outcome.ok else f" -> {outcome.code}"))
+        return self._result(outcome)
+
+    async def _type(self, frame: _Frame, action: Action, aim: _Aim) -> ActionResult:
+        text = action.text
+        if not isinstance(text, str) or not text or len(text) > TEXT_CHARS:
+            return ActionResult(False, UNSUPPORTED, "there is no text to type, or too much of it")
+        text = text.replace("\r\n", "\n").replace("\r", "\n")     # (two Returns for one line break otherwise)
+        if any(ch != "\n" and unicodedata.category(ch) == "Cc" for ch in text):
+            return ActionResult(False, UNSUPPORTED, "the text holds characters that cannot be typed")
+        if self._secure_at(frame, aim):
+            return ActionResult(False, UNSUPPORTED, "typing into a password field is never done")
+        request = {**self._where(frame, "type_text", aim), "text": text}
+        if "literal" in self._offered.get("type_text", ()):
+            request["literal"] = True                 # typed as given: the driver trims nothing off the end
+        typed = await self._send(frame, "type_text", request)
+        said = f"type {len(text)} characters into {aim.label}"
+        if not typed.ok:
+            self._say(f"{said} -> {typed.code}")
+            return self._result(typed)
+        if not action.submit or text.endswith("\n"):
+            self._say(said)
+            return self._result(typed)
+        if typed.effect not in ("confirmed", "unverifiable"):
+            self._say(f"{said}; Enter not pressed")
+            return self._result(typed, f"{typed.note}; Enter was not pressed")
+        pressed = await self._send(frame, "press_key", {**self._where(frame, "press_key", _Aim(token=aim.token)),
+                                                        "key": RETURN_KEY})
+        if pressed.ok:
+            self._say(f"{said} and press Enter")
+            notes = [n for n in (typed.note, pressed.note and f"Enter: {pressed.note}") if n]
+            return self._result(typed if typed.note else pressed, "; ".join(notes) or None)
+        # The text is there. Whatever happened to Enter, "look again and retry" would type it a second time.
+        self._say(f"{said}; Enter -> {pressed.code}")
+        self.carried_out += 1
+        self.uncertain += typed.note is not None or not pressed.sure
+        return ActionResult(False, "enter_not_pressed" if pressed.sure else "enter_uncertain",
+                            "the text was typed; Enter " + ("was not pressed" if pressed.sure
+                                                            else "may or may not have been pressed"))
+
+    @staticmethod
+    def _secure_at(frame: _Frame, aim: _Aim) -> bool:
+        if aim.element is not None and aim.element.secure:
+            return True
+        if aim.point is None:
+            return False
+        return any(e.secure and e.rect is not None and e.rect.contains(*aim.point) for e in frame.elements.values())
+
+    async def _send(self, frame: _Frame, tool: str, arguments: dict[str, Any]) -> _Outcome:
+        """One call that does something. A link that has closed ends the work; everything else is an outcome."""
+        try:
+            reply = await self._session.call(tool, arguments, timeout=ACTION_TIMEOUT_S)
+        except LinkError as exc:
+            if not exc.sent:
+                if exc.kind == CLOSED:
+                    raise ComputerError(LINK_GONE) from None
+                return _Outcome(False, code="not_sent", sure=True)
+            if exc.kind == RPC and exc.code in _RPC_BEFORE:
+                return _Outcome(False, code="turned_down", sure=True)
+            frame.retired = True
+            if exc.kind == CLOSED:
+                raise ComputerError("the link to the desktop closed while an action was being carried out") from None
+            return _Outcome(False, code={TIMEOUT: "no_answer", RPC: "driver_error"}.get(exc.kind, "unreadable"))
+        except BaseException:
+            frame.retired = True                      # cancelled with the call under way
+            raise
+        outcome = self._outcome(reply)
+        if not (outcome.ok and outcome.effect == "confirmed") and not outcome.sure:
+            frame.retired = True
+        return outcome
+
+    @staticmethod
+    def _outcome(reply: ToolReply) -> _Outcome:
+        answer = reply.structured
+        effect = answer.get("effect") if isinstance(answer.get("effect"), str) else None
+        if reply.is_error or answer.get("status") in ("refused", "failed"):
+            code = (_slug(answer.get("code")) or _slug(_dig(answer, "refusal", "code"))
+                    or _slug(_dig(answer, "error", "code")) or "refused")
+            sure = (effect == "refused" or (effect is None and answer.get("status") == "refused")
+                    or (effect is None and code in _BEFORE_DELIVERY))
+            return _Outcome(False, code=code, sure=sure)
+        if effect == "refused":
+            return _Outcome(False, code=_slug(_dig(answer, "error", "code")) or "refused", sure=True)
+        if effect == "confirmed" or effect in NOTES:
+            return _Outcome(True, effect=effect)
+        return _Outcome(False, code="unreadable")     # no effect named: never counted as done
+
+    def _result(self, outcome: _Outcome, note: str | None = None) -> ActionResult:
+        if outcome.ok:
+            note = note if note is not None else outcome.note
+            self.carried_out += 1
+            self.uncertain += note is not None
+            return ActionResult(True, None, note)
+        self.uncertain += not outcome.sure
+        code = outcome.code or "refused"
+        if outcome.sure and code in _LOOK_AGAIN:
+            code = STALE_FRAME
+        elif outcome.sure and code in _USER_FIRST:
+            code = USER_BUSY
+        elif code == "invalid_arguments":
+            code = UNSUPPORTED
+        return ActionResult(False, code, NOTHING_SENT if outcome.sure else MAYBE)
+
+
+def _stacking(window: dict[str, Any]) -> int | None:
+    """How near the front a window is, when the driver can tell."""
+    rank = window.get("z_index")
+    return rank if isinstance(rank, int) and not isinstance(rank, bool) else None
+
+
+def _window_facts(window: dict[str, Any]) -> dict[str, Any]:
+    """What a listed window is like, without its title."""
+    def plain(value: Any) -> Any:
+        return value if isinstance(value, (bool, int)) or value is None else _shown(value, 40)
+
+    bounds = _bounds(window.get("bounds"))
+    return {"keys": sorted(_shown(k, ROLE_CHARS) for k in window if isinstance(k, str))[:40],
+            "size": [bounds.w, bounds.h] if bounds is not None else None,
+            **{k: plain(window.get(k)) for k in ("is_on_screen", "layer", "z_index", "kind", "on_current_space",
+                                                 "minimized")}}
+
+
+# ---------------------------------------------------------------- looking only
+async def probe(session: McpSession, app: str, listing: Mapping[str, Any]) -> tuple[dict[str, Any], bytes | None]:
+    """Look at one window of ``app`` without sending any input, and say what was found: the record, and the
+    window's screenshot when there was one. The record holds structure and geometry, never a name, a title or a
+    value (those are in the picture only). A step that fails ends the probe; ``error`` then says why."""
+    problems, offered = check_tools(listing)
+    record: dict[str, Any] = {
+        "driver": dict(session.server),
+        "tools_offered": sorted(_shown(name, ROLE_CHARS) for name in listing)[:200],
+        "missing": problems,
+        "arguments": {tool: {"offered": tool in listing,
+                             "needed_and_missing": [n for n in names if n not in offered.get(tool, ())],
+                             "optional_and_offered": [n for n in WANTED.get(tool, ()) if n in offered.get(tool, ())],
+                             "names": sorted(offered.get(tool, ()))[:80]}
+                      for tool, names in NEEDED.items()},
+        "error": None,
+    }
+    if problems:
+        record["error"] = "the driver does not offer what is needed: " + "; ".join(problems)
+        return record, None
+    computer = DriverComputer(session, app, offered=offered, dimensions=DIMENSIONS[:1])
+    image: bytes | None = None
+    try:
+        try:
+            await computer._pin()
+        finally:
+            record["choice_of_window"] = computer.pin_facts
+        reply = await session.call("get_window_state", computer._window_request(DIMENSIONS[0]),
+                                   timeout=OBSERVE_TIMEOUT_S)
+        answer = reply.structured
+        image = reply.images[0][1] if reply.images else None
+        record["window_state"] = _facts(answer, reply, image)
+        parsed = computer._read_window(reply)
+        record["frame"] = {**parsed.facts, "width": parsed.frame.width, "height": parsed.frame.height,
+                           "title_chars": len(computer.window_title)}
+        lock = await session.call("screen_lock", {}, timeout=STATUS_TIMEOUT_S)
+        record["lock"] = {"is_error": lock.is_error, "state": _shown(lock.structured.get("state"), 20),
+                          "screen_locked": lock.structured.get("screen_locked") is True}
+    except ComputerError as exc:
+        record["error"] = str(exc)
+    except LinkError as exc:
+        record["error"] = str(computer._gone(exc, "probing"))
+    return record, image
+
+
+def _facts(answer: dict[str, Any], reply: ToolReply, image: bytes | None) -> dict[str, Any]:
+    """What one window observation looked like on the wire, without anything the window said."""
+    def plain(value: Any) -> Any:
+        return value if isinstance(value, (bool, int)) or value is None else number(value)
+
+    def place(value: Any) -> list[float] | None:
+        box = _box(value)
+        return [box.x, box.y, box.w, box.h] if box is not None else None
+
+    size = png_size(image) if image is not None else None
+    window = _bounds(answer.get("window_bounds"))
+    rows = [r for r in (answer.get("elements") or []) if isinstance(r, dict)] if isinstance(
+        answer.get("elements"), list) else []
+    notes = [r for r in (answer.get("observations") or []) if isinstance(r, dict)] if isinstance(
+        answer.get("observations"), list) else []
+    compared = differing = 0
+    worst = 0.0
+    for row in rows[:MAX_ROWS]:
+        given, at = _box(row.get("screenshot_frame")), _box(row.get("frame"))
+        if given is None or at is None or window is None or size is None:
+            continue
+        mine = to_pixels(at, window, *size)
+        off = max(abs(mine.x - given.x), abs(mine.y - given.y), abs(mine.w - given.w), abs(mine.h - given.h))
+        compared += 1
+        differing += off > 1
+        worst = max(worst, off)
+
+    def converted(at: Rect | None) -> list[float] | None:
+        if at is None or window is None or size is None:
+            return None
+        mine = to_pixels(at, window, *size)
+        return [mine.x, mine.y, mine.w, mine.h]
+
+    def row_facts(row: dict[str, Any]) -> dict[str, Any]:
+        at = _box(row.get("frame"))
+        return {"role": _shown(row.get("role"), ROLE_CHARS), "subrole": _shown(row.get("subrole"), ROLE_CHARS),
+                "keys": sorted(_shown(k, ROLE_CHARS) for k in row if isinstance(k, str))[:40],
+                "enabled": plain(row.get("enabled")), "is_password": plain(row.get("is_password")),
+                "has_token": isinstance(row.get("element_token"), str),
+                "label_is_value": isinstance(row.get("label"), str) and row.get("label") == row.get("value"),
+                "name_chars": len(row["label"]) if isinstance(row.get("label"), str) else 0,
+                "frame": place(row.get("frame")), "screenshot_frame": place(row.get("screenshot_frame")),
+                "converted": converted(at)}
+
+    return {
+        "keys": sorted(_shown(k, ROLE_CHARS) for k in answer if isinstance(k, str))[:120],
+        "is_error": reply.is_error,
+        "code": _slug(answer.get("code")) or _slug(_dig(answer, "refusal", "code")),
+        "window_bounds": place({"x": window.x, "y": window.y, "w": window.w, "h": window.h}) if window else None,
+        "coordinate_frame": _shown(answer.get("coordinate_frame"), 20),
+        "screenshot": {"declared": [plain(answer.get("screenshot_width")), plain(answer.get("screenshot_height"))],
+                       "png": list(size) if size else None, "bytes": len(image) if image is not None else 0,
+                       "mime": _shown(reply.images[0][0], 40) if reply.images else "",
+                       "scale": plain(answer.get("screenshot_scale")), "frame_scale": plain(answer.get("frame_scale")),
+                       "original": [plain(answer.get("screenshot_original_width")),
+                                    plain(answer.get("screenshot_original_height"))],
+                       "frame_valid": plain(answer.get("screenshot_frame_valid"))},
+        "snapshot_id": isinstance(answer.get("snapshot_id"), str),
+        "capture_id": isinstance(answer.get("capture_id"), str),
+        "counts": {"elements": len(rows), "observations": len(notes),
+                   "total_element_count": plain(answer.get("total_element_count")),
+                   "returned_element_count": plain(answer.get("returned_element_count"))},
+        "flags": {k: plain(answer.get(k)) for k in ("truncated", "degraded", "elements_complete",
+                                                    "observations_truncated")},
+        "conversion": {"compared": compared, "differing_by_more_than_1px": differing, "largest_difference": worst},
+        "rows": [row_facts(r) for r in rows[:40]],
+        "shown_only_rows": [row_facts(r) for r in notes[:20]],
+    }
+
+
+__all__ = ["DIMENSIONS", "DriverComputer", "NEEDED", "NOT_DONE", "WANTED", "check_tools", "png_size", "probe",
+           "to_pixels"]

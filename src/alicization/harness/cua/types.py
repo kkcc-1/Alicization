@@ -111,6 +111,12 @@ class ComputerStatus:
     connected: bool = True
 
 
+class ComputerError(Exception):
+    """A machine cannot go on and says why, in one short line a person can be told (the window is gone, the link
+    has closed). The executor ends the turn with those words. Any other exception from a machine is a fault of
+    its code and is reported by its type only."""
+
+
 # How large a frame may be. A frame is looked through and sent on from the event loop that speech runs on, so a
 # machine hands over frames within these bounds (a screenshot scaled for a model is far below them); a larger one
 # ends the turn instead of being worked on.
@@ -144,6 +150,7 @@ class Computer(Protocol):
     async def close(self) -> None: ...
 
 
-__all__ = ["ACTION_KINDS", "Action", "ActionResult", "Computer", "ComputerStatus", "Element", "MAX_ELEMENTS",
+__all__ = ["ACTION_KINDS", "Action", "ActionResult", "Computer", "ComputerError", "ComputerStatus", "Element",
+           "MAX_ELEMENTS",
            "MAX_FRAME_TEXT", "MAX_IMAGE_BYTES", "NOT_FOUND", "Observation", "Rect", "STALE_FRAME", "UNSUPPORTED",
            "USER_BUSY", "frame_too_large"]
