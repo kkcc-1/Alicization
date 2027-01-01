@@ -46,7 +46,7 @@ SRC = os.path.join(os.path.dirname(TESTS), "src")
 LINK_SCRIPT = os.path.join(os.path.dirname(TESTS), "scripts", "cua_mac_link.sh")
 sys.path.insert(0, TESTS)                                            # the scripted model lives in test_cua.py
 
-from test_cua import DONE, LLM, YES, Script, asks, call, turn  # noqa: E402
+from test_cua import FAST, DONE, LLM, YES, Script, TwoModels, also, asks, call, reply, turn  # noqa: E402
 
 from alicization.harness.cua import RunnerSettings  # noqa: E402
 from alicization.harness.cua import __main__ as command  # noqa: E402
@@ -54,10 +54,11 @@ from alicization.harness.cua import driver, wire  # noqa: E402
 from alicization.harness.cua.__main__ import build_parser, live  # noqa: E402
 from alicization.harness.cua.__main__ import main as cli_main  # noqa: E402
 from alicization.harness.cua.driver import NOT_DONE, DriverComputer, check_tools, png_size, to_pixels  # noqa: E402
+from alicization.harness.cua.model import Profile  # noqa: E402
 from alicization.harness.cua.runner import CuaRunnerBackend  # noqa: E402
 from alicization.harness.cua.types import (ACTION_KINDS, BASE_KINDS, MAX_IMAGE_BYTES, NOT_FOUND,  # noqa: E402
-                                           STALE_FRAME, UNSUPPORTED, USER_BUSY, Action, ComputerError, Rect,
-                                           kinds_of)
+                                           STALE_FRAME, UNSUPPORTED, USER_BUSY, Action, ComputerError,
+                                           ComputerPaused, Rect, kinds_of, promises_pause)
 from alicization.harness.cua.wire import (CLOSED, PROTOCOL, RPC, TIMEOUT, TOO_LARGE, UNREADABLE,  # noqa: E402
                                           UNSENDABLE, LinkError, McpSession, tool_reply)
 
@@ -2277,6 +2278,130 @@ class ExecutorTests(MachineCase):
         self.assertEqual(script.bodies, [])
 
 
+class SwitchTests(MachineCase):
+    """The switches that change how a step spends its time, on a desktop's driver."""
+
+    ALL = {"settle_s": 0.02, "settle_floor_s": 0.004, "settle_watch": True, "expect_done": True}
+
+    async def executor(self, script: Script, promised: bool = True, fast: bool = False,
+                       **settings: Any) -> tuple[CuaRunnerBackend, StandIn]:
+        computer, stand = await self.machine(pause_in_look=promised)
+        cfg = RunnerSettings.from_mapping({"settle_s": 0, "pause_poll_s": 0.01, **settings})
+        backend = CuaRunnerBackend(computer, LLM, settings=cfg, transport=script.transport(),
+                                   profile=Profile(cache_prefix=fast), fast_model=FAST if fast else None)
+        self.addAsyncCleanup(backend.close)
+        return backend, stand
+
+    async def test_a_look_behind_a_locked_screen_is_a_pause_where_that_was_promised(self):
+        computer, stand = await self.machine(pause_in_look=True)
+        for code in ("screen_locked", "display_asleep"):
+            stand.answers["get_window_state"] = [fault(code)]
+            with self.assertRaises(ComputerPaused) as caught:
+                await computer.observe()
+            self.assertEqual(str(caught.exception), "the screen is locked")
+        stand.answers["get_window_state"] = [fault("window_not_found")]      # any other refusal is a failure
+        with self.assertRaises(ComputerError) as caught:
+            await computer.observe()
+        self.assertNotIsInstance(caught.exception, ComputerPaused)
+        plain, stand = await self.machine()
+        stand.answers["get_window_state"] = [fault("screen_locked")]
+        with self.assertRaises(ComputerError) as caught:
+            await plain.observe()
+        self.assertNotIsInstance(caught.exception, ComputerPaused)
+        self.assertEqual((str(caught.exception), promises_pause(computer), promises_pause(plain)),
+                         ("the screen is locked", True, False))
+        for word in ("yes", 1, None):
+            with self.assertRaises(ValueError):
+                DriverComputer(self.session, "Notes", pause_in_look=word)
+        self.assertIn("screen_lock", driver.NEEDED)  # the lock state is still asked for: while a pause lasts
+
+    async def test_with_the_promise_the_lock_state_is_not_asked_while_nobody_is_in_the_way(self):
+        sent = []
+        for promised in (False, True):
+            script = Script([ADD, call("type_text", element="e3", text="hello", note="write the title"), DONE],
+                            [YES])
+            backend, stand = await self.executor(script, promised)
+            _, events = await turn(backend)
+            self.assertEqual((events[-1].type, stand.count, stand.typed), ("turn_complete", 1, ["hello"]))
+            sent.append(([name for name, _ in stand.calls], script.bodies))
+        (plain, told), (promised, told_the_same) = sent
+        self.assertEqual((plain.count("screen_lock"), promised.count("screen_lock")), (3, 0))
+        self.assertEqual(([name for name in plain if name != "screen_lock"], told), (promised, told_the_same))
+
+    async def test_a_screen_that_is_locked_for_a_while_is_waited_for(self):
+        script = Script([ADD, DONE], [YES])
+        backend, stand = await self.executor(script)
+        stand.lock = {"state": "locked", "screen_locked": True}
+        asyncio.get_running_loop().call_later(0.08, stand.lock.update, {"state": "unlocked", "screen_locked": False})
+        _, events = await turn(backend)
+        self.assertEqual((events[-1].type, stand.count), ("turn_complete", 1))
+        self.assertEqual([e.summary for e in events if e.type == "progress"],
+                         ["paused: the user is using the computer"])
+        names = [name for name, _ in stand.calls]
+        refused = names.index("get_window_state")    # the look that was refused
+        again = names.index("get_window_state", refused + 1)
+        self.assertTrue(again - refused > 1 and set(names[refused + 1:again]) == {"screen_lock"}, names)
+        self.assertNotIn("screen_lock", names[again:])           # and not asked again once it was over
+        self.assertIn("(paused while the user was using the computer", script.text_of(0))
+
+    async def test_a_screen_that_stays_locked_ends_the_turn_in_time(self):
+        for lock in ({"state": "locked", "screen_locked": True}, {"state": "unlocked", "screen_locked": True}):
+            script = Script([ADD, DONE], [YES])
+            backend, stand = await self.executor(script, pause_timeout_s=0.2)
+            stand.lock = lock
+            started = time.monotonic()
+            _, events = await turn(backend)
+            self.assertLess(time.monotonic() - started, 5)
+            self.assertIn("kept using the computer", events[-1].error)
+            self.assertEqual(({name for name, _ in stand.calls} & set(INPUT), script.bodies), (set(), []))
+
+    async def test_what_the_promise_rests_on(self):
+        # A lock the driver reports in its state alone, and does not refuse a look for. A machine that is asked
+        # for its status waits; one that promised that its look says so goes on. That such a state does not
+        # occur on a real desktop has not been seen, which is why nothing promises by itself.
+        for promised, count in ((False, 0), (True, 1)):
+            script = Script([ADD, DONE], [YES])
+            backend, stand = await self.executor(script, promised, pause_timeout_s=0.1)
+            stand.lock = {"state": "locked", "screen_locked": False}
+            await turn(backend)
+            self.assertEqual(stand.count, count, promised)
+
+    async def test_the_books_of_the_machine_are_the_same_with_every_switch_on(self):
+        books = []
+        for on in (False, True):
+            last = also(call("type_text", element="e3", text="hello", note="write the title"),
+                        expect_done="The title is written.")
+            # (with a second model: the stand-in's picture is the same after the typing, so the step after it is
+            # the main model's)
+            script = TwoModels([ADD, last] if on else [], [DONE] if on else [ADD, last, DONE], [YES])
+            backend, stand = await self.executor(script, on, on, **(self.ALL if on else {}))
+            stand.effects["type_text"] = ["unverifiable"]
+            _, events = await turn(backend)
+            self.assertEqual((events[-1].type, stand.count, stand.typed), ("turn_complete", 1, ["hello"]), on)
+            self.assertIn("-> ok (sent, effect not verified)", script.text_of(2))
+            # not known to be done: no check follows it by itself, the model has to say that it is finished
+            self.assertEqual(["tools" in body for body in script.bodies], [True, True, True, False], on)
+            books.append((backend.computer.carried_out, backend.computer.uncertain))
+        self.assertEqual((books, script.asked), ([(2, 1), (2, 1)], [("fast", "decide"), ("fast", "decide"),
+                                                                    ("main", "decide"), ("main", "check")]))
+
+    async def test_after_a_halt_nothing_reaches_the_driver_with_every_switch_on(self):
+        write = call("type_text", element="e3", text="dear all", submit=True, note="write and send")
+        script = TwoModels([write], [write, DONE], [YES])
+        backend, stand = await self.executor(script, True, True, **self.ALL)
+
+        def halting(request: dict[str, Any]) -> Any:
+            backend.computer.halt("the terminal is gone")
+            return stand.answer("type_text", request["params"]["arguments"])
+
+        stand.answers["type_text"] = [halting]
+        _, events = await turn(backend, answer="allow")
+        self.assertEqual((events[-1].type, [name for name, _ in stand.calls][-1]), ("turn_error", "type_text"))
+        self.assertIn("the terminal is gone", events[-1].error)
+        self.assertEqual((stand.typed, stand.keys, len([e for e in events if e.type.startswith("turn_")])),
+                         (["dear all"], [], 2))      # the text is out; Enter, and every look after it, is not
+
+
 # ---------------------------------------------------------------- the command
 class CommandCase(LinkCase):
     """Tests of the development command with a stand-in driver at the other end of its link."""
@@ -2902,6 +3027,55 @@ class ProbeTests(CommandCase):
         record, _ = self.record(folder)
         self.assertEqual((code, record["error"], record["window_state"]["conversion"]["compared"]), (0, None, 0))
         self.assertIsNone(record["window_state"]["rows"][0]["converted"])
+
+
+class SwitchLiveTests(CommandCase):
+    async def test_a_task_with_every_switch_on_and_what_its_trace_counts(self):
+        last = also(call("type_text", element="e3", text="hello", note="write the title"),
+                    expect_done="One was added and the title is written.")
+        runs = ((Script([ADD, last, DONE], [YES]), (), {"decide": 3, "verify": 1}, False),
+                (TwoModels([ADD, last], [], [YES]),
+                 ("--status-with-look", "--settle-watch", "--settle-s", "0.25", "--expect-done", "--cache-prefix",
+                  "--fast-model", FAST), {"fast": 2, "verify": 1}, True))
+        for script, flags, by_role, on in runs:
+            code, trace, said = await self.work(script, "--no-expect-done", *flags)
+            stand = self.stand
+            self.assertEqual((code, trace["verified"], stand.count, stand.typed), (0, True, 1, ["hello"]), flags)
+            self.assertEqual(trace["switches"], {"status_with_look": on, "settle_watch": on,
+                                                 "settle_s": 0.25 if on else 0, "expect_done": on,
+                                                 "cache_prefix": on, "fast_model": FAST if on else None})
+            self.assertEqual((trace["model_calls"], trace["model_calls_by_role"], trace["model_calls_failed"]),
+                             (len(script.bodies), by_role, 0))
+            self.assertEqual((trace["status_calls"], trace["looks"]),
+                             (len(self.sent(stand, "screen_lock")), len(self.sent(stand, "get_window_state"))))
+            self.assertEqual((trace["status_calls"] == 0, trace["actions_carried_out"],
+                              trace["actions_not_confirmed"]), (on, 2, 0))
+            self.assertNotIn("hello", json.dumps(trace))
+            self.assertNotIn("actions_without_effect", trace)     # (only a scripted machine knows that)
+        self.assertEqual(trace["summary"], "One was added and the title is written.")
+        # the pause was watched: the click changed the window and its screen settled; the typing showed nothing
+        # new on this stand-in, so its pause passed whole
+        self.assertEqual([(s["settle_looks"] > 0, s["settled"]) for s in trace["steps"]],
+                         [(True, True), (True, False)])
+
+    async def test_cached_tokens_are_summed_in_the_trace_of_a_desktop_too(self):
+        def used(cached: Any) -> dict[str, Any]:
+            return {"prompt_tokens": 900, "completion_tokens": 5, "prompt_tokens_details": {"cached_tokens": cached}}
+
+        for counts, total in (((800, 40), 840), ((800, "many"), None)):
+            script = Script([reply(DONE, used(counts[0]))], [reply(YES, used(counts[1]))])
+            _, trace, _ = await self.work(script)
+            self.assertEqual((trace["cached_tokens"], trace["prompt_tokens"]), (total, 1800))
+
+    async def test_a_second_model_that_cannot_be_meant_is_refused_before_the_desktop_is_asked(self):
+        for flags, words in ((("--fast-model", LLM["model"]), "the fast model is the main model"),
+                             (("--fast-model", FAST, "--extra-body", '{"model": "another"}'),
+                              "the extra body must not name a model")):
+            script = Script([DONE], [YES])
+            with self.assertRaises(ValueError) as caught:
+                await self.work(script, *flags)
+            self.assertIn(words, str(caught.exception))
+            self.assertEqual((self.stand.calls, script.bodies), ([], []))
 
 
 # ---------------------------------------------------------------- the command as a process of its own

@@ -35,7 +35,9 @@ LARGEST = 1_000_000_000    # no count and no number of seconds here is ever mean
 
 @dataclass(frozen=True)
 class RunnerSettings:
-    """Limits of one turn and of the backend. All of them are defaults that a deployment may change."""
+    """Limits of one turn and of the backend, and the switches of the loop. All of them are defaults that a
+    deployment may change. With every switch off a step is: ask the machine for its status, look, decide, act,
+    wait ``settle_s``."""
 
     max_steps: int = 40                  # model decisions per turn, usable or not
     max_seconds: float = 600.0           # one deadline per turn: model calls, checks, confirmations, pauses
@@ -51,6 +53,11 @@ class RunnerSettings:
     max_sessions: int = 8                # idle sessions kept before the oldest is dropped
     pause_poll_s: float = 0.25
     close_wait_s: float = 10.0           # how long ``close`` waits for a machine to give up an action
+    # The switches of the loop (new fields go here, after the ones that were there: a caller may give those by place).
+    settle_watch: bool = False           # end the pause after an action once the screen has reacted and stopped
+    settle_floor_s: float = 0.1          # ... the wait before the first look of that kind, and between two
+    settle_looks: int = 3                # ... and how many such looks there are at most
+    expect_done: bool = False            # the model may say with an action that it finishes the task
 
     @classmethod
     def from_mapping(cls, raw: dict[str, Any] | None) -> "RunnerSettings":
@@ -62,6 +69,10 @@ class RunnerSettings:
         if unknown:
             raise ValueError(f"unknown cua settings keys: {unknown}")
         for key, value in d.items():
+            if known[key] == "bool":                 # a switch is on or off, and nothing else says so
+                if not isinstance(value, bool):
+                    raise ValueError(f"cua settings {key} must be true or false")
+                continue
             whole = known[key] == "int"
             if isinstance(value, bool) or not isinstance(value, int if whole else (int, float)):
                 raise ValueError(f"cua settings {key} must be {'an integer' if whole else 'a number'}")

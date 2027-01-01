@@ -32,6 +32,41 @@ When the model says the task is finished, the screen is looked at once more and 
 claim. A claim the check rejects goes back into the history; after ``verify_rejections`` of them the turn fails
 and says that completion could not be confirmed.
 
+Five things change how a step spends its time. Each is off unless it is asked for, and with all of them off a
+step is the six points above and nothing else:
+
+* *A machine that says "paused" in its look* (its promise ``pause_in_look``, see ``types.py``) is not asked for
+  its status before every look. It is asked while a pause lasts. A pause of such a machine begins at its first
+  sign, wherever that is seen (a look that says "paused", an action answered with ``user_busy``), and ends with
+  the first look that is taken again: it is said once and has one deadline. A look that says "paused" between
+  an approval and its action drops the approval; after ``stale_frame`` there is no second try; while the screen
+  settles, settling ends. The next step then waits for the person. Before a check of completion the pause is
+  waited out and the look is taken again.
+* *Watching the screen settle* (``settle_watch``). After an action that was carried out, the loop does not
+  sleep ``settle_s`` blindly: it waits ``settle_floor_s`` and looks, at most ``settle_looks`` times. A look that
+  shows the same screen as the look before it, and not the screen the action was sent on, ends the pause and is
+  the next step's frame. Otherwise the whole pause passes as before (``_watch``).
+* *An action that finishes the task* (``expect_done``). The model may say so with the action. When that action
+  was carried out and the machine had nothing to add, the next frame goes to the check directly, with the
+  model's sentence as what is checked: one model call fewer than deciding ``done`` first. A check that says no
+  puts a line into the history, and the next step looks at the screen for itself. That is not a rejected claim
+  (``verify_rejections``) and no decision (``max_steps``), and no second expectation is acted on in that turn.
+* *A mark on the start of every request* (``Profile.cache_prefix``, see ``model.py``).
+* *A second, faster model* (``fast_model``) for the steps that are routine. The main model decides a step alone
+  when the last action that was sent left the screen as it was, or when the check has just said no. Otherwise
+  the fast model is asked first, and its answer stands only if it is ``done``, which the main model checks, or
+  an action the gate classes as navigation that is not the last action that was sent. Any other answer is
+  dropped whole: no line in the history, nothing remembered, no count against any budget but ``max_steps``,
+  which counts every decision that is asked for. The main model then decides that step. When the answer that
+  was dropped was a commit and the main model proposes the same operation on that frame as normal, it stays a
+  commit.
+
+A step's record in the trace says where its time went: every model request with what it was for (``decide``,
+``fast``, ``verify``), its model, latency, usage and the prompt tokens read from the endpoint's cache (a failed
+request with the kind of its failure); how often the machine was asked for its status and looked at; how long
+settling took and whether the screen settled; whether an expectation was checked; and why a step went to the
+main model (``escalated``).
+
 Events are read through ``events()``: every call is a reader of its own that gets every event emitted after it was
 made, of one session or (without a session) of all. A reader made after an event misses it, so make it before
 prompting, as the host does. Readers end when their session is dropped or the backend is closed.
@@ -87,15 +122,15 @@ from typing import Any
 from alicization.harness.backends.types import (BackendCapabilities, BackendEvent, BackendSession, PermissionDetails,
                                                  PermissionOption, PreflightReport, Receipt)
 from alicization.harness.cua import NAME, RunnerSettings
-from alicization.harness.cua.actions import (NAME_CHARS, action_point, drop_point, element_label, elements_at,
-                                             find_element, index_elements, led_by, one_line, place_label, sendable,
-                                             target_label)
+from alicization.harness.cua.actions import (NAME_CHARS, Decision, action_point, drop_point, element_label,
+                                             elements_at, find_element, index_elements, led_by, one_line,
+                                             place_label, sendable, target_label)
 from alicization.harness.cua.keys import spoken
-from alicization.harness.cua.model import CallInfo, CuaModel, ModelError, Profile
-from alicization.harness.cua.risk import COMMIT, REFUSED, REJECTED, Verdict, classify
+from alicization.harness.cua.model import DECIDE, FAST, VERIFY, CallInfo, CuaModel, ModelError, Profile, cached_tokens
+from alicization.harness.cua.risk import COMMIT, NAVIGATE, REFUSED, REJECTED, Verdict, classify
 from alicization.harness.cua.types import (BASE_KINDS, STALE_FRAME, UNSUPPORTED, USER_BUSY, Action, ActionResult,
-                                           Computer, ComputerError, ComputerStatus, Element, Observation, Rect,
-                                           frame_too_large, kinds_of)
+                                           Computer, ComputerError, ComputerPaused, ComputerStatus, Element,
+                                           Observation, Rect, frame_too_large, kinds_of, promises_pause)
 from alicization.harness.llm import LLMConfig
 from alicization.harness.permissions import PermissionBroker, ResolveResult
 
@@ -109,6 +144,9 @@ SCRUB_SHORTEST = 4     # typed text shorter than this is not looked for
 MACHINE_CHARS = 200    # what a machine says about its own failure, or about an action it carried out
 _OPTIONS = (PermissionOption("allow_once", "Allow once", "allow_once"),
             PermissionOption("reject_once", "Deny", "reject_once"))
+USAGE_FIELDS, USAGE_NAME_CHARS = 40, 40             # of what an endpoint reports as used: how much of it is kept
+# What getting a step's frame took, when nothing had to be asked of the machine for it.
+_NOTHING_ASKED = {"status_ms": 0.0, "look_ms": 0.0, "status_asked": 0, "looks": 0}
 
 
 class _End(Exception):
@@ -140,6 +178,8 @@ class _Job:
     cancelled: bool = False              # a stop was asked for; it is over when its task has ended
     cancel_detail: str | None = None     # what the machine was doing when the stop was asked for
     in_flight: str | None = None         # the note of an action the machine is carrying out right now
+    look_s: float = 0.0                  # how long the last look of this turn took
+    pause_until: float | None = None     # when the pause that is under way has lasted too long (None: none is)
     pause_said: bool = False             # the user has been told that the turn waits for them
     announced: set[str] = field(default_factory=set)   # requests whose end has been said
 
@@ -267,12 +307,54 @@ def _key(action: Action, target: Element | None, end: Element | None = None) -> 
             action.direction, action.amount, action.unit, action.key, action.modifiers, drop)
 
 
+def _operation(action: Action, elements: tuple[Element, ...]) -> tuple[Any, ...]:
+    """What an action comes to on the frame it was decided on: its kind, where it lands (the pixel of its point
+    or of its element's centre, and of the other end of a drag) and how. Two answers to one frame that come to
+    the same are the same operation, however each of them named its target; two controls of one name are not."""
+    def at(point: tuple[float, float] | None, ref: str | None) -> Any:
+        return (round(point[0]), round(point[1])) if point is not None else ref
+
+    return (action.kind, at(action_point(action, elements), action.element),
+            at(drop_point(action, elements), action.to_element), action.button, action.count, action.submit,
+            action.text, action.direction, action.amount, action.unit, action.key, action.modifiers)
+
+
 def _ms(seconds: float) -> float:
     return round(seconds * 1000, 1)
 
 
+def _counts(usage: Any, depth: int = 3) -> dict[str, Any]:
+    """What an endpoint reported as used, as far as it is numbers: counts, a cost, a yes or no, and groups of
+    these under short names. Whatever else it put there is left out of the trace: a string can hold anything a
+    provider chose to send back."""
+    if not isinstance(usage, dict) or depth <= 0:
+        return {}
+    kept: dict[str, Any] = {}
+    for name, value in list(usage.items())[:USAGE_FIELDS]:
+        if not isinstance(name, str) or len(name) > USAGE_NAME_CHARS:
+            continue
+        if isinstance(value, (bool, int, float)):
+            kept[name] = value
+        elif isinstance(value, dict) and (inner := _counts(value, depth - 1)):
+            kept[name] = inner
+    return kept
+
+
+def _count(rec: dict[str, Any], took: dict[str, Any]) -> None:
+    """Add to a step's record what the frame for its check took: the look's time, and the questions and looks."""
+    rec.update(check_look_ms=took["look_ms"], looks=rec["looks"] + took["looks"],
+               status_asked=rec["status_asked"] + took["status_asked"])
+
+
 def _call_record(info: CallInfo) -> dict[str, Any]:
-    return {"latency_ms": round(info.latency_ms, 1), "usage": info.usage if isinstance(info.usage, dict) else {}}
+    """One request to the model, for the trace: what it was for and of which model, how long it took, what the
+    endpoint reported as used, how much of the prompt it read from its cache (None: it did not say), and for a
+    request that failed the kind of failure."""
+    rec = {"latency_ms": round(info.latency_ms, 1), "usage": _counts(info.usage),
+           "role": info.role, "model": info.model, "cached_tokens": cached_tokens(info.usage)}
+    if info.error is not None:
+        rec["error"] = info.error
+    return rec
 
 
 def _names(action: Action, obs: Observation, drop: bool = False) -> list[tuple[str, str, bool, bool]]:
@@ -321,7 +403,8 @@ def _same_target(action: Action, old: Observation, new: Observation) -> Action |
     it is usable or disabled as it was), and the boxes overlap (``_twin`` picks among look-alikes), and the
     elements under its centre are the same too. A point is the same when the elements under it are, usable or not,
     and, where none is known, when the screenshot is unchanged.
-    Nothing is the same in another window: the application and the window title must be the ones it was aimed in.
+    Nothing is the same in another window: the application, the window title and the size of the picture must be
+    the ones it was aimed in.
     That is everything the gate looks at; ``_reaim`` asks the gate again all the same.
 
     A drag has two places, and each has to be the same in this sense. A key has none. What it is aimed at is
@@ -329,7 +412,7 @@ def _same_target(action: Action, old: Observation, new: Observation) -> Action |
     were, whether it was asked about or not."""
     if action.kind == "wait":
         return action
-    if (old.app, old.title) != (new.app, new.title):
+    if (old.app, old.title, old.width, old.height) != (new.app, new.title, new.width, new.height):
         return None
     if action.kind == "key":
         return action if _described(old) == _described(new) else None
@@ -354,6 +437,14 @@ def _same_target(action: Action, old: Observation, new: Observation) -> Action |
 def _described(obs: Observation) -> list[tuple[Any, ...]]:
     """Everything the element list says about a frame, in its order."""
     return [(e.role, e.name, e.secure, e.enabled, e.rect) for e in obs.elements]
+
+
+def _same_screen(one: Observation, other: Observation) -> bool:
+    """Whether two frames show the same screen: the same window of the same size, the same picture byte for byte,
+    and the same elements in the same order with the same boxes. Refs are not looked at: every frame has its
+    own. Nothing here ranks or comes close: a screen that differs in anything that is known of it is another."""
+    return ((one.app, one.title, one.width, one.height) == (other.app, other.title, other.width, other.height)
+            and one.image == other.image and _described(one) == _described(other))
 
 
 def _by_point(action: Action) -> bool:
@@ -388,6 +479,21 @@ def _reaim(action: Action, old: Observation, new: Observation, declared: str, ve
     return aimed
 
 
+def second_model_problem(cfg: LLMConfig, fast_model: Any) -> str | None:
+    """What is wrong with naming ``fast_model`` beside the model of ``cfg``, in words, or None. The second model
+    is reached at the same endpoint with the same extra body, and the extra body is merged over the model's
+    name: one that names a model would send every request to that one."""
+    if fast_model is None:
+        return None
+    if not isinstance(fast_model, str) or not fast_model.strip() or fast_model != fast_model.strip():
+        return "the fast model must be given by its name"
+    if fast_model == cfg.model:
+        return "the fast model is the main model: name another one, or none"
+    if "model" in (cfg.extra_body or {}):
+        return "with a fast model, the extra body must not name a model: it is merged over the model's name"
+    return None
+
+
 class CuaRunnerBackend:
     """See the module docstring. ``computer``: the machine. ``llm``: the model endpoint (an ``LLMConfig`` or what
     ``LLMConfig.from_dict`` takes). ``broker``: the permission broker to park requests with (the registry's shared
@@ -402,14 +508,19 @@ class CuaRunnerBackend:
     def __init__(self, computer: Computer, llm: LLMConfig | dict[str, Any] | str, *,
                  profile: Profile | None = None, settings: RunnerSettings | None = None,
                  allow_api_key_billing: bool = False, broker: PermissionBroker | None = None,
-                 transport: Any = None):
+                 transport: Any = None, fast_model: str | None = None):
         cfg = llm if isinstance(llm, LLMConfig) else LLMConfig.from_dict(llm)
         if cfg.api_key_env and not allow_api_key_billing:
             raise ValueError(f"the model endpoint for {NAME} is called with an API key ({cfg.api_key_env}) and "
                              "billed by use; pass allow_api_key_billing=True to accept that")
+        fast_model_problem = second_model_problem(cfg, fast_model)
+        if fast_model_problem:
+            raise ValueError(fast_model_problem)
         self.computer = computer
         self.settings = settings or RunnerSettings()
         self.model = CuaModel(cfg, profile, transport)
+        self.fast = self.model.named(fast_model) if fast_model is not None else None
+        self._sleep: Any = asyncio.sleep             # how the loop waits (a pause, the settling of the screen)
         self.broker = broker or PermissionBroker(timeout_s=self.settings.permission_timeout_s)
         self.trace: list[dict[str, Any]] | None = None
         self._sessions: dict[str, _Session] = {}
@@ -570,9 +681,17 @@ class CuaRunnerBackend:
             s.typed.append(typed)
             del s.typed[:-TYPED_KEPT]
 
-    async def _look(self, job: _Job) -> Observation:
-        """A frame from the machine. One that is too large to be worked on from this event loop ends the turn."""
-        obs: Observation = await self._machine(job, self.computer.observe())
+    async def _look(self, job: _Job, count: dict[str, Any]) -> Observation:
+        """A frame from the machine. One that is too large to be worked on from this event loop ends the turn.
+        A machine that promises to say so raises ``ComputerPaused`` when the person has it. The look is counted
+        in ``count`` when it is handed to the machine, whatever comes of it."""
+        async def look() -> Observation:
+            count["looks"] += 1
+            return await self.computer.observe()
+
+        began = time.monotonic()
+        obs: Observation = await self._machine(job, look(), looking=True)
+        job.look_s = time.monotonic() - began
         too_large = frame_too_large(obs.image, obs.elements)
         if too_large:
             raise _End("turn_error", error=f"the computer sent a frame that is too large to work with ({too_large})")
@@ -608,14 +727,18 @@ class CuaRunnerBackend:
     def _out_of_time(self) -> _End:
         return _End("turn_error", error=f"time budget exhausted ({self.settings.max_seconds:g} s)")
 
-    async def _machine(self, job: _Job, aw: Any) -> Any:
+    async def _machine(self, job: _Job, aw: Any, looking: bool = False) -> Any:
         """Await the machine. Whatever it raises ends the turn, said as the machine's failure: in the machine's
-        own words when it gave some (``ComputerError``), by the type of the exception otherwise."""
+        own words when it gave some (``ComputerError``), by the type of the exception otherwise. One thing is
+        passed on as it is: ``ComputerPaused`` from a look (``looking``) of a machine that promises to say
+        "paused" there."""
         try:
             return await self._bounded(job, aw)
         except (_End, asyncio.CancelledError):
             raise
         except ComputerError as exc:
+            if looking and isinstance(exc, ComputerPaused) and promises_pause(self.computer):
+                raise
             said = _plain(str(exc), job.session.typed) or "no reason given"
             raise _End("turn_error", error=f"the computer failed: {said}") from None
         except Exception as exc:  # noqa: BLE001 - a machine is somebody else's code
@@ -638,57 +761,256 @@ class CuaRunnerBackend:
             self._finish(job, "turn_error", error=f"the executor failed ({type(exc).__name__})")
 
     def _say_paused(self, job: _Job) -> None:
-        """One progress event per pause, however the machine reported it (its status, or a refused action)."""
+        """One progress event per pause, however the machine reported it (its status, a look, a refused action)."""
         if not job.pause_said:
             job.pause_said = True
             self._emit(job, "progress", summary="paused: the user is using the computer")
 
-    async def _status(self, job: _Job) -> ComputerStatus:
-        """The machine's status; a machine that is not connected ends the turn, whenever that is noticed."""
-        status = await self._machine(job, self.computer.status())
+    async def _status(self, job: _Job, count: dict[str, Any]) -> ComputerStatus:
+        """The machine's status; a machine that is not connected ends the turn, whenever that is noticed. The
+        question is counted in ``count`` when it is handed to the machine, whatever comes of it."""
+        async def ask() -> ComputerStatus:
+            count["status_asked"] += 1
+            return await self.computer.status()
+
+        status = await self._machine(job, ask())
         if not status.connected:
             raise _End("turn_error", error="the computer is not connected")
         return status
 
-    async def _wait_while_paused(self, job: _Job) -> float:
-        """Wait until the user is done with the machine. Returns how long the first question about it took, in
-        seconds (the cost of asking on a step where nobody was in the way)."""
-        cfg = self.settings
-        asked = time.monotonic()
-        status = await self._status(job)
-        took = time.monotonic() - asked
-        if not status.paused:
-            return took
+    def _sign(self, job: _Job) -> None:
+        """A sign that the person has the machine. The first one of a pause announces it and starts its one
+        deadline; the pause lasts until ``_resumed``, whatever says in between that it is over."""
         self._say_paused(job)
-        until = time.monotonic() + cfg.pause_timeout_s
-        while status.paused:
-            left = until - time.monotonic()
-            if left <= 0:
-                raise _End("turn_error", error=f"the user kept using the computer for more than "
-                                               f"{cfg.pause_timeout_s:g} s; stopped")
-            await self._bounded(job, asyncio.sleep(min(cfg.pause_poll_s, left)))
-            status = await self._status(job)
-        job.pause_said = False                       # this pause is over: the next one is said again
+        if job.pause_until is None:
+            job.pause_until = time.monotonic() + self.settings.pause_timeout_s
+
+    async def _pause(self, job: _Job) -> None:
+        """The person has the machine: wait one poll, if the pause has not lasted too long."""
+        cfg = self.settings
+        self._sign(job)
+        left = job.pause_until - time.monotonic()
+        if left <= 0:
+            raise _End("turn_error", error=f"the user kept using the computer for more than "
+                                           f"{cfg.pause_timeout_s:g} s; stopped")
+        await self._bounded(job, self._sleep(min(cfg.pause_poll_s, left)))
+
+    @staticmethod
+    def _resumed(job: _Job) -> None:
+        """A pause is over: the next one is said again, and the model is told that the screen may have changed."""
+        job.pause_until = None
+        job.pause_said = False
         job.session.history.append("(paused while the user was using the computer; the screen may have changed)")
-        return took
+
+    async def _frame(self, job: _Job, carried: Observation | None, took: dict[str, Any],
+                     ask: bool = True) -> Observation:
+        """The frame a step works on. What it took to get it is written into ``took`` as it happens, so that it
+        is known when the turn ends here too: how long the first question about the person and the look took,
+        and how many of each there were.
+
+        A machine that does not promise to say "paused" in its look is asked for its status first (``ask``: at
+        the top of a step, every time; not before the look for a check of completion, which is a look of that
+        step). One that does promise is asked only while a pause lasts: after a look that said "paused", or an
+        action it answered with ``user_busy``. ``carried``: a frame that was taken while the screen settled; it is the
+        step's frame unless the person has taken the machine meanwhile.
+
+        While the person has the machine nothing is sent to it but the question whether they still do. For a
+        machine without the promise a pause begins when its status says so and ends when its status says it is
+        over. For one with the promise it begins at its first sign, wherever that was seen, and ends with the
+        first look that is taken again. Until then it is one pause, with one announcement and one deadline
+        (``pause_timeout_s``), even when the status says "free" and the look says "paused" in turn."""
+        promised = promises_pause(self.computer)
+        while True:
+            if (ask and not promised) or job.pause_until is not None:
+                first, asked = not took["status_asked"], time.monotonic()
+                status = await self._status(job, took)
+                if first:                            # (the cost of asking on a step where nobody was in the way)
+                    took["status_ms"] = _ms(time.monotonic() - asked)
+                if status.paused:
+                    carried = None                   # what was seen before the person took over is history
+                    await self._pause(job)
+                    continue
+                if job.pause_until is not None and not promised:
+                    self._resumed(job)
+            if carried is not None:
+                return carried
+            began = time.monotonic()
+            try:
+                obs = await self._look(job, took)
+            except ComputerPaused:
+                await self._pause(job)
+                continue
+            took["look_ms"] = _ms(time.monotonic() - began)
+            if job.pause_until is not None:
+                self._resumed(job)
+            return obs
+
+    async def _again(self, job: _Job, rec: dict[str, Any]) -> Observation | None:
+        """One more look within a step (after an approval, after ``stale_frame``, while the screen settles), or
+        None when the machine says that the person has it: whatever waited for that look is dropped then. The
+        pause has begun, and the next step waits for the person."""
+        try:
+            return await self._look(job, rec)
+        except ComputerPaused:
+            self._sign(job)
+            return None
+
+    async def _model(self, job: _Job, calls: list[dict[str, Any]], model: CuaModel, role: str, aw: Any) -> Any:
+        """Await a call of ``model``. Its record goes to ``calls``: also that of a call that failed, and that of
+        one the end of the turn cut off (a stop, the deadline), which was sent and of which nothing more is
+        known."""
+        began = time.monotonic()
+        sent = not job.cancelled and job.deadline > began
+        try:
+            result, info = await self._bounded(job, aw)
+        except ModelError as exc:
+            if exc.info is not None:
+                calls.append(_call_record(exc.info))
+            raise
+        except (_End, asyncio.CancelledError):
+            if sent:
+                calls.append(_call_record(CallInfo(_ms(time.monotonic() - began), {}, role, model.cfg.model,
+                                                   "unfinished")))
+            raise
+        calls.append(_call_record(info))
+        return result
+
+    async def _check(self, job: _Job, rec: dict[str, Any], frame: Observation, claim: str, *,
+                     expected: bool = False) -> tuple[bool, str]:
+        """Ask the main model whether ``frame`` shows the task finished, for a claim (``done``) or for what an
+        action was expected to finish. Whether it does, and the check's reason; both go into the step's record
+        with the call."""
+        s = job.session
+        check = await self._model(job, rec["calls"], self.model, VERIFY, self.model.verify(
+            list(s.instructions), list(s.history), frame, claim, expected=expected))
+        why = _scrub(check.reason, s.typed)
+        rec.update(verified=check.complete, reason=why)
+        return check.complete, why
+
+    def _routine(self, answer: Decision, obs: Observation, kinds: Collection[str],
+                 prior: tuple[Any, ...] | None) -> tuple[str | None, tuple[Any, ...] | None]:
+        """Whether the fast model's answer may stand: (why not, or None when it may; the operation it asked for
+        when that was a commit). It stands when it is ``done``, which the main model checks, or an action the
+        gate classes as navigation that is not the last action that was sent. Whether to give up, whether something
+        needs the user's yes, what to say to a refusal and whether there is something to wait for are the main
+        model's to decide. Nothing is done here but asking the gate: an answer that does not stand leaves no
+        mark."""
+        if answer.kind == "done":
+            return None, None
+        if answer.kind != "action":
+            return ("gave_up" if answer.kind == "fail" else "unusable"), None
+        verdict = classify(answer.action, obs.elements, answer.risk, kinds)
+        if verdict.cls == COMMIT:
+            return "commit", _operation(answer.action, obs.elements)
+        if verdict.cls in (REFUSED, REJECTED):
+            return "not_allowed", None
+        if verdict.cls != NAVIGATE:
+            return "not_navigation", None
+        return ("repeat" if _key(answer.action, verdict.target, verdict.end) == prior else None), None
+
+    def _out_of_steps(self) -> _End:
+        return _End("turn_error", error=f"step budget exhausted ({self.settings.max_steps} steps)")
+
+    async def _decide(self, job: _Job, obs: Observation, index: dict[str, Element], kinds: Collection[str],
+                      alone: str | None, prior: tuple[Any, ...] | None, took: dict[str, Any],
+                      spent: int) -> tuple[Decision, list[dict[str, Any]], dict[str, Any], tuple[Any, ...] | None, int]:
+        """The decision of one step: the decision, the records of the requests it took, why it is the main
+        model's when a fast model could have made it (``{"escalated": why}``), the action the fast model called
+        a commit, and how many decisions were asked for (each counts toward ``max_steps``, of which ``spent``
+        are used).
+
+        A step is the main model's when the executor itself can tell that it is not routine: before asking
+        (``alone``: the last action changed nothing on the screen, or the check has just said no), or from the
+        fast model's answer, which is then dropped whole (``_routine``). When the turn ends in here (a request
+        that fails, the budget between the two requests, a stop), the step is in the trace with the requests
+        that were sent."""
+        cfg, s = self.settings, job.session
+        calls: list[dict[str, Any]] = []
+        said_so: dict[str, Any] = {}
+        tightened: tuple[Any, ...] | None = None
+        asked = 0
+        kind = "unfinished"
+
+        def ask(model: CuaModel, role: str) -> Any:
+            return self._model(job, calls, model, role, model.decide(
+                list(s.instructions), list(s.history), obs, index, kinds, expect=cfg.expect_done, role=role))
+
+        try:
+            if self.fast is not None:
+                why_not = alone
+                if why_not is None:
+                    asked += 1
+                    try:
+                        answer = await ask(self.fast, FAST)
+                    except ModelError:
+                        why_not = "call_failed"
+                    else:
+                        why_not, tightened = self._routine(answer, obs, kinds, prior)
+                        if why_not is None:
+                            return answer, calls, said_so, None, asked
+                said_so["escalated"] = why_not
+                if spent + asked >= cfg.max_steps:
+                    kind = "discarded"
+                    raise self._out_of_steps()
+            asked += 1
+            kind = "model_error"
+            decision = await ask(self.model, DECIDE)
+        except ModelError:
+            self._record(kind=kind, calls=calls, **took, **said_so)
+            raise
+        except (_End, asyncio.CancelledError):
+            self._record(kind="discarded" if kind == "discarded" else "unfinished", calls=calls, **took, **said_so)
+            raise
+        return decision, calls, said_so, tightened, asked
 
     async def _turn(self, job: _Job) -> None:
         cfg, s = self.settings, job.session
         decisions = invalid_run = error_run = rejections = same = 0
         last: tuple[Any, ...] | None = None
+        carried: Observation | None = None           # a frame taken while the screen settled: the next step's
+        sent_on: Observation | None = None           # the frame the last action was sent on
+        prior: tuple[Any, ...] | None = None         # the last action that was sent
+        unsure = False                               # the check has just said no to a claim or an expectation
+        pending: tuple[str, str, dict[str, Any]] | None = None     # an expectation that waits for its check
+        spent = False                                # an expectation was rejected: no other is acted on
         while True:
-            if decisions >= cfg.max_steps:
-                raise _End("turn_error", error=f"step budget exhausted ({cfg.max_steps} steps)")
+            if pending is None and decisions >= cfg.max_steps:
+                raise self._out_of_steps()
             kinds = kinds_of(self.computer)          # one answer for the model, the parser and the gate
-            status_s = await self._wait_while_paused(job)
-            began = time.monotonic()
-            obs = await self._look(job)
-            took = {"status_ms": _ms(status_s), "look_ms": _ms(time.monotonic() - began)}
+            took: dict[str, Any] = dict(_NOTHING_ASKED)
+            try:
+                obs = await self._frame(job, carried, took)
+            except (_End, asyncio.CancelledError):   # no frame, no step: what was asked for it is kept all the same
+                if pending is not None:
+                    _count(pending[2], took)
+                elif took["status_asked"] or took["looks"]:
+                    self._record(kind="no_frame", **took)
+                raise
+            carried = None
+            if pending is not None:
+                # The action before this look was said to finish the task, and was carried out: the check is
+                # asked on this frame, which was taken after it.
+                (claim, shown, acted), pending = pending, None
+                acted["expected"] = True
+                _count(acted, took)
+                complete, why = await self._check(job, acted, obs, claim, expected=True)
+                if complete:
+                    s.history.append(f"(finished: {shown})")
+                    raise _End("turn_complete", stop_reason="end_turn", summary=shown or "done")
+                # A no. The check took its time, so the step that follows looks for itself, like any other.
+                spent = unsure = True
+                s.history.append(f"(this step was expected to finish the task, but a check of the screen "
+                                 f"disagreed: {why}; call `done` when the task is finished)")
+                continue
             index = index_elements(obs, self.model.profile.max_elements)
-            decisions += 1
-            decision, info = await self._bounded(
-                job, self.model.decide(list(s.instructions), list(s.history), obs, index, kinds))
-            call = _call_record(info)
+            # Not routine, as far as the executor can tell by itself: the last action that was sent left the
+            # screen as it was, or the check has just said no.
+            alone = ("stalled" if sent_on is not None and _same_screen(sent_on, obs)
+                     else "check_rejected" if unsure else None)
+            unsure = False
+            decision, calls, said_so, tightened, asked = await self._decide(job, obs, index, kinds, alone, prior,
+                                                                            took, decisions)
+            decisions += asked
             if decision.dropped:
                 s.history.append(f"({decision.dropped} more function calls in the same answer were ignored: "
                                  "one step at a time)")
@@ -696,29 +1018,28 @@ class CuaRunnerBackend:
             if decision.kind == "invalid":
                 invalid_run += 1
                 s.history.append(f"(unusable answer, nothing was done: {said})")
-                self._record(kind="invalid", note=said, calls=[call], **took)
+                self._record(kind="invalid", note=said, calls=calls, **took, **said_so)
                 if invalid_run >= cfg.invalid_decisions:
                     raise _End("turn_error", error=f"the model gave {invalid_run} unusable answers in a row ({said})")
                 continue
             invalid_run = 0
             if decision.kind == "fail":
-                self._record(kind="fail", note=said, calls=[call], **took)
+                self._record(kind="fail", note=said, calls=calls, **took, **said_so)
                 raise _End("turn_error", error=said)
             if decision.kind == "done":
-                rec = self._record(kind="done", note=said, verified=False, reason="not checked", calls=[call],
-                                   **took)
-                began = time.monotonic()
-                fresh = await self._look(job)
-                rec["check_look_ms"] = _ms(time.monotonic() - began)
-                check, vinfo = await self._bounded(
-                    job, self.model.verify(list(s.instructions), list(s.history), fresh, decision.text))
-                why = _scrub(check.reason, s.typed)
-                rec.update(verified=check.complete, reason=why)
-                rec["calls"].append(_call_record(vinfo))
-                if check.complete:
+                rec = self._record(kind="done", note=said, verified=False, reason="not checked", calls=calls,
+                                   **took, **said_so)
+                more: dict[str, Any] = dict(_NOTHING_ASKED)
+                try:
+                    fresh = await self._frame(job, None, more, ask=False)
+                finally:
+                    _count(rec, more)
+                complete, why = await self._check(job, rec, fresh, decision.text)
+                if complete:
                     s.history.append(f"(finished: {said})")
                     raise _End("turn_complete", stop_reason="end_turn", summary=said or "done")
                 rejections += 1
+                unsure = True
                 s.history.append(f"(said to be finished, but a check of the screen disagreed: {why})")
                 if rejections >= cfg.verify_rejections:
                     raise _End("turn_error", detail=f"claimed: {said}",
@@ -727,16 +1048,23 @@ class CuaRunnerBackend:
 
             action: Action = decision.action
             self._remember_typed(s, action.text)
-            verdict = classify(action, obs.elements, decision.risk, kinds)
+            declared = decision.risk
+            verdict = classify(action, obs.elements, declared, kinds)
+            key = _key(action, verdict.target, verdict.end)
+            if tightened is not None and declared != "commit" and _operation(action, obs.elements) == tightened:
+                # The fast model's answer to this frame was this very operation, and it was a commit. A commit
+                # can only be added, whoever says so: the main model's "normal" does not take the question to
+                # the user away.
+                declared = "commit"
+                verdict = classify(action, obs.elements, declared, kinds)
             what = _what(action, verdict.target, verdict.end)
             note = _scrub(decision.note, s.typed)
-            key = _key(action, verdict.target, verdict.end)
             seen = (key, hashlib.sha1(obs.image).hexdigest())
             same = same + 1 if seen == last else 1
             last = seen
             rec = self._record(kind=action.kind,
                                target=element_label(verdict.target) if verdict.target is not None else None,
-                               note=note, risk=verdict.cls, calls=[call], result="unfinished", **took)
+                               note=note, risk=verdict.cls, calls=calls, result="unfinished", **took, **said_so)
             if action.text:
                 rec["text_len"] = len(action.text)
             if action.kind == "scroll":
@@ -757,8 +1085,13 @@ class CuaRunnerBackend:
                 rec["result"] = "not_approved"
                 await self._approve(job, _asked(action, what, obs), key, verdict)
                 rec["result"] = "unfinished"
-                fresh = await self._look(job)
-                aimed = _reaim(action, obs, fresh, decision.risk, verdict, kinds)
+                fresh = await self._again(job, rec)
+                if fresh is None:
+                    s.history.append(f"(approved, but the user took the computer over before it was done, so "
+                                     f"nothing was done: {what})")
+                    rec["result"] = "approval_paused"
+                    continue
+                aimed = _reaim(action, obs, fresh, declared, verdict, kinds)
                 if aimed is None:
                     s.history.append(f"(approved, but the screen changed before it was done, so nothing was done: "
                                      f"{what})")
@@ -771,14 +1104,16 @@ class CuaRunnerBackend:
             began = time.monotonic()
             result = await self._dispatch(job, action, obs, note, what, commit_key)
             rec["act_ms"] = _ms(time.monotonic() - began)
+            sent_on, prior = obs, key
             if result.code == STALE_FRAME and not result.maybe:
                 # The machine has moved on and nothing was done: look again, try once more.
-                fresh = await self._look(job)
-                aimed = _reaim(action, obs, fresh, decision.risk, verdict, kinds)
+                fresh = await self._again(job, rec)
+                aimed = _reaim(action, obs, fresh, declared, verdict, kinds) if fresh is not None else None
                 if aimed is not None and not job.cancelled:
                     began = time.monotonic()
                     result = await self._dispatch(job, aimed, fresh, note, what, commit_key)
                     rec["act_ms"] = round(rec["act_ms"] + _ms(time.monotonic() - began), 1)
+                    sent_on = fresh
             s.steps += 1
             outcome = rec["result"] = "ok" if result.ok else result.code or "error"
             seen = _plain(result.message or "", s.typed)
@@ -796,16 +1131,77 @@ class CuaRunnerBackend:
                     self._emit(job, "progress", summary=_scrub(decision.progress, s.typed))
             else:
                 error_run += 1
-                if outcome == USER_BUSY:             # not carried out: the top of the loop waits for the user
-                    self._say_paused(job)
+                if outcome == USER_BUSY:             # not carried out: the next step asks and waits for the user
+                    if promises_pause(self.computer):
+                        self._sign(job)              # (for a machine that is asked every time, the pause begins
+                    else:                            # when its status says so)
+                        self._say_paused(job)
                 s.history.append(f"{s.steps}. {what} ({note}) -> failed: {outcome}{said}")
                 self._emit(job, "activity", kind="tool", text=note, tool_status="failed")
                 if error_run >= cfg.action_errors:
                     raise _End("turn_error", error=f"the last {error_run} actions failed ({outcome})")
             if same == cfg.stuck_hint:
                 s.history.append("(the screen has not changed after this step; do not repeat it, try another way)")
-            if cfg.settle_s > 0:
-                await self._bounded(job, asyncio.sleep(cfg.settle_s))
+            if cfg.expect_done and decision.expect and not spent and result.ok and result.message is None:
+                # Carried out, and the machine had nothing to add (not "sent, effect not verified", not "only
+                # partly done"): the next frame goes to the check, not to another decision.
+                pending = (decision.expect, _scrub(decision.expect, s.typed), rec)
+            carried = await self._settle(job, rec, sent_on, result.ok)
+
+    async def _settle(self, job: _Job, rec: dict[str, Any], sent_on: Observation, sent: bool) -> Observation | None:
+        """Let the screen come to rest after an action: ``settle_s``, or less when watching shows that it has
+        (``_watch``). Returns the frame that showed it, for the next step, or None: the next step looks.
+        ``sent``: the action was carried out. One that was not leaves nothing to watch for (it may have been
+        refused because the person has the machine), and one that may have been is perhaps still under way on
+        the machine: for both the pause is the plain one."""
+        cfg = self.settings
+        if cfg.settle_s <= 0:
+            return None
+        began = time.monotonic()
+        try:
+            if cfg.settle_watch and sent:
+                return await self._watch(job, rec, sent_on, began)
+            await self._bounded(job, self._sleep(cfg.settle_s))
+            return None
+        finally:
+            rec["settle_ms"] = _ms(time.monotonic() - began)
+
+    async def _watch(self, job: _Job, rec: dict[str, Any], sent_on: Observation, began: float) -> Observation | None:
+        """Look at the screen while it settles, and hand back the frame that shows it settled: the same screen as
+        in the look before it, and not the screen the action was sent on. The second half matters: an app that is
+        slow to react shows the old screen twice, and a model that is shown it would do the action again.
+
+        The first look comes after ``settle_floor_s``, and the floor is waited again between two looks. There are
+        at most ``settle_looks`` of them, none is started once ``settle_s`` has passed, and none that is not
+        expected to be back by then, going by how long the last look of this turn took: watching must not make
+        a step longer than the pause it replaces. A machine that is asked for its status before a look is asked
+        before these looks too: a look at a locked screen is a failure there, and a pause is not. When the screen has not settled, the rest of ``settle_s`` is
+        waited and None is returned, and the next step looks as it would have. A screen that never shows the
+        same picture twice (a caret that blinks, a clock) therefore costs what it costs without watching."""
+        cfg = self.settings
+        rec.update(settle_looks=0, settled=False)
+
+        def left() -> float:
+            return cfg.settle_s - (time.monotonic() - began)
+
+        await self._bounded(job, self._sleep(min(cfg.settle_floor_s, cfg.settle_s)))
+        previous: Observation | None = None
+        while rec["settle_looks"] < cfg.settle_looks and 0 < left() >= job.look_s:
+            if not promises_pause(self.computer) and (await self._status(job, rec)).paused:
+                return None                          # the person has the machine: the next step waits for them
+            rec["settle_looks"] += 1
+            frame = await self._again(job, rec)
+            if frame is None:                        # (the same, said by the look of a machine that promised to)
+                return None
+            if previous is not None and _same_screen(previous, frame) and not _same_screen(sent_on, frame):
+                rec["settled"] = True
+                return frame
+            previous = frame
+            if left() > 0:
+                await self._bounded(job, self._sleep(min(cfg.settle_floor_s, left())))
+        if left() > 0:
+            await self._bounded(job, self._sleep(left()))
+        return None
 
     async def _dispatch(self, job: _Job, action: Action, obs: Observation, note: str, what: str,
                         commit_key: tuple[Any, ...] | None) -> ActionResult:
@@ -906,4 +1302,4 @@ class _Stream:
         self.end()
 
 
-__all__ = ["CuaRunnerBackend"]
+__all__ = ["CuaRunnerBackend", "second_model_problem"]

@@ -28,6 +28,12 @@ the decision invalid (``modifier`` for ``modifiers`` must not turn Cmd+S into th
 * ``drag`` has two ends, each given like a target (the second as ``to_element`` or ``to_x``/``to_y``). An end
   given as an element needs a box whose centre is in the screenshot, because a drag is carried out between two
   points. The two points must be at least a pixel apart.
+
+Where the loop asks for it (``expect``), every function that acts except ``wait`` also takes ``expect_done``:
+one sentence with which the model says that this action finishes the task. It is a claim like the summary of
+``done`` and is kept as ``Decision.expect``; a value that is not a sentence is left aside, the action stands.
+Where the loop does not ask for it, the argument does not exist: the older functions ignore it like any name
+they do not know, the newer three refuse it.
 """
 
 from __future__ import annotations
@@ -56,6 +62,8 @@ _ARGUMENTS = {                               # every argument name of the functi
 }
 MAX_WAIT_S = 5.0
 NOTE_CHARS = 120
+EXPECT = "expect_done"
+EXPECT_CHARS = 300
 TEXT_CHARS = 10_000    # the longest text one step may type: longer answers are a model gone wrong, not a message
 PROGRESS_CHARS = 200
 NAME_CHARS = 60
@@ -147,7 +155,9 @@ def offered(kinds: Collection[str] = BASE_KINDS) -> list[str]:
     return [by_kind[kind] for kind in ACTION_KINDS if kind in kinds] + list(ENDING)
 
 
-def tool_specs(coords: str, kinds: Collection[str] = BASE_KINDS) -> list[dict[str, Any]]:
+def tool_specs(coords: str, kinds: Collection[str] = BASE_KINDS, expect: bool = False) -> list[dict[str, Any]]:
+    """The functions for a machine with these kinds of action. ``expect``: those that act also take
+    ``expect_done``."""
     if coords == "pixel":
         x_doc, y_doc = ("pixel column in the screenshot, counted from its left edge",
                         "pixel row in the screenshot, counted from its top edge")
@@ -169,6 +179,10 @@ def tool_specs(coords: str, kinds: Collection[str] = BASE_KINDS) -> list[dict[st
                  "description": "commit when the action sends, pays, deletes, installs, submits or cannot be "
                                 "undone"},
     }
+    if expect:
+        common[EXPECT] = {"type": "string",
+                          "description": "only on the action that finishes the task: one sentence, in the user's "
+                                         "language, on what will have been done once this action has taken effect"}
 
     end = {
         "to_element": {"type": "string", "description": "index of the place to drop at in the element list"},
@@ -246,6 +260,7 @@ class Decision:
     risk: str = "normal"
     text: str = ""
     dropped: int = 0
+    expect: str | None = None            # the model's word that this action finishes the task (see ``EXPECT``)
 
 
 def number(value: Any) -> float | None:
@@ -346,9 +361,9 @@ def place_label(el: Element | None, point: tuple[float, float] | None) -> str:
 
 
 def parse_decision(tool_calls: list[Any], obs: Observation, index: dict[str, Element], coords: str,
-                   kinds: Collection[str] = BASE_KINDS) -> Decision:
+                   kinds: Collection[str] = BASE_KINDS, expect: bool = False) -> Decision:
     """The first tool call of a model answer as a decision (see the module docstring). ``kinds``: the kinds of
-    action the machine can carry out."""
+    action the machine can carry out. ``expect``: whether ``expect_done`` was offered."""
     calls = [c for c in (tool_calls or []) if isinstance(c, dict)]
     if not calls:
         return Decision("invalid", text="no tool call in the answer")
@@ -370,14 +385,15 @@ def parse_decision(tool_calls: list[Any], obs: Observation, index: dict[str, Ele
         return invalid("the tool arguments are not a JSON object")
 
     def said(action: Action, default_note: str) -> Decision:
-        risk = args.get("risk")
+        risk, expected = args.get("risk"), args.get(EXPECT) if expect else None
         return Decision(
             "action", action,
             note=one_line(args.get("note") or "", NOTE_CHARS) or default_note,
             progress=one_line(args.get("progress") or "", PROGRESS_CHARS) or None,
             # a declaration can only tighten: anything other than "normal" counts as "commit"
             risk="normal" if risk in (None, "", "normal") else "commit",
-            dropped=dropped)
+            dropped=dropped,
+            expect=(one_line(expected, EXPECT_CHARS) or None) if isinstance(expected, str) else None)
 
     if name not in ENDING and (not isinstance(name, str) or FUNCTIONS.get(name) not in kinds):
         return invalid(f"unknown tool {str(name)[:30]!r}")      # also one this machine is not offered
@@ -392,7 +408,7 @@ def parse_decision(tool_calls: list[Any], obs: Observation, index: dict[str, Ele
             return invalid(f"seconds must be between 0 and {MAX_WAIT_S:g}")
         return Decision("action", Action("wait", seconds=seconds),
                         note=one_line(args.get("note") or "", NOTE_CHARS) or "wait", dropped=dropped)
-    if name in _ARGUMENTS and (extra := sorted(set(args) - _ARGUMENTS[name])):
+    if name in _ARGUMENTS and (extra := sorted(set(args) - _ARGUMENTS[name] - ({EXPECT} if expect else set()))):
         if name == "press_key" and extra[0] in ("element", "x", "y"):
             return invalid("press_key has no target: the key goes to whatever has the keyboard focus")
         return invalid(f"unknown argument {extra[0][:30]!r} for {name}")
@@ -453,7 +469,7 @@ def parse_decision(tool_calls: list[Any], obs: Observation, index: dict[str, Ele
     return said(action, default_note)
 
 
-__all__ = ["COORDS", "DEFAULT_SCROLL", "Decision", "ENDING", "FUNCTIONS", "MAX_WAIT_S", "action_point",
+__all__ = ["COORDS", "DEFAULT_SCROLL", "Decision", "ENDING", "EXPECT", "FUNCTIONS", "MAX_WAIT_S", "action_point",
            "describe_elements", "drop_point", "element_label", "elements_at", "find_element", "index_elements",
            "led_by", "number", "offered", "one_line", "parse_decision", "place_label", "sendable", "target_label",
            "to_model_coords", "tool_specs"]

@@ -44,6 +44,12 @@ scripted one. So this adapter is narrow on purpose:
   nothing can have been sent, because the executor answers it by trying again. Nothing the driver writes for a
   person (summary, hint, message) is passed on: only codes (a refusal's ``reason``, when it is a code, among
   them) and the sentences of this module.
+* **A locked screen.** Whether the screen is locked is asked of the driver by itself (``status``). The driver
+  also refuses to read a window behind a locked screen or a display that is asleep. A machine made with
+  ``pause_in_look=True`` promises that this refusal is all that is needed: its look then raises
+  ``ComputerPaused``, and the executor does not ask for the lock state before every look. Whether the driver
+  refuses the look in every case in which it reports a lock has not been seen on a real machine, so the promise
+  is not made unless it is asked for; without it, a look that is refused for that reason ends the work.
 
 Nothing here can be tried on the machine the tests run on; it follows the driver's sources and is exercised
 against a scripted stand-in. ``probe`` is what the first connection of a real machine runs: it looks, sends no
@@ -68,7 +74,8 @@ from alicization.harness.cua import keys
 from alicization.harness.cua.actions import TEXT_CHARS, number, one_line
 from alicization.harness.cua.types import (BASE_KINDS, MAX_IMAGE_BYTES, MAX_SCROLL, NOT_FOUND, SCROLL_DIRECTIONS,
                                            SCROLL_UNITS, STALE_FRAME, UNSUPPORTED, USER_BUSY, Action, ActionResult,
-                                           ComputerError, ComputerStatus, Element, Observation, Rect)
+                                           ComputerError, ComputerPaused, ComputerStatus, Element, Observation,
+                                           Rect)
 from alicization.harness.cua.wire import (CLOSED, RPC, TIMEOUT, TOO_LARGE, WITHHELD, LinkError, McpSession,
                                           ToolReply)
 
@@ -355,10 +362,15 @@ class _Parsed:
 class DriverComputer:
     """See the module docstring. ``session`` is lent: ``close()`` leaves it open. ``offered`` is the second
     result of ``check_tools`` (without it, only the argument names every driver must have are sent, and the
-    machine clicks, types and waits). ``say`` receives one line for a person about each thing that is done."""
+    machine clicks, types and waits). ``say`` receives one line for a person about each thing that is done.
+    ``pause_in_look``: the promise that a look says when the screen is locked (see "A locked screen")."""
 
     def __init__(self, session: McpSession, app: str, *, offered: Mapping[str, Any] | None = None,
-                 say: Callable[[str], object] | None = None, dimensions: tuple[int, ...] = DIMENSIONS):
+                 say: Callable[[str], object] | None = None, dimensions: tuple[int, ...] = DIMENSIONS,
+                 pause_in_look: bool = False):
+        if not isinstance(pause_in_look, bool):
+            raise ValueError("pause_in_look must be true or false")
+        self.pause_in_look = pause_in_look
         self._session = session
         self._app = app
         self._offered = {tool: frozenset(names) for tool, names in (offered or {}).items()}
@@ -541,7 +553,8 @@ class DriverComputer:
         if code in ("window_not_found", "window_pid_mismatch"):
             raise ComputerError("the window is gone")
         if code in ("screen_locked", "display_asleep"):
-            raise ComputerError("the screen is locked")
+            # The person has the machine: a pause, where the machine promised to say so in its look.
+            raise (ComputerPaused if self.pause_in_look else ComputerError)("the screen is locked")
         if code in ("permissions_pending", "permission_denied"):
             raise ComputerError("the driver has not been given the Accessibility and Screen Recording permissions")
         raise ComputerError(f"the driver could not do it ({doing}: {code or 'no reason given'})")

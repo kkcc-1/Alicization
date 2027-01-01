@@ -9,6 +9,10 @@ The executor never touches a screen itself. Everything it knows about one comes 
 * ``status()`` says whether the person at the machine has taken over (``paused``).
 * ``close()`` releases the machine.
 
+A machine may promise that its look says so too: with ``pause_in_look`` set to ``True``, ``observe()`` raises
+``ComputerPaused`` whenever ``status()`` would say ``paused``. Such a machine is not asked for its status before
+every look (``promises_pause`` is the one place that reads the promise).
+
 Coordinates are pixels of the frame's image, with the origin at the top left. An element's ``ref`` is opaque and
 valid only for the frame it came with.
 
@@ -140,6 +144,13 @@ class ComputerError(Exception):
     its code and is reported by its type only."""
 
 
+class ComputerPaused(ComputerError):
+    """A look that could not be taken because the person has the machine (they are using it, the screen is
+    locked), and for no other reason. Raised by a machine that promises ``pause_in_look``: the executor then
+    waits for the person as it does when ``status()`` says ``paused``. From any other machine it is a
+    ``ComputerError`` like every other."""
+
+
 # How large a frame may be. A frame is looked through and sent on from the event loop that speech runs on, so a
 # machine hands over frames within these bounds (a screenshot scaled for a model is far below them); a larger one
 # ends the turn instead of being worked on.
@@ -174,6 +185,12 @@ class Computer(Protocol):
     async def close(self) -> None: ...
 
 
+def promises_pause(machine: Any) -> bool:
+    """Whether ``machine`` promises that a look of it raises ``ComputerPaused`` whenever its status would say
+    ``paused``: its ``pause_in_look`` is ``True`` and nothing else (a promise is not read out of a 1 or a word)."""
+    return getattr(machine, "pause_in_look", None) is True
+
+
 def kinds_of(machine: Any) -> frozenset[str]:
     """The kinds of action ``machine`` can carry out: what its ``kinds`` says, as far as the executor knows the
     names; click, type and wait when it says nothing; none when it says none, or something that cannot be read
@@ -186,7 +203,7 @@ def kinds_of(machine: Any) -> frozenset[str]:
     return frozenset(kind for kind in declared if isinstance(kind, str) and kind in ACTION_KINDS)
 
 
-__all__ = ["ACTION_KINDS", "Action", "ActionResult", "BASE_KINDS", "Computer", "ComputerError", "ComputerStatus",
-           "Element", "MAX_ELEMENTS", "MAX_FRAME_TEXT", "MAX_IMAGE_BYTES", "MAX_SCROLL", "NOT_FOUND", "Observation",
-           "Rect", "SCROLL_DIRECTIONS", "SCROLL_UNITS", "STALE_FRAME", "UNSUPPORTED", "USER_BUSY",
-           "frame_too_large", "kinds_of"]
+__all__ = ["ACTION_KINDS", "Action", "ActionResult", "BASE_KINDS", "Computer", "ComputerError", "ComputerPaused",
+           "ComputerStatus", "Element", "MAX_ELEMENTS", "MAX_FRAME_TEXT", "MAX_IMAGE_BYTES", "MAX_SCROLL",
+           "NOT_FOUND", "Observation", "Rect", "SCROLL_DIRECTIONS", "SCROLL_UNITS", "STALE_FRAME", "UNSUPPORTED",
+           "USER_BUSY", "frame_too_large", "kinds_of", "promises_pause"]

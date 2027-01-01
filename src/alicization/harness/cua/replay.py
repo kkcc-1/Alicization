@@ -26,6 +26,10 @@ action decided on an older frame is refused (``stale_frame``), an element refere
 and a paused machine refuses to act (``user_busy``). Whether the scenario's goal was reached (``goal_reached``) is
 read off the state, never off what a model said.
 
+A machine made with ``pause_in_look=True`` promises that its look says when it is paused: ``observe`` then raises
+``ComputerPaused`` for as long as ``paused`` is set, and the executor does not ask for its status before every
+look. Without it a paused machine can still be looked at, and says that it is paused only in its status.
+
 ``goto`` and ``inject`` are for tests: they change the screen behind the executor's back and make the next actions
 fail with a given code.
 """
@@ -41,8 +45,8 @@ from alicization.harness.cua.actions import (action_point, drop_point, elements_
                                              sendable)
 from alicization.harness.cua.keys import KEYS, MODIFIERS, ordered
 from alicization.harness.cua.types import (ACTION_KINDS, MAX_IMAGE_BYTES, NOT_FOUND, SCROLL_DIRECTIONS, STALE_FRAME,
-                                           UNSUPPORTED, USER_BUSY, Action, ActionResult, ComputerStatus, Element,
-                                           Observation, Rect, frame_too_large)
+                                           UNSUPPORTED, USER_BUSY, Action, ActionResult, ComputerPaused,
+                                           ComputerStatus, Element, Observation, Rect, frame_too_large)
 
 SCENARIO_FILE = "scenario.json"
 LARGEST_SCREEN = 100_000   # pixels a side: beyond any display, and beyond what coordinates are computed for
@@ -240,9 +244,13 @@ def load_scenario(source: str | os.PathLike[str] | dict[str, Any], base_dir: str
 class ReplayComputer:
     """See the module docstring."""
 
-    def __init__(self, scenario: Scenario | str | os.PathLike[str] | dict[str, Any]):
+    def __init__(self, scenario: Scenario | str | os.PathLike[str] | dict[str, Any], *,
+                 pause_in_look: bool = False):
+        if not isinstance(pause_in_look, bool):
+            raise ValueError("pause_in_look must be true or false")
         self.scenario = scenario if isinstance(scenario, Scenario) else load_scenario(scenario)
         self.kinds = frozenset(self.scenario.kinds)   # the kinds of action this machine carries out
+        self.pause_in_look = pause_in_look            # a look while paused raises ``ComputerPaused``
         self.state = self.scenario.start
         self.paused = False
         # What was carried out: kind, target id, state before ("from") and after ("to"); for a scroll its
@@ -275,6 +283,8 @@ class ReplayComputer:
 
     # ------------------------------------------------------------------ Computer
     async def observe(self) -> Observation:
+        if self.pause_in_look and self.paused:
+            raise ComputerPaused("the user is using the computer")
         st = self.scenario.states[self.state]
         self._frames += 1
         frame_id = f"{self.scenario.name}-{self._frames}"

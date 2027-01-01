@@ -36,6 +36,16 @@ What the trace never holds: screenshots, the task text, and anything that was ty
 Confirmations are answered here, since there is no user: with "deny" unless ``--auto-allow`` is given. An endpoint
 called with a key is billed by use and needs ``--allow-api-key-billing``; the key is read from the environment
 variable named by ``--api-key-env`` and is never printed.
+
+Five switches change how a step spends its time, each on its own (``docs/computer-use.md`` says what each does and
+what was measured): ``--status-with-look`` (the machine promises that its look says when the person has it, and
+is not asked first), ``--settle-watch`` (the pause after an action ends when the screen has settled),
+``--expect-done`` / ``--no-expect-done`` (an action may say that it finishes the task, and is then followed by
+the check directly), ``--cache-prefix`` (the start of every request is marked as cacheable) and ``--fast-model``
+(a second model at the same endpoint for routine steps). This command has ``--expect-done`` on and the other
+four off when nobody says otherwise. The trace says what each was set to (``switches``) and
+counts what a run cost: model calls in all and by what they were for, questions about the machine's status,
+looks, the time spent letting the screen settle, and the prompt tokens the endpoint read from its cache.
 """
 
 from __future__ import annotations
@@ -60,7 +70,7 @@ from alicization.harness.cua.actions import COORDS, one_line, sendable
 from alicization.harness.cua.driver import DriverComputer, check_tools, lacking, probe
 from alicization.harness.cua.model import TOOL_CHOICES, Profile
 from alicization.harness.cua.replay import ReplayComputer
-from alicization.harness.cua.runner import CuaRunnerBackend
+from alicization.harness.cua.runner import CuaRunnerBackend, second_model_problem
 from alicization.harness.cua.types import ACTION_KINDS
 from alicization.harness.cua.wire import LinkError, McpSession
 from alicization.harness.llm import PRESETS, LLMConfig, aclose_pooled_clients
@@ -68,6 +78,10 @@ from alicization.net_utils import provider_key
 
 TASK_BYTES = 16_000        # the longest instruction read from a file
 LIVE_SETTLE_S = 0.5        # pause after an action on a real desktop, which needs a moment to show what changed
+# Whether an action may say that it finishes the task, when nobody says either way. On: in the comparison that
+# docs/computer-use.md reports, every run with it reached its goal as often as without it, and none was called
+# finished that was not. (The executor itself has it off unless it is asked for: ``RunnerSettings.expect_done``.)
+EXPECT_DONE = True
 LINE_CHARS = 400           # one line for the terminal
 LOG_LINES = 30             # lines of one log record (a traceback, say) that are shown
 OFFERED_SHOWN = 20         # tool names of a driver that are listed when it does not offer what is needed
@@ -98,6 +112,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--task-file", help="a UTF-8 file that holds the instruction")
     p.add_argument("--settle-s", type=float, default=None,
                    help="pause after each action (default: none on a scenario, 0.5 on a desktop)")
+    p.add_argument("--settle-watch", action="store_true",
+                   help="end that pause as soon as the screen has reacted and stopped moving")
+    p.add_argument("--status-with-look", action="store_true",
+                   help="the machine says in its look when the person has it, and is not asked before every look")
+    p.add_argument("--expect-done", action=argparse.BooleanOptionalAction, default=EXPECT_DONE,
+                   help="an action may say that it finishes the task; the check then follows it directly "
+                        "(default: on)")
+    p.add_argument("--cache-prefix", action="store_true",
+                   help="mark the start of every request as cacheable (for endpoints that need the mark)")
+    p.add_argument("--fast-model", default=None, metavar="NAME",
+                   help="a second model at the same endpoint that decides routine steps (an experiment)")
     p.add_argument("--llm-preset", choices=sorted(PRESETS), help="a preset of harness/llm.py")
     p.add_argument("--base-url", help="OpenAI-compatible endpoint")
     p.add_argument("--model", help="model name at that endpoint")
@@ -137,6 +162,9 @@ def _llm(args: argparse.Namespace) -> LLMConfig:
         if not isinstance(more, dict):
             raise ValueError("--extra-body must be a JSON object")
         cfg.extra_body = {**(cfg.extra_body or {}), **more}
+    problem = second_model_problem(cfg, args.fast_model)
+    if problem:
+        raise ValueError(f"--fast-model: {problem}")
     return cfg
 
 
@@ -161,12 +189,51 @@ def _check_writable(path: str) -> None:
         raise ValueError(f"--out {path!r} cannot be written")
 
 
-def _total(calls: list[dict[str, Any]], key: str) -> float | None:
-    """The sum of a usage field over all model calls, or None when a call did not report it."""
-    values = [c["usage"].get(key) for c in calls]
-    if not calls or any(not isinstance(v, (int, float)) or isinstance(v, bool) for v in values):
+def _sum(values: list[Any]) -> float | None:
+    """The sum of what every model call reported, or None when there was no call or one of them did not say."""
+    if not values or any(not isinstance(v, (int, float)) or isinstance(v, bool) for v in values):
         return None
     return sum(values)
+
+
+def _total(calls: list[dict[str, Any]], key: str) -> float | None:
+    """The sum of a usage field over all model calls, or None when a call did not report it."""
+    return _sum([c["usage"].get(key) for c in calls])
+
+
+def _totals(steps: list[dict[str, Any]], started: float) -> dict[str, Any]:
+    """What a run cost, counted from its steps: the same way for a scenario and for a desktop. Every request to
+    the model counts, one that failed too (``model_calls_failed`` says how many did). A sum of tokens or of cost
+    is None as soon as one call did not report its part: not knowing is not zero."""
+    calls = [c for step in steps for c in step.get("calls", [])]
+    roles = sorted({c.get("role", "decide") for c in calls})
+    return {
+        "model_calls": len(calls),
+        "model_calls_by_role": {role: sum(c.get("role", "decide") == role for c in calls) for role in roles},
+        "model_calls_failed": sum("error" in c for c in calls),
+        "model_latency_ms": round(sum(c["latency_ms"] for c in calls), 1),
+        "prompt_tokens": _total(calls, "prompt_tokens"),
+        "completion_tokens": _total(calls, "completion_tokens"),
+        "cached_tokens": _sum([c.get("cached_tokens") for c in calls]),
+        "cost_usd": _total(calls, "cost"),
+        "status_calls": sum(step.get("status_asked", 0) for step in steps),
+        "looks": sum(step.get("looks", 0) for step in steps),
+        "settle_ms": round(sum(step.get("settle_ms", 0.0) for step in steps), 1),
+        "wall_s": round(time.monotonic() - started, 2),
+    }
+
+
+def _settings(args: argparse.Namespace, settle_s: float) -> RunnerSettings:
+    return RunnerSettings.from_mapping({"max_steps": args.max_steps, "max_seconds": args.max_seconds,
+                                        "settle_s": settle_s, "settle_watch": args.settle_watch,
+                                        "expect_done": args.expect_done})
+
+
+def _switches(args: argparse.Namespace, settings: RunnerSettings) -> dict[str, Any]:
+    """What the five switches of a run were set to, with the pause the second of them goes with."""
+    return {"status_with_look": args.status_with_look, "settle_watch": settings.settle_watch,
+            "settle_s": settings.settle_s, "expect_done": settings.expect_done,
+            "cache_prefix": args.cache_prefix, "fast_model": args.fast_model}
 
 
 def _usage(args: argparse.Namespace, on_stdio: bool) -> None:
@@ -252,20 +319,20 @@ def _task_from(args: argparse.Namespace) -> str:
 
 def _profile(args: argparse.Namespace) -> Profile:
     return Profile.from_mapping({"coords": args.coords, "tool_choice": args.tool_choice,
-                                 "max_elements": args.max_elements, "show_elements": not args.hide_elements})
+                                 "max_elements": args.max_elements, "show_elements": not args.hide_elements,
+                                 "cache_prefix": args.cache_prefix})
 
 
 async def run(args: argparse.Namespace, transport: Any = None) -> tuple[int, dict[str, Any]]:
-    computer = ReplayComputer(args.scenario)
+    computer = ReplayComputer(args.scenario, pause_in_look=args.status_with_look)
     given = _task(args)                              # (one that is given and empty counts as not given)
     task = given or computer.scenario.task.strip()
     if not task:
         raise ValueError("the scenario has no task of its own: give --task")
     cfg = _llm(args)
     profile = _profile(args)
-    settings = RunnerSettings.from_mapping({"max_steps": args.max_steps, "max_seconds": args.max_seconds,
-                                            "settle_s": args.settle_s or 0})
-    backend = CuaRunnerBackend(computer, cfg, profile=profile, settings=settings,
+    settings = _settings(args, args.settle_s or 0)
+    backend = CuaRunnerBackend(computer, cfg, profile=profile, settings=settings, fast_model=args.fast_model,
                                allow_api_key_billing=args.allow_api_key_billing, transport=transport)
     if cfg.api_key_env and not provider_key(cfg.api_key_env):    # now, not as the first model call's failure
         raise ValueError(f"the environment variable {cfg.api_key_env} is not set")
@@ -291,7 +358,6 @@ async def run(args: argparse.Namespace, transport: Any = None) -> tuple[int, dic
         await backend.close()
         if transport is None:                        # the shared HTTP clients of this loop, which ends with the run
             await aclose_pooled_clients()
-    calls = [c for step in backend.trace for c in step.get("calls", [])]
     trace = {
         "scenario": computer.scenario.name,
         "kinds": list(computer.scenario.kinds),
@@ -300,20 +366,19 @@ async def run(args: argparse.Namespace, transport: Any = None) -> tuple[int, dic
         "endpoint": _host(cfg.url),
         "profile": {"coords": profile.coords, "tool_choice": profile.tool_choice,
                     "show_elements": profile.show_elements},
+        "switches": _switches(args, settings),
         "steps": backend.trace,
         "confirmations": confirmations,
         "verified": last is not None and last.type == "turn_complete",
         "goal_reached": computer.goal_reached,
         "final_state": computer.state,
         "actions_carried_out": len(computer.executed),
+        # an action that moved the scripted machine nowhere: it met no transition (a wait never does)
+        "actions_without_effect": sum(done["from"] == done["to"] and done["kind"] != "wait"
+                                      for done in computer.executed),
         "summary": last.summary if last is not None else None,
         "error": last.error if last is not None else "no terminal event",
-        "model_calls": len(calls),
-        "model_latency_ms": round(sum(c["latency_ms"] for c in calls), 1),
-        "prompt_tokens": _total(calls, "prompt_tokens"),
-        "completion_tokens": _total(calls, "completion_tokens"),
-        "cost_usd": _total(calls, "cost"),
-        "wall_s": round(time.monotonic() - started, 2),
+        **_totals(backend.trace, started),
     }
     return (0 if computer.goal_reached else 1), trace
 
@@ -574,9 +639,7 @@ async def live(args: argparse.Namespace, transport: Any = None,
                                  "use: give --allow-api-key-billing to accept that")
             if not provider_key(cfg.api_key_env):
                 raise ValueError(f"the environment variable {cfg.api_key_env} is not set")
-        settings = RunnerSettings.from_mapping({
-            "max_steps": args.max_steps, "max_seconds": args.max_seconds,
-            "settle_s": LIVE_SETTLE_S if args.settle_s is None else args.settle_s})
+        settings = _settings(args, LIVE_SETTLE_S if args.settle_s is None else args.settle_s)
         plan = (task, cfg, _profile(args), settings)
     try:
         if link is None:                             # (a process of its own: its log goes the way of ``say``)
@@ -646,8 +709,8 @@ async def _work(args: argparse.Namespace, session: McpSession, offered: dict[str
             for stop_it in stops:
                 stop_it(UNSEEN)
 
-    computer = DriverComputer(session, args.app, offered=offered, say=tell)
-    backend = CuaRunnerBackend(computer, cfg, profile=profile, settings=settings,
+    computer = DriverComputer(session, args.app, offered=offered, say=tell, pause_in_look=args.status_with_look)
+    backend = CuaRunnerBackend(computer, cfg, profile=profile, settings=settings, fast_model=args.fast_model,
                                allow_api_key_billing=args.allow_api_key_billing, transport=transport)
     backend.trace = []
     started = time.monotonic()
@@ -709,7 +772,6 @@ async def _work(args: argparse.Namespace, session: McpSession, offered: dict[str
     else:
         error = last.error if last is not None else "no terminal event"
     detail = getattr(last, "detail", None) if not done else None
-    calls = [c for step in backend.trace for c in step.get("calls", [])]
     trace = {
         "mode": "driver",
         "driver": dict(session.server),
@@ -720,6 +782,7 @@ async def _work(args: argparse.Namespace, session: McpSession, offered: dict[str
         "endpoint": _host(cfg.url),
         "profile": {"coords": profile.coords, "tool_choice": profile.tool_choice,
                     "show_elements": profile.show_elements},
+        "switches": _switches(args, settings),
         "steps": backend.trace,
         "confirmations": confirmations,
         "verified": done,
@@ -728,12 +791,7 @@ async def _work(args: argparse.Namespace, session: McpSession, offered: dict[str
         "summary": last.summary if last is not None else None,
         "error": error,
         "detail": detail,
-        "model_calls": len(calls),
-        "model_latency_ms": round(sum(c["latency_ms"] for c in calls), 1),
-        "prompt_tokens": _total(calls, "prompt_tokens"),
-        "completion_tokens": _total(calls, "completion_tokens"),
-        "cost_usd": _total(calls, "cost"),
-        "wall_s": round(time.monotonic() - started, 2),
+        **_totals(backend.trace, started),
     }
     if computer.uncertain:                           # said where the person reads: such an action is not a no
         say(f"not confirmed: {computer.uncertain} action{'s' if computer.uncertain != 1 else ''} may or may not "

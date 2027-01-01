@@ -11,8 +11,10 @@ Run without GPU or network:
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import dataclasses
+import hashlib
 import io
 import json
 import os
@@ -20,6 +22,7 @@ import tempfile
 import time
 import unittest
 from typing import Any
+from unittest import mock
 
 import httpx
 
@@ -27,16 +30,19 @@ from alicization.harness.agent_host import AgentTaskHost
 from alicization.harness.backends import BackendRegistry
 from alicization.harness.backends.types import BackendAdaptor, PermissionDetails, PermissionOption
 from alicization.harness.cua import NAME, RunnerSettings
+from alicization.harness.cua.__main__ import EXPECT_DONE
 from alicization.harness.cua.__main__ import main as cli_main
 from alicization.harness.cua.actions import index_elements, offered, parse_decision, tool_specs
-from alicization.harness.cua.model import COORD_RULES, RULES, CuaModel, ModelError, Profile, rules
+from alicization.harness.cua import runner as runner_module
+from alicization.harness.cua.model import (COORD_RULES, EXPECT_RULE, RULES, VERIFY_RULES, CuaModel, ModelError,
+                                           Profile, cached_tokens, rules)
 from alicization.harness.cua.replay import ReplayComputer, load_scenario
 from alicization.harness.cua.risk import COMMIT, NAVIGATE, OBSERVE, REFUSED, REJECTED, classify
-from alicization.harness.cua.runner import (CuaRunnerBackend, _asked, _key, _plain, _reaim, _same_target,
-                                            _Typed)
+from alicization.harness.cua.runner import (CuaRunnerBackend, _asked, _key, _plain, _reaim, _same_screen,
+                                            _same_target, _Typed)
 from alicization.harness.cua.types import (ACTION_KINDS, BASE_KINDS, NOT_FOUND, STALE_FRAME, UNSUPPORTED, USER_BUSY,
-                                           Action, ActionResult, Computer, ComputerError, ComputerStatus, Element,
-                                           Observation, Rect, kinds_of)
+                                           Action, ActionResult, Computer, ComputerError, ComputerPaused,
+                                           ComputerStatus, Element, Observation, Rect, kinds_of, promises_pause)
 from alicization.harness.llm import ChatClient
 
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "cua")
@@ -2546,6 +2552,1449 @@ class CommandTests(unittest.TestCase):
         code, trace, err = self.run_cli("settings_dark_mode", script, "--api-key-env", "CUA_TEST_KEY")
         self.assertEqual((code, script.bodies, trace["_raw"]), (2, [], "{}"))
         self.assertIn("billed by use", err)
+
+
+
+# ------------------------------------------------------------------ where a step's time goes: five switches
+FAST = "fast-model"
+WALKS = {                                            # the actions that take each fixture to its goal
+    "settings_dark_mode": [call("click", element="e3", note="open Appearance"),
+                           call("click", x=938, y=137, note="switch dark mode on")],
+    "feedback_send": [call("click", element="e2", note="open Feedback"),
+                      call("type_text", element="e4", text="The app is great", note="write it"),
+                      call("click", element="e5", note="send")],
+    "library_open_close": [call("scroll", element="e4", direction="down", note="look further down"),
+                           call("click", element="e9", note="open Walden"),
+                           call("press_key", key="escape", note="close the preview")],
+}
+# What the fixtures cost at the commit before there were any switches: model calls, questions about the machine's
+# status, looks.
+BEFORE = {"settings_dark_mode": (4, 3, 4), "feedback_send": (5, 4, 6), "library_open_close": (5, 4, 5)}
+# The rules and the functions a model was given then, by coordinates and kinds of action: the first 16 characters
+# of the SHA-256 of the rules followed by the functions as JSON with sorted keys.
+GIVEN_BEFORE = {("norm1000", BASE_KINDS): "b6331389b21b305d", ("norm1000", ACTION_KINDS): "0de79561362d9af9",
+                ("pixel", BASE_KINDS): "d03935799cf048d6", ("pixel", ACTION_KINDS): "ea74a1b89bd3c4e6"}
+
+
+def also(step: dict[str, Any], **more: Any) -> dict[str, Any]:
+    """A function call with further arguments."""
+    return call(step["function"]["name"], **{**json.loads(step["function"]["arguments"]), **more})
+
+
+def image_of(body: dict[str, Any]) -> bytes:
+    """The one screenshot of a request."""
+    parts = [p for m in body["messages"] for p in (m["content"] if isinstance(m["content"], list) else [])
+             if p.get("type") == "image_url"]
+    assert len(parts) == 1, len(parts)
+    return base64.b64decode(parts[0]["image_url"]["url"].split(",", 1)[1])
+
+
+class Counted(ReplayComputer):
+    """A scripted machine that keeps what it was asked for, in order."""
+
+    def __init__(self, *args: Any, **kw: Any):
+        super().__init__(*args, **kw)
+        self.asked: list[str] = []
+
+    async def observe(self) -> Observation:
+        self.asked.append("look")
+        return await super().observe()
+
+    async def status(self) -> ComputerStatus:
+        self.asked.append("status")
+        return await super().status()
+
+    async def act(self, actions: list[Action], frame_id: str) -> list[ActionResult]:
+        self.asked.append("act")
+        return await super().act(actions, frame_id)
+
+
+class Clock:
+    """Time that passes only when the executor waits: its clock and its way of waiting, for one test."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+        self.slept: list[float] = []
+
+    def monotonic(self) -> float:
+        return self.now
+
+    async def sleep(self, seconds: float) -> None:
+        self.slept.append(round(seconds, 6))
+        self.now += seconds
+        await asyncio.sleep(0)
+
+
+def sums(trace: list[dict[str, Any]], key: str) -> Any:
+    return sum(step.get(key, 0) for step in trace)
+
+
+class CountsTests(unittest.IsolatedAsyncioTestCase):
+    """With every switch off a turn costs what it cost before, and the trace counts all of it."""
+
+    async def test_with_every_switch_off_the_fixtures_cost_what_they_did(self):
+        for name, walk in WALKS.items():
+            script = Script([*walk, DONE], [YES])
+            backend, machine = make(script, Counted(os.path.join(FIXTURES, name)))
+            backend.trace = []
+            _, events = await turn(backend, text=machine.scenario.task, answer="allow")
+            await backend.close()
+            self.assertEqual((events[-1].type, machine.goal_reached), ("turn_complete", True), name)
+            cost = (len(script.bodies), machine.asked.count("status"), machine.asked.count("look"))
+            self.assertEqual(cost, BEFORE[name], name)
+            # ... and the trace says the same of itself
+            calls = [c for step in backend.trace for c in step["calls"]]
+            self.assertEqual((len(calls), sums(backend.trace, "status_asked"), sums(backend.trace, "looks")), cost)
+            self.assertEqual([c["role"] for c in calls], ["decide"] * (len(calls) - 1) + ["verify"])
+            self.assertEqual({(c["model"], c["cached_tokens"], "error" in c) for c in calls},
+                             {("test-model", None, False)})
+            sent = json.dumps(script.bodies)
+            for absent in ("cache_control", "expect_done"):
+                self.assertNotIn(absent, sent)
+            self.assertTrue(all(isinstance(body["messages"][0]["content"], str) for body in script.bodies))
+
+    def test_what_a_model_is_given_with_every_switch_off_is_what_it_was_given_before(self):
+        for (coords, kinds), mark in GIVEN_BEFORE.items():
+            given = rules(coords, kinds) + json.dumps(tool_specs(coords, kinds), sort_keys=True)
+            self.assertEqual(hashlib.sha256(given.encode()).hexdigest()[:16], mark, (coords, kinds))
+            self.assertEqual((rules(coords, kinds, False), tool_specs(coords, kinds, False)),
+                             (rules(coords, kinds), tool_specs(coords, kinds)))
+        self.assertEqual(hashlib.sha256(VERIFY_RULES.encode()).hexdigest()[:16], "3c6801cad043a86c")
+
+    async def test_a_request_that_failed_is_counted_with_the_kind_of_its_failure(self):
+        # the goal state is reached, and then the check fails at the endpoint
+        script = Script([OPEN, WRITE, SEND, DONE], [httpx.Response(500, text="provider-secret-body")])
+        backend, machine = make(script)
+        backend.trace = []
+        _, events = await turn(backend, answer="allow")
+        self.assertEqual((events[-1].type, machine.goal_reached), ("turn_error", True))
+        self.assertEqual(events[-1].error, "the model call failed (HTTP 500)")
+        last = backend.trace[-1]
+        self.assertEqual((last["kind"], last["verified"], [c["role"] for c in last["calls"]]),
+                         ("done", False, ["decide", "verify"]))
+        failed = last["calls"][1]
+        self.assertEqual((failed["error"], failed["usage"], failed["cached_tokens"], failed["model"]),
+                         ("HTTP 500", {}, None, "test-model"))
+        self.assertGreaterEqual(failed["latency_ms"], 0)
+        self.assertNotIn("provider-secret", json.dumps(backend.trace) + json.dumps([e.to_dict() for e in events]))
+        # a decision that fails at the endpoint leaves a step of its own, with what the look before it took
+        script = Script([OPEN, httpx.Response(429, text="slow down")])
+        backend, _ = make(script)
+        backend.trace = []
+        await turn(backend)
+        self.assertEqual([(s["kind"], [c.get("error") for c in s["calls"]]) for s in backend.trace],
+                         [("click", [None]), ("model_error", ["HTTP 429"])])
+        self.assertEqual((backend.trace[1]["looks"], backend.trace[1]["status_asked"]), (1, 1))
+
+
+    async def test_a_turn_that_ends_before_it_has_a_frame_still_says_what_it_asked(self):
+        machine = Counted(scenario())
+        machine.paused = True
+        backend, _ = make(Script([OPEN]), machine, settings={"pause_timeout_s": 0.05})
+        backend.trace = []
+        _, events = await turn(backend)
+        self.assertIn("kept using the computer", events[-1].error)
+        self.assertEqual([(s["kind"], s["looks"]) for s in backend.trace], [("no_frame", 0)])
+        self.assertEqual(backend.trace[0]["status_asked"], machine.asked.count("status"))
+        # the deadline cuts a request off: it was sent, and it is counted
+        script = Script([OPEN, stall])
+        backend, machine = make(script, Counted(scenario()), settings={"max_seconds": 0.3})
+        backend.trace = []
+        _, events = await turn(backend)
+        self.assertIn("time budget exhausted", events[-1].error)
+        self.assertEqual([(s["kind"], [c.get("error") for c in s["calls"]]) for s in backend.trace],
+                         [("click", [None]), ("unfinished", ["unfinished"])])
+        self.assertEqual((len(script.bodies), sums(backend.trace, "looks")), (2, machine.asked.count("look")))
+
+    async def test_what_is_counted_is_what_was_handed_to_the_machine(self):
+        class Unplugged(Counted):
+            async def status(self) -> ComputerStatus:
+                self.asked.append("status")
+                return ComputerStatus(connected=False)
+
+        backend, machine = make(Script([OPEN]), Unplugged(scenario()))
+        backend.trace = []
+        _, events = await turn(backend)
+        self.assertEqual(events[-1].error, "the computer is not connected")
+        self.assertEqual([(s["kind"], s["status_asked"], s["looks"]) for s in backend.trace], [("no_frame", 1, 0)])
+
+        class Slow(Counted):
+            """Its status takes what is left of the turn: the look after it is never started."""
+
+            async def status(self) -> ComputerStatus:
+                self.asked.append("status")
+                await asyncio.sleep(0.3)
+                return await ReplayComputer.status(self)
+
+        backend, machine = make(Script([OPEN]), Slow(scenario()), settings={"max_seconds": 0.1})
+        backend.trace = []
+        _, events = await turn(backend)
+        self.assertIn("time budget exhausted", events[-1].error)
+        self.assertEqual((sums(backend.trace, "status_asked"), sums(backend.trace, "looks"), machine.asked),
+                         (1, 0, ["status"]))
+
+    async def test_only_numbers_are_kept_of_what_an_endpoint_reports_as_used(self):
+        used = {"prompt_tokens": 12, "completion_tokens": 3, "cost": 0.004, "is_byok": False, "tier": "secret-a",
+                "prompt_tokens_details": {"cached_tokens": 8, "note": "secret-b", "more": {"deep": {"x": 1}}},
+                "secret-c" * 9: 1, "list": ["secret-d"], "nothing": None}
+        script = Script([reply(DONE, used)], [reply(YES, "secret-e")])
+        backend, _ = make(script)
+        backend.trace = []
+        _, events = await turn(backend)
+        self.assertEqual(events[-1].type, "turn_complete")
+        kept = [c["usage"] for c in backend.trace[0]["calls"]]
+        self.assertEqual(kept, [{"prompt_tokens": 12, "completion_tokens": 3, "cost": 0.004, "is_byok": False,
+                                 "prompt_tokens_details": {"cached_tokens": 8}}, {}])     # (and not nested deeper)
+        self.assertEqual(([c["cached_tokens"] for c in backend.trace[0]["calls"]], "secret" in json.dumps(kept)),
+                         ([8, None], False))
+
+    def test_settings_given_by_place_mean_what_they_meant(self):
+        by_place = RunnerSettings(40, 600, 120, 2, 300, 0, 1, 3, 3, 5)
+        self.assertEqual((by_place.settle_s, by_place.invalid_decisions, by_place.action_errors, by_place.stuck_hint,
+                          by_place.stuck_fail, by_place.settle_watch, by_place.expect_done), (0, 1, 3, 3, 5, False, False))
+
+
+class SwitchTests(unittest.TestCase):
+    """A switch is on or off, and a wrong one is turned down before anything is started."""
+
+    def test_a_switch_is_true_or_false_and_its_numbers_are_numbers(self):
+        on = RunnerSettings.from_mapping({"settle_watch": True, "expect_done": True, "settle_floor_s": 0.05,
+                                          "settle_looks": 2})
+        self.assertEqual((on.settle_watch, on.expect_done, on.settle_floor_s, on.settle_looks), (True, True, 0.05, 2))
+        off = RunnerSettings()
+        self.assertEqual((off.settle_watch, off.expect_done, Profile().cache_prefix), (False, False, False))
+        for bad in ({"settle_watch": 1}, {"settle_watch": "yes"}, {"settle_watch": None}, {"expect_done": 0},
+                    {"expect_done": "true"}, {"settle_floor_s": 0}, {"settle_floor_s": float("nan")},
+                    {"settle_floor_s": True}, {"settle_looks": 0}, {"settle_looks": 2.0}, {"max_steps": True}):
+            with self.assertRaises(ValueError, msg=bad):
+                RunnerSettings.from_mapping(bad)
+        self.assertTrue(Profile.from_mapping({"cache_prefix": True}).cache_prefix)
+        for bad in ("on", 1, None):
+            with self.assertRaises(ValueError, msg=bad):
+                Profile.from_mapping({"cache_prefix": bad})
+        for bad in (1, "yes", None):
+            with self.assertRaises(ValueError, msg=bad):
+                ReplayComputer(scenario(), pause_in_look=bad)
+        self.assertEqual([promises_pause(m) for m in (ReplayComputer(scenario()),
+                                                       ReplayComputer(scenario(), pause_in_look=True))], [False, True])
+
+    def test_a_second_model_is_another_model_by_name_at_the_same_endpoint(self):
+        script = Script()
+        backend, _ = make(script, fast_model=FAST)
+        self.assertEqual((backend.fast.cfg.model, backend.fast.cfg.url, backend.fast.profile),
+                         (FAST, backend.model.cfg.url, backend.model.profile))
+        self.assertIsNone(make(script)[0].fast)
+        for bad in ("", "  ", " fast-model", "test-model", 5, ["fast-model"]):
+            with self.assertRaises(ValueError, msg=bad):
+                make(script, fast_model=bad)
+        with self.assertRaises(ValueError):          # the extra body is merged over the model's name
+            CuaRunnerBackend(ReplayComputer(scenario()), {**LLM, "extra_body": {"model": "another"}},
+                             fast_model=FAST, transport=script.transport())
+        CuaRunnerBackend(ReplayComputer(scenario()), {**LLM, "extra_body": {"provider": {"order": ["x"]}}},
+                         fast_model=FAST, transport=script.transport())
+        self.assertEqual(script.bodies, [])
+
+
+class PauseInLookTests(unittest.IsolatedAsyncioTestCase):
+    """A machine that promises to say "paused" in its look is asked about the person there, and not before."""
+
+    async def test_such_a_machine_is_not_asked_for_its_status_when_nobody_is_in_the_way(self):
+        for name, walk in WALKS.items():
+            runs = []
+            for promised in (False, True):
+                script = Script([*walk, DONE], [YES])
+                backend, machine = make(script, Counted(os.path.join(FIXTURES, name), pause_in_look=promised))
+                _, events = await turn(backend, text=machine.scenario.task, answer="allow")
+                await backend.close()
+                self.assertEqual((events[-1].type, machine.goal_reached), ("turn_complete", True), name)
+                runs.append((script.bodies, machine.executed, machine.state, machine.asked))
+            (told, done, state, asked), (told_p, done_p, state_p, asked_p) = runs
+            self.assertEqual((told_p, done_p, state_p), (told, done, state), name)     # the same requests, actions
+            self.assertEqual((asked.count("status"), asked_p.count("status")), (BEFORE[name][1], 0), name)
+            self.assertEqual([a for a in asked if a != "status"], asked_p, name)
+
+    async def test_a_pause_noticed_in_a_look_is_waited_out_and_said_once(self):
+        script = Script([OPEN, call("fail", reason="enough")])
+        backend, machine = make(script, Counted(scenario(), pause_in_look=True))
+        machine.paused = True
+        asyncio.get_running_loop().call_later(0.05, setattr, machine, "paused", False)
+        _, events = await turn(backend)
+        self.assertEqual([e.summary for e in events if e.type == "progress"],
+                         ["paused: the user is using the computer"])
+        first, second = [i for i, a in enumerate(machine.asked) if a == "look"][:2]
+        self.assertEqual((first, machine.asked[second:]), (0, ["look", "act", "look"]))     # no status afterwards
+        polls = machine.asked[1:second]
+        self.assertTrue(polls and set(polls) == {"status"}, machine.asked)     # while it lasted: only the question
+        self.assertEqual(script.text_of(0).count("(paused while the user was using the computer"), 1)
+        self.assertEqual(len(machine.executed), 1)
+
+    async def test_after_an_action_the_machine_refused_for_the_user_it_is_asked_first(self):
+        script = Script([OPEN, OPEN, call("fail", reason="enough")])
+        backend, machine = make(script, Counted(scenario(), pause_in_look=True))
+        machine.inject(USER_BUSY)
+        await turn(backend)
+        self.assertEqual(machine.asked, ["look", "act", "status", "look", "act", "look"])
+        self.assertEqual(machine.state, "form")
+
+    async def test_a_machine_that_does_not_promise_is_asked_before_every_look(self):
+        for word in (None, 1, "yes"):
+            machine = Counted(scenario())
+            inner: Any = machine
+            if word is None:
+                inner = Plain(machine)               # (a machine written before there was a promise to make)
+            else:
+                machine.pause_in_look = word         # a promise is not read out of a 1 or a word
+            backend, _ = make(Script([OPEN, call("fail", reason="enough")]), inner)
+            await turn(backend)
+            self.assertEqual(machine.asked, ["status", "look", "act", "status", "look"], word)
+
+    async def test_signs_that_disagree_are_one_pause_with_one_deadline(self):
+        class Torn(Counted):
+            """Its look says that the person has it; its status says that nobody does."""
+
+            async def observe(self) -> Observation:
+                self.asked.append("look")
+                raise ComputerPaused("the screen is locked")
+
+        script = Script([OPEN])
+        backend, machine = make(script, Torn(scenario(), pause_in_look=True),
+                                settings={"pause_timeout_s": 0.15, "pause_poll_s": 0.01})
+        began = time.monotonic()
+        session, events = await turn(backend)
+        took = time.monotonic() - began
+        self.assertEqual((events[-1].type, script.bodies, machine.executed), ("turn_error", [], []))
+        self.assertIn("kept using the computer for more than 0.15 s", events[-1].error)
+        self.assertTrue(0.15 <= took < 1.5, took)    # a status that says "free" did not start the wait again
+        self.assertEqual(len([e for e in events if e.type == "progress"]), 1)
+        self.assertGreater(machine.asked.count("look"), 2)
+        self.assertNotIn("act", machine.asked)
+        self.assertEqual(list(backend._of(session).history), [])
+
+    async def test_a_machine_that_turns_out_not_to_be_connected_during_a_pause_ends_the_turn(self):
+        class Gone(ReplayComputer):
+            async def observe(self) -> Observation:
+                raise ComputerPaused("the screen is locked")
+
+            async def status(self) -> ComputerStatus:
+                return ComputerStatus(connected=False)
+
+        backend, machine = make(Script([OPEN]), Gone(scenario(), pause_in_look=True))
+        _, events = await turn(backend)
+        self.assertEqual((events[-1].type, events[-1].error), ("turn_error", "the computer is not connected"))
+
+    async def test_a_pause_between_a_yes_and_its_action_drops_the_yes(self):
+        script = Script([SEND, SEND, DONE], [YES])
+        backend, machine = make(script, Counted(scenario(), pause_in_look=True))
+        machine.goto("typed")
+        backend.trace = []
+        titles: list[str] = []
+
+        def answer(ev: Any) -> str:
+            titles.append(ev.title)
+            self.assertNotIn("act", machine.asked)   # nothing was sent before this yes, the second one too
+            if len(titles) == 1:                     # the person takes the machine as they say yes
+                machine.paused = True
+                asyncio.get_running_loop().call_later(0.05, setattr, machine, "paused", False)
+            return "allow"
+
+        _, events = await turn(backend, answer=answer)
+        self.assertEqual(events[-1].type, "turn_complete")
+        self.assertEqual(titles, ['Click "Send"', 'Click "Send"'])      # asked again, and not as a repetition
+        self.assertEqual([s["result"] for s in backend.trace[:2]], ["approval_paused", "ok"])
+        self.assertEqual([done["target"] for done in machine.executed], ["send"])
+        self.assertEqual(machine.asked.count("act"), 1)          # the one after the second yes
+        self.assertEqual([e.summary for e in events if e.type == "progress" and "paused" in e.summary],
+                         ["paused: the user is using the computer"])     # said when the look said so, and once
+        self.assertIn("the user took the computer over before it was done, so nothing was done", script.text_of(1))
+
+    async def test_a_pause_before_the_check_is_waited_out_and_the_check_looks_again(self):
+        machine = Counted(scenario(), pause_in_look=True)
+
+        async def done_as_the_user_takes_over() -> Any:
+            machine.paused = True
+            asyncio.get_running_loop().call_later(0.05, setattr, machine, "paused", False)
+            return DONE
+
+        script = Script([done_as_the_user_takes_over], [YES])
+        backend, _ = make(script, machine)
+        _, events = await turn(backend)
+        self.assertEqual((events[-1].type, len([e for e in events if e.type == "progress"])), ("turn_complete", 1))
+        self.assertEqual((machine.asked[:2], machine.asked[-1], set(machine.asked[2:-1])),
+                         (["look", "look"], "look", {"status"}))
+        self.assertIn("(paused while the user was using the computer", script.text_of(1))
+
+    async def test_a_pause_in_a_second_try_or_while_the_screen_settles_ends_that_and_nothing_else(self):
+        class Taken(Counted):
+            """The person takes the machine as it answers its first action, for a moment."""
+
+            async def act(self, actions: Any, frame_id: str) -> Any:
+                results = await super().act(actions, frame_id)
+                if self.asked.count("act") == 1:
+                    self.paused = True
+                    asyncio.get_running_loop().call_later(0.05, setattr, self, "paused", False)
+                return results
+
+        for stale, settings in ((True, {}), (False, {"settle_s": 5, "settle_floor_s": 0.005, "settle_watch": True})):
+            machine = Taken(scenario(), pause_in_look=True)
+            if stale:
+                machine.inject(STALE_FRAME)
+            script = Script([OPEN, OPEN if stale else WRITE, call("fail", reason="enough")])
+            backend, _ = make(script, machine, settings={**settings})
+            backend.trace = []
+            began = time.monotonic()
+            _, events = await turn(backend)
+            self.assertEqual((events[-1].error, len([e for e in events if e.type == "progress"])), ("enough", 1))
+            first = machine.asked[:machine.asked.index("status")]
+            self.assertEqual(first, ["look", "act", "look"], stale)      # one look after it, which said "paused"
+            if stale:                                # no second try of the first action: the model decided again
+                self.assertEqual((backend.trace[0]["result"], machine.asked.count("act"), machine.state),
+                                 (STALE_FRAME, 2, "form"))
+            else:                                    # the pause of 5 s was not sat out
+                self.assertEqual((backend.trace[0]["settled"], machine.state), (False, "typed"))
+                self.assertLess(time.monotonic() - began, 3)
+
+    async def test_without_the_promise_a_look_that_says_paused_is_a_failure_like_any_other(self):
+        class Old(ReplayComputer):
+            async def observe(self) -> Observation:
+                raise ComputerPaused("the screen is locked")
+
+        backend, machine = make(Script([OPEN]), Old(scenario()))
+        _, events = await turn(backend)
+        self.assertEqual((events[-1].type, events[-1].error),
+                         ("turn_error", "the computer failed: the screen is locked"))
+
+
+class Lagging(Counted):
+    """A machine whose screen shows what an action did only ``lag`` seconds of the clock after it."""
+
+    def __init__(self, source: Any, clock: Clock, lag: float):
+        super().__init__(source)
+        self.clock, self.lag = clock, lag
+        self.old: str | None = None
+        self.since = 0.0
+
+    def _act_one(self, action: Action, frame_id: str) -> ActionResult:
+        before = self.state
+        result = super()._act_one(action, frame_id)
+        if self.state != before:
+            self.old, self.since = before, self.clock.now
+        return result
+
+    async def observe(self) -> Observation:
+        if self.old is None or self.clock.now >= self.since + self.lag:
+            self.old = None
+            return await super().observe()
+        now, self.state = self.state, self.old       # (still the screen of before)
+        try:
+            return await super().observe()
+        finally:
+            self.state = now
+
+
+EARLY = ["status", "look"]       # a look while the screen settles, on a machine that is asked before every look
+
+
+class SettleWatchTests(unittest.IsolatedAsyncioTestCase):
+    """The pause after an action ends when the screen has reacted and stopped, and is not cut short otherwise."""
+
+    async def run_watched(self, machine: Any, clock: Clock, steps: list[Any], **settings: Any) -> Any:
+        """A turn on the test's clock, with a pause of half a second that is watched from an eighth of a second
+        on (numbers a float holds exactly)."""
+        script = Script([*steps, call("fail", reason="enough")])
+        with mock.patch.object(runner_module, "time", clock):
+            backend, _ = make(script, machine, settings={"settle_s": 0.5, "settle_floor_s": 0.125,
+                                                         "settle_watch": True, **settings})
+            backend._sleep = clock.sleep
+            backend.trace = []
+            _, events = await turn(backend, answer="allow")
+        return script, backend.trace, events
+
+    async def test_a_screen_that_has_reacted_and_stopped_ends_the_pause(self):
+        clock = Clock()
+        machine = Counted(scenario())
+        script, trace, _ = await self.run_watched(machine, clock, [OPEN], settle_s=0.4, settle_floor_s=0.1)
+        self.assertEqual((clock.slept, trace[0]["settle_ms"]), ([0.1, 0.1], 200.0))     # the floor twice: no pause
+        clock, machine = Clock(), Counted(scenario())
+        script, trace, _ = await self.run_watched(machine, clock, [OPEN])
+        self.assertEqual(clock.slept, [0.125, 0.125])
+        # two looks after the action; the second is the next step's frame: asked about the person, not looked at
+        self.assertEqual(machine.asked, ["status", "look", "act", *EARLY, *EARLY, "status"])
+        self.assertIn('"Message"', script.text_of(1))
+        self.assertEqual((trace[0]["settle_looks"], trace[0]["settled"], trace[0]["settle_ms"], trace[0]["looks"],
+                          trace[0]["status_asked"]), (2, True, 250.0, 3, 3))
+        self.assertEqual((trace[1]["looks"], trace[1]["status_asked"], trace[1]["look_ms"]), (0, 1, 0.0))
+        # a machine that says "paused" in its look is not asked anything in between
+        clock, machine = Clock(), Counted(scenario(), pause_in_look=True)
+        await self.run_watched(machine, clock, [OPEN])
+        self.assertEqual((machine.asked, clock.slept), (["look", "act", "look", "look"], [0.125, 0.125]))
+
+    async def test_a_settled_frame_serves_one_decision_and_other_looks_stay_looks(self):
+        clock = Clock()
+        machine = Counted(scenario())
+        machine.goto("form")
+        script = Script([WRITE, SEND, DONE], [YES])
+        with mock.patch.object(runner_module, "time", clock):
+            backend, _ = make(script, machine, settings={"settle_s": 0.5, "settle_floor_s": 0.125,
+                                                         "settle_watch": True})
+            backend._sleep = clock.sleep
+            _, events = await turn(backend, answer="allow")
+        self.assertEqual((events[-1].type, machine.goal_reached), ("turn_complete", True))
+        settled = [*EARLY, *EARLY, "status"]         # two looks that agree, then the question about the person
+        self.assertEqual(machine.asked, ["status", "look", "act", *settled,      # Send is decided on that frame,
+                                         "look", "act", *settled,                # approved on a look of its own,
+                                         "look"])                                # and checked on one, too
+        # a frame that was decided on once is not decided on again: after an unusable answer the step looks
+        clock, machine = Clock(), Counted(scenario())
+        await self.run_watched(machine, clock, [OPEN, []])
+        self.assertEqual(machine.asked, ["status", "look", "act", *settled, "status", "look"])
+
+    async def test_an_action_that_was_not_carried_out_is_not_watched(self):
+        class Unknown(Counted):
+            """Its first action times out: it may have been carried out, and may still be under way."""
+
+            async def act(self, actions: Any, frame_id: str) -> Any:
+                results = await super().act(actions, frame_id)
+                if self.asked.count("act") == 1:
+                    return [ActionResult(False, "no_answer", "it may or may not have happened", maybe=True)]
+                return results
+
+        for code in (USER_BUSY, NOT_FOUND, None):
+            clock = Clock()
+            machine = Unknown(scenario()) if code is None else Counted(scenario())
+            if code is not None:
+                machine.inject(code)
+            _, trace, _ = await self.run_watched(machine, clock, [OPEN])
+            self.assertEqual((clock.slept, trace[0]["settle_ms"], "settle_looks" in trace[0]), ([0.5], 500.0, False))
+            self.assertEqual(machine.asked, ["status", "look", "act", "status", "look"], code)
+
+    async def test_a_screen_that_locks_while_it_is_watched_is_a_pause_and_no_failure(self):
+        class Locks(Counted):
+            """Once it has acted the person has it for a moment. Its look fails then, as a locked screen's does,
+            and only its status says why."""
+
+            async def act(self, actions: Any, frame_id: str) -> Any:
+                results = await super().act(actions, frame_id)
+                if self.asked.count("act") == 1:
+                    self.paused = True
+                    asyncio.get_running_loop().call_later(0.05, setattr, self, "paused", False)
+                return results
+
+            async def observe(self) -> Observation:
+                if self.paused:
+                    self.asked.append("look")
+                    raise ComputerError("the screen is locked")
+                return await super().observe()
+
+        script = Script([OPEN, call("fail", reason="enough")])
+        machine = Locks(scenario())
+        backend, _ = make(script, machine, settings={"settle_s": 5, "settle_floor_s": 0.005, "settle_watch": True})
+        backend.trace = []
+        _, events = await turn(backend)
+        self.assertEqual((events[-1].error, machine.state, backend.trace[0]["settled"]), ("enough", "form", False))
+        self.assertEqual(len([e for e in events if e.type == "progress"]), 1)
+        after = machine.asked[machine.asked.index("act") + 1:]
+        self.assertEqual((set(after[:-1]), after[-1]), ({"status"}, "look"))      # no look while it was locked
+
+    async def test_with_the_switch_off_the_pause_is_the_pause(self):
+        clock = Clock()
+        machine = Counted(scenario())
+        _, trace, _ = await self.run_watched(machine, clock, [OPEN], settle_watch=False)
+        self.assertEqual((clock.slept, trace[0]["settle_ms"]), ([0.5], 500.0))
+        self.assertEqual(machine.asked, ["status", "look", "act", "status", "look"])
+        self.assertNotIn("settle_looks", trace[0])
+        clock, machine = Clock(), Counted(scenario())
+        _, trace, _ = await self.run_watched(machine, clock, [OPEN], settle_s=0)     # no pause: nothing to watch
+        self.assertEqual((clock.slept, "settle_ms" in trace[0]), ([], False))
+        self.assertEqual(machine.asked, ["status", "look", "act", "status", "look"])
+
+    def test_what_makes_two_frames_the_same_screen(self):
+        def frame(**over: Any) -> Observation:
+            base = {"frame_id": "f", "image": b"png", "mime": "image/png", "width": 100, "height": 80,
+                    "elements": (Element("r1", "button", "Save", Rect(1, 2, 30, 10)),), "app": "Notes",
+                    "title": "Untitled"}
+            return Observation(**{**base, **over})
+
+        def one(**over: Any) -> tuple[Element, ...]:
+            return (dataclasses.replace(frame().elements[0], **over),)
+
+        self.assertTrue(_same_screen(frame(), frame(frame_id="g", elements=one(ref="other"))))     # new refs
+        for changed in ({"image": b"pnh"}, {"title": "Untitled 2"}, {"app": "Mail"}, {"width": 101}, {"height": 81},
+                        {"elements": ()}, {"elements": one(name="Save as")}, {"elements": one(role="link")},
+                        {"elements": one(enabled=False)}, {"elements": one(secure=True)},
+                        {"elements": one(rect=Rect(1, 3, 30, 10))}, {"elements": one(rect=None)},
+                        {"elements": frame().elements * 2}):
+            self.assertFalse(_same_screen(frame(), frame(**changed)), changed)
+
+    async def test_a_screen_that_has_not_reacted_yet_is_waited_for_as_long_as_before(self):
+        clock = Clock()
+        machine = Lagging(scenario(), clock, lag=0.3)
+        script, trace, _ = await self.run_watched(machine, clock, [OPEN])
+        # the looks after 0.125 and 0.25 s show the old screen twice: that is not a screen that has settled
+        self.assertEqual((clock.slept, sum(clock.slept)), ([0.125] * 4, 0.5))
+        self.assertEqual((trace[0]["settle_looks"], trace[0]["settled"]), (3, False))
+        self.assertEqual(machine.asked, ["status", "look", "act", *EARLY * 3, "status", "look"])
+        shown = script.text_of(1).split("Screen now")[1]         # the model is shown what came of the action
+        self.assertIn('"Message"', shown)
+        self.assertNotIn('"Open form"', shown)
+
+    async def test_an_action_that_shows_nothing_new_costs_the_pause(self):
+        clock = Clock()
+        machine = Counted(scenario())                # a click on the search field leads nowhere
+        _, trace, _ = await self.run_watched(machine, clock, [call("click", element="e2", note="search")])
+        self.assertEqual((machine.state, len(machine.executed)), ("home", 1))
+        self.assertEqual((sum(clock.slept), trace[0]["settle_looks"], trace[0]["settled"]), (0.5, 3, False))
+        self.assertEqual(machine.asked[-2:], ["status", "look"])     # the next step looks for itself
+
+    async def test_a_screen_that_keeps_moving_is_looked_at_a_few_times_and_no_more(self):
+        class Restless(Counted):
+            async def observe(self) -> Observation:
+                obs = await super().observe()
+                return dataclasses.replace(obs, image=obs.image + bytes([self.asked.count("look") % 256]))
+
+        clock = Clock()
+        machine = Restless(scenario())
+        _, trace, _ = await self.run_watched(machine, clock, [OPEN])
+        self.assertEqual(machine.asked, ["status", "look", "act", *EARLY * 3, "status", "look"])
+        self.assertEqual((sum(clock.slept), trace[0]["settle_looks"], trace[0]["settled"]), (0.5, 3, False))
+        clock, machine = Clock(), Restless(scenario())
+        _, trace, _ = await self.run_watched(machine, clock, [OPEN], settle_looks=1)
+        self.assertEqual((machine.asked.count("look"), trace[0]["settle_looks"], clock.slept),
+                         (3, 1, [0.125, 0.125, 0.25]))
+
+    async def test_no_look_is_started_that_cannot_be_back_within_the_pause(self):
+        class Slow(Counted):
+            takes = 0.0
+
+            async def observe(self) -> Observation:
+                clock.now += self.takes
+                return await super().observe()
+
+        # (how long a look takes; the looks taken while settling; what was waited)
+        for takes, looks, slept in ((0.4375, 0, [0.125, 0.375]), (0.1875, 1, [0.125, 0.125, 0.0625]),
+                                    (0.75, 0, [0.125, 0.375])):
+            clock = Clock()
+            machine = Slow(scenario())
+            machine.takes = takes
+            _, trace, _ = await self.run_watched(machine, clock, [OPEN])
+            self.assertEqual((trace[0]["settle_looks"], clock.slept), (looks, slept), takes)
+            self.assertFalse(trace[0]["settled"])
+            self.assertEqual(machine.asked[-2:], ["status", "look"], takes)      # the next step looks, as before
+
+    async def test_a_look_that_fails_while_the_screen_settles_ends_the_turn(self):
+        class Breaks(Counted):
+            async def observe(self) -> Observation:
+                obs = await super().observe()
+                if self.asked.count("look") == 2:
+                    return await self.broken(obs)
+                return obs
+
+        class Goes(Breaks):
+            async def broken(self, obs: Observation) -> Observation:
+                raise ComputerError("the window is gone")
+
+        class Grows(Breaks):
+            async def broken(self, obs: Observation) -> Observation:
+                return dataclasses.replace(obs, image=b"x" * 2_000_001)
+
+        for kind, said in ((Goes, "the computer failed: the window is gone"), (Grows, "too large")):
+            clock = Clock()
+            machine = kind(scenario())
+            script, _, events = await self.run_watched(machine, clock, [OPEN, WRITE])
+            self.assertEqual(events[-1].type, "turn_error")
+            self.assertIn(said, events[-1].error)
+            self.assertEqual((machine.asked, len(script.bodies)), (["status", "look", "act", *EARLY], 1))
+
+    async def test_a_stop_while_the_screen_settles_ends_the_turn_and_asks_nothing_more(self):
+        class Hangs(Counted):
+            async def observe(self) -> Observation:
+                obs = await super().observe()
+                if self.asked.count("look") == 2:
+                    await asyncio.sleep(30)
+                return obs
+
+        for kind, settings in ((Counted, {"settle_s": 20, "settle_floor_s": 10}),       # during the floor
+                               (Hangs, {"settle_s": 20, "settle_floor_s": 0.01})):     # during a look
+            machine = kind(scenario())
+            backend, _ = make(Script([OPEN, WRITE]), machine, settings={"settle_watch": True, **settings})
+            session, stream, _ = await begin(backend)
+            events = await following(stream, lambda ev: ev.type == "activity")
+            await asyncio.sleep(0.05)
+            asked = list(machine.asked)
+            self.assertEqual(await backend.cancel(session), "stopping")
+            events += await following(stream, ended)
+            await asyncio.sleep(0.05)
+            self.assertEqual([e.type for e in events if ended(e)], ["turn_error"], kind)
+            self.assertEqual((events[-1].error, machine.asked, stream.queue.empty()), ("cancelled", asked, True))
+            await backend.close()
+
+    async def test_a_wait_is_the_machines_to_wait_and_settling_comes_after(self):
+        class Waits(Counted):
+            waited: list[float] = []
+
+            async def act(self, actions: list[Action], frame_id: str) -> list[ActionResult]:
+                self.waited = self.waited + [a.seconds for a in actions if a.kind == "wait"]
+                return await super().act(actions, frame_id)
+
+        clock = Clock()
+        machine = Waits(scenario())
+        _, trace, _ = await self.run_watched(machine, clock, [call("wait", seconds=2, note="let it load")])
+        self.assertEqual((machine.waited, 2.0 in clock.slept, sum(clock.slept)), ([2.0], False, 0.5))
+        self.assertEqual(machine.asked[:5], ["status", "look", "act", *EARLY])
+
+
+
+SEARCH = call("click", element="e2", note="try the search field")      # on the first screen: leads nowhere
+SECRET = call("type_text", element="e4", text="hunter2", note="fill in the password")
+
+
+def reply(item: Any, usage: Any) -> httpx.Response:
+    """What ``Script`` answers for ``item``, with another usage."""
+    if isinstance(item, dict) and "function" in item:
+        message = {"role": "assistant", "content": None, "tool_calls": [item]}
+    else:
+        message = {"role": "assistant", "content": json.dumps(item)}
+    return httpx.Response(200, json={"choices": [{"message": message, "finish_reason": "stop"}], "usage": usage})
+
+
+class TwoModels(Script):
+    """An endpoint with two models: a decision asked of the fast one is answered from a queue of its own."""
+
+    def __init__(self, fast: Any = (), decisions: Any = (), checks: Any = ()):
+        super().__init__(decisions, checks)
+        self.fast = list(fast)
+        self.asked: list[tuple[str, str]] = []
+
+    async def _handle(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        deciding = "tools" in body
+        who = {FAST: "fast", LLM["model"]: "main"}.get(body["model"], body["model"])
+        self.asked.append((who, "decide" if deciding else "check"))
+        if deciding and body["model"] == FAST:
+            self.decisions.insert(0, self.fast.pop(0) if self.fast else call("fail", reason="the fast ran out"))
+        return await super()._handle(request)
+
+
+def roles(step: dict[str, Any]) -> list[str]:
+    return [c["role"] for c in step["calls"]]
+
+
+class ExpectDoneTests(unittest.IsolatedAsyncioTestCase):
+    """An action may say that it finishes the task: the check then follows it, and is the check of always."""
+
+    async def test_the_last_action_is_followed_by_the_check_and_by_no_decision(self):
+        claim = "Everything that was asked for is done."
+        for name, walk in WALKS.items():
+            script = Script([*walk[:-1], also(walk[-1], expect_done=claim)], [YES])
+            backend, machine = make(script, Counted(os.path.join(FIXTURES, name)), settings={"expect_done": True})
+            backend.trace = []
+            _, events = await turn(backend, text=machine.scenario.task, answer="allow")
+            await backend.close()
+            self.assertEqual((events[-1].type, events[-1].summary, machine.goal_reached),
+                             ("turn_complete", claim, True), name)
+            calls, status, looks = BEFORE[name]
+            self.assertEqual((len(script.bodies), machine.asked.count("status"), machine.asked.count("look")),
+                             (calls - 1, status, looks - 1), name)
+            check = script.bodies[-1]
+            self.assertEqual((["tools" in b for b in script.bodies], script.checks),
+                             ([True] * (calls - 2) + [False], []), name)
+            # the check saw the frame that was taken after the last action, and was told what it is looking at
+            self.assertEqual(image_of(check), machine.scenario.states[machine.state].image, name)
+            self.assertEqual(machine.asked[-3:], ["act", "status", "look"], name)
+            self.assertIn(f'"{claim}"', script.text_of(-1))
+            self.assertIn("it is an expectation, not something that was seen", script.text_of(-1))
+            self.assertEqual(check["messages"][0]["content"], VERIFY_RULES)
+            last = backend.trace[-1]
+            self.assertEqual((last["expected"], last["verified"], roles(last), last["result"]),
+                             (True, True, ["decide", "verify"], "ok"), name)
+            self.assertEqual(sums(backend.trace, "looks"), looks - 1)
+            self.assertIn("expect_done", json.dumps(script.bodies[0]["tools"]))
+            self.assertTrue(script.bodies[0]["messages"][0]["content"].endswith(EXPECT_RULE))
+            if name == "feedback_send":              # the last action needed a yes: asked, approved, sent, checked
+                self.assertEqual(([e.title for e in events if asks(e)], machine.executed[-1]["target"]),
+                                 (['Click "Send"'], "send"))
+
+    async def test_an_expectation_the_check_rejects_costs_no_step_and_no_rejection(self):
+        seen: list[list[str]] = []
+        machine = Counted(scenario())
+
+        async def no() -> Any:
+            seen.append(list(machine.asked))
+            return NO
+
+        async def send() -> Any:
+            seen.append(list(machine.asked))
+            return SEND
+
+        script = Script([OPEN, also(WRITE, expect_done="The message is on its way."), send, DONE], [no, YES])
+        backend, _ = make(script, machine, settings={"expect_done": True, "max_steps": 4, "verify_rejections": 1})
+        backend.trace = []
+        _, events = await turn(backend, answer="allow")
+        self.assertEqual((events[-1].type, machine.goal_reached), ("turn_complete", True))
+        self.assertEqual(["tools" in b for b in script.bodies], [True, True, False, True, True, False])
+        # the check took its time: the step after it asks and looks like any other
+        self.assertEqual(seen[1], [*seen[0], "status", "look"])
+        self.assertIn("(this step was expected to finish the task, but a check of the screen disagreed: "
+                      "nothing was sent; call `done` when the task is finished)", script.text_of(3))
+        self.assertIn("Is it? Look at the screenshot.", script.text_of(5))       # a claim is checked as a claim
+        typed = backend.trace[1]
+        self.assertEqual((typed["kind"], typed["expected"], typed["verified"], typed["reason"], roles(typed)),
+                         ("type", True, False, "nothing was sent", ["decide", "verify"]))
+        self.assertEqual(backend.trace[2]["looks"], 2)           # its own, and the one that validates the approval
+        self.assertNotIn("expected", backend.trace[0])
+
+    async def test_one_expectation_a_turn_is_acted_on(self):
+        script = Script([also(OPEN, expect_done="The form is open."), also(WRITE, expect_done="It is written."),
+                         call("fail", reason="enough")], [NO, YES])
+        backend, machine = make(script, settings={"expect_done": True})
+        _, events = await turn(backend)
+        self.assertEqual(["tools" in b for b in script.bodies], [True, False, True, True])
+        self.assertEqual((events[-1].error, machine.state, script.checks), ("enough", "typed", [YES]))
+
+    async def test_what_was_typed_does_not_come_back_with_the_expectation(self):
+        for answer, ends in ((YES, "turn_complete"), (NO, "turn_error")):
+            script = Script([OPEN, also(WRITE, expect_done="I wrote hello world into the message.")], [answer])
+            backend, _ = make(script, settings={"expect_done": True})
+            backend.trace = []
+            session, events = await turn(backend)
+            self.assertEqual(events[-1].type, ends)
+            if answer is YES:
+                self.assertEqual(events[-1].summary, "I wrote [text] into the message.")
+            kept = json.dumps([backend.trace, [e.to_dict() for e in events], list(backend._of(session).history)])
+            self.assertNotIn("hello world", kept)
+
+    async def test_an_action_that_is_not_known_to_be_done_is_not_checked(self):
+        class Unsure(ReplayComputer):
+            async def act(self, actions: Any, frame_id: str) -> Any:
+                return [ActionResult(True, None, "sent, effect not verified") if r.ok else r
+                        for r in await super().act(actions, frame_id)]
+
+        hoped = "That is all."
+        cases: dict[str, tuple[Any, Any, str | None]] = {       # the machine, the answer, what to say to a question
+            "failed": (ReplayComputer(scenario()), also(OPEN, expect_done=hoped), None),
+            "not verified": (Unsure(scenario()), also(OPEN, expect_done=hoped), None),
+            "refused": (ReplayComputer(scenario()), also(SECRET, expect_done=hoped), None),
+            "denied": (ReplayComputer(scenario()), also(SEND, expect_done=hoped), "deny"),
+            "not the first call": (ReplayComputer(scenario()), [OPEN, also(WRITE, expect_done=hoped)], None),
+        }
+        cases["failed"][0].inject(NOT_FOUND)
+        for name in ("refused", "denied"):
+            cases[name][0].goto("typed")
+        for name, (machine, answer, word) in cases.items():
+            script = Script([answer, call("fail", reason="enough")], [YES])
+            backend, _ = make(script, machine, settings={"expect_done": True})
+            _, events = await turn(backend, answer=word)
+            self.assertEqual((script.checks, events[-1].type), ([YES], "turn_error"), name)      # no check asked
+            self.assertTrue(all("tools" in body for body in script.bodies), name)
+        self.assertEqual(cases["not the first call"][0].state, "form")        # one of the two calls was done
+
+    async def test_an_expectation_is_a_sentence_and_anything_else_is_none(self):
+        for value in ("", "   ", 5, None, ["done"], {"text": "done"}, True):
+            script = Script([also(OPEN, expect_done=value), call("fail", reason="enough")], [YES])
+            backend, machine = make(script, settings={"expect_done": True})
+            await turn(backend)
+            self.assertEqual((machine.state, script.checks, len(script.bodies)), ("form", [YES], 2), repr(value))
+        obs = await ReplayComputer(scenario()).observe()
+        index = index_elements(obs, 120)
+        long = parse_decision([also(OPEN, expect_done="x" * 900 + "\nsecond line")], obs, index, "norm1000",
+                              expect=True)
+        self.assertEqual((len(long.expect), "\n" in long.expect), (300, False))
+        self.assertIsNone(parse_decision([also(OPEN, expect_done="all done")], obs, index, "norm1000").expect)
+        waits = parse_decision([call("wait", seconds=1, expect_done="all done")], obs, index, "norm1000",
+                               expect=True)
+        self.assertEqual((waits.kind, waits.expect), ("action", None))       # waiting finishes nothing
+
+    async def test_a_check_that_cannot_be_read_is_a_no(self):
+        script = Script([also(OPEN, expect_done="The form is open."), call("fail", reason="enough")],
+                        ["maybe, who knows"])
+        backend, _ = make(script, settings={"expect_done": True})
+        backend.trace = []
+        _, events = await turn(backend)
+        self.assertEqual((events[-1].error, backend.trace[0]["verified"], len(script.bodies)), ("enough", False, 3))
+
+    async def test_with_the_switch_off_the_argument_is_what_it_was(self):
+        script = Script([also(OPEN, expect_done="The form is open."), call("fail", reason="enough")], [YES])
+        backend, machine = make(script)
+        backend.trace = []
+        _, events = await turn(backend)
+        self.assertEqual((machine.state, script.checks, events[-1].error), ("form", [YES], "enough"))
+        self.assertNotIn("expect_done", json.dumps(script.bodies[0]["tools"]) + script.bodies[0]["messages"][0]["content"])
+        obs = await ReplayComputer(scenario()).observe()
+        index = index_elements(obs, 120)
+        for name, args in (("scroll", {"element": "e1", "direction": "down"}), ("press_key", {"key": "escape"}),
+                           ("drag", {"element": "e1", "to_element": "e2"})):
+            plain = parse_decision([call(name, **args)], obs, index, "norm1000", ACTION_KINDS)
+            extra = parse_decision([call(name, **args, expect_done="all done")], obs, index, "norm1000",
+                                   ACTION_KINDS)
+            offered_it = parse_decision([call(name, **args, expect_done="all done")], obs, index, "norm1000",
+                                        ACTION_KINDS, expect=True)
+            self.assertEqual((plain.kind, extra.kind, offered_it.kind, offered_it.expect),
+                             ("action", "invalid", "action", "all done"), name)
+            self.assertIn("unknown argument 'expect_done'", extra.text)
+
+
+class CachePrefixTests(unittest.IsolatedAsyncioTestCase):
+    """The start of every request stays the same, is marked where that is asked for, and what was read from the
+    endpoint's cache is counted."""
+
+    async def test_the_start_of_a_request_is_the_same_from_step_to_step(self):
+        script = Script([OPEN, WRITE, SEND, DONE], [YES])
+        backend, _ = make(script)
+        await turn(backend, answer="allow")
+        decides = [body for body in script.bodies if "tools" in body]
+        self.assertEqual(len(decides), 4)
+        for one, two in zip(decides, decides[1:]):
+            self.assertEqual((json.dumps(one["messages"][0]), json.dumps(one["tools"])),
+                             (json.dumps(two["messages"][0]), json.dumps(two["tools"])))
+        texts = [body["messages"][1]["content"][0]["text"] for body in decides]
+        for one, two in zip(texts[1:], texts[2:]):   # (from the first step line on: it takes the place of "none yet")
+            steps = one[:one.index("Screen now")].rstrip("\n")
+            self.assertTrue(two.startswith(steps + "\n"), (steps, two))
+
+    async def test_the_mark_is_on_the_system_message_and_nowhere_else(self):
+        script = Script([OPEN, DONE], [YES])
+        backend, _ = make(script, profile=Profile(cache_prefix=True))
+        _, events = await turn(backend)
+        self.assertEqual(events[-1].type, "turn_complete")
+        wanted = [rules("norm1000", ACTION_KINDS), rules("norm1000", ACTION_KINDS), VERIFY_RULES]
+        for body, text in zip(script.bodies, wanted, strict=True):
+            self.assertEqual(body["messages"][0], {"role": "system", "content": [
+                {"type": "text", "text": text, "cache_control": {"type": "ephemeral"}}]})
+            self.assertEqual(json.dumps(body).count("cache_control"), 1)
+            self.assertEqual([part["type"] for part in body["messages"][1]["content"]], ["text", "image_url"])
+            self.assertEqual(len(body["messages"]), 2)
+
+    def test_cached_tokens_are_a_count_or_unknown(self):
+        for usage, count in (({"prompt_tokens_details": {"cached_tokens": 1200}}, 1200),
+                             ({"prompt_tokens_details": {"cached_tokens": 0}}, 0),
+                             ({"prompt_cache_hit_tokens": 64}, 64), ({"cache_read_input_tokens": 3}, 3),
+                             ({"prompt_tokens": 10}, None), ({}, None), (None, None), ("n/a", None),
+                             ({"prompt_tokens_details": {"cached_tokens": "5"}}, None),
+                             ({"prompt_tokens_details": {"cached_tokens": True}}, None),
+                             ({"prompt_tokens_details": {"cached_tokens": -1}}, None),
+                             ({"prompt_tokens_details": {"cached_tokens": 1.5}}, None),
+                             ({"prompt_tokens_details": "n/a"}, None),
+                             # the first place that has the field decides: a wrong value there is not papered over
+                             ({"prompt_tokens_details": {"cached_tokens": "5"}, "prompt_cache_hit_tokens": 9}, None)):
+            self.assertEqual(cached_tokens(usage), count, usage)
+
+    async def test_without_an_injected_transport_the_calls_go_through_the_shared_connections(self):
+        sent: list[dict[str, Any]] = []
+
+        async def post(url: str, *, headers: Any, json: Any, timeout: float) -> httpx.Response:
+            sent.append(json)
+            answer = reply(DONE if "tools" in json else YES, {"prompt_tokens": 10, "completion_tokens": 2})
+            answer.request = httpx.Request("POST", url)
+            return answer
+
+        with mock.patch("alicization.harness.llm.pooled_post", post):
+            backend = CuaRunnerBackend(ReplayComputer(scenario()), LLM,
+                                       settings=RunnerSettings.from_mapping({"settle_s": 0}))
+            _, events = await turn(backend)
+        self.assertEqual((events[-1].type, ["tools" in body for body in sent]), ("turn_complete", [True, False]))
+        with mock.patch("alicization.harness.llm.pooled_post", post):      # with one, the pool is left alone
+            script = Script([DONE], [YES])
+            await turn(make(script)[0])
+        self.assertEqual((len(sent), len(script.bodies)), (2, 2))
+
+
+class FastModelTests(unittest.IsolatedAsyncioTestCase):
+    """A second model decides the routine steps, and nothing it says gets past what guards the main model's."""
+
+    async def test_routine_steps_are_the_fast_models_and_a_commit_is_not(self):
+        script = TwoModels([OPEN, WRITE, SEND, DONE], [SEND], [YES])
+        backend = CuaRunnerBackend(ReplayComputer(scenario()),
+                                   {**LLM, "extra_body": {"provider": {"order": ["one"]}, "temperature": 0}},
+                                   settings=RunnerSettings.from_mapping({"settle_s": 0}),
+                                   transport=script.transport(), fast_model=FAST)
+        machine = backend.computer
+        backend.trace = []
+        _, events = await turn(backend, answer="allow")
+        self.assertEqual((events[-1].type, machine.goal_reached), ("turn_complete", True))
+        self.assertEqual(script.asked, [("fast", "decide"), ("fast", "decide"), ("fast", "decide"),
+                                        ("main", "decide"), ("fast", "decide"), ("main", "check")])
+        self.assertEqual([body["model"] for body in script.bodies],
+                         [FAST, FAST, FAST, "test-model", FAST, "test-model"])
+        self.assertTrue(all(body["provider"] == {"order": ["one"]} and body["temperature"] == 0
+                            for body in script.bodies))
+        self.assertEqual([(roles(s), s.get("escalated")) for s in backend.trace],
+                         [(["fast"], None), (["fast"], None), (["fast", "decide"], "commit"),
+                          (["fast", "verify"], None)])
+        self.assertEqual([c["model"] for s in backend.trace for c in s["calls"]],
+                         [FAST, FAST, FAST, "test-model", FAST, "test-model"])
+        self.assertEqual(([e.title for e in events if asks(e)], len(machine.executed)), (['Click "Send"'], 3))
+        self.assertEqual(script.text_of(4).count("-> ok"), 3)    # the discarded answer left no line
+
+    async def test_each_sign_that_a_step_is_not_routine_takes_it_to_the_main_model(self):
+        async def late() -> Any:
+            raise httpx.ReadTimeout("too slow")
+
+        enough = call("fail", reason="enough")
+        # (where it starts; the fast model's answers; the main model's; the checks; who is asked, in order; the step
+        # the sign is recorded on, and the sign; how many actions the machine carried out)
+        cases = {
+            "stalled": ("home", [SEARCH], [OPEN, enough], [], "fmfm", (1, "stalled"), 2),
+            "check_rejected": ("home", [DONE], [enough], [NO], "fcm", (1, "check_rejected"), 0),
+            "unusable": ("home", [[]], [OPEN, enough], [], "fmfm", (0, "unusable"), 1),
+            "gave_up": ("home", [call("fail", reason="cannot")], [OPEN, enough], [], "fmfm", (0, "gave_up"), 1),
+            "commit": ("typed", [SEND], [enough], [], "fm", (0, "commit"), 0),
+            "not_allowed": ("typed", [SECRET], [enough], [], "fm", (0, "not_allowed"), 0),
+            "not_navigation": ("home", [call("wait", seconds=0.01)], [OPEN, enough], [], "fmfm",
+                               (0, "not_navigation"), 1),
+            "repeat": ("form", [WRITE, WRITE], [enough], [], "ffm", (1, "repeat"), 1),
+            "call_failed": ("home", [httpx.Response(500, text="provider-secret")], [OPEN, enough], [], "fmfm",
+                            (0, "call_failed"), 1),
+            "call_failed (a timeout)": ("home", [late], [OPEN, enough], [], "fmfm", (0, "call_failed"), 1),
+            "call_failed (an answer nested too deep to read)": (
+                "home", [httpx.Response(200, content=b"[" * 100_000 + b"]" * 100_000)], [OPEN, enough], [], "fmfm",
+                (0, "call_failed"), 1),
+            # a stall is not forgotten over an answer that did nothing: the fast model is not asked again
+            "stalled (still)": ("home", [SEARCH], [[], OPEN, enough], [], "fmmfm", (2, "stalled"), 2),
+        }
+        for name, (start, fast, main, checks, order, (at, sign), done) in cases.items():
+            script = TwoModels(fast, main, checks)
+            machine = ReplayComputer(scenario())
+            machine.goto(start)
+            backend, _ = make(script, machine, settings={"invalid_decisions": 2}, fast_model=FAST)
+            backend.trace = []
+            session, events = await turn(backend)
+            self.assertEqual(events[-1].error, "enough", name)       # the turn went on, and the main model ended it
+            asked = "".join("c" if kind == "check" else who[0] for who, kind in script.asked)
+            self.assertEqual((asked, len(machine.executed)), (order, done), name)
+            self.assertEqual([step.get("escalated") for step in backend.trace][at], sign, name)
+            kept = json.dumps([backend.trace, list(backend._of(session).history)])
+            for gone in ("cannot", "hunter2", "provider-secret", *(["unusable answer"] if name == "unusable" else [])):
+                self.assertNotIn(gone, kept, name)   # what was discarded left nothing but its call and the sign
+    async def test_a_fast_call_that_failed_is_in_the_trace_with_its_kind(self):
+        async def late() -> Any:
+            raise httpx.ReadTimeout("too slow")
+
+        backend, _ = make(TwoModels([late], [call("fail", reason="enough")]), fast_model=FAST)
+        backend.trace = []
+        await turn(backend)
+        failed = backend.trace[0]["calls"][0]
+        self.assertEqual((failed["role"], failed["error"], failed["model"]), ("fast", "ReadTimeout", FAST))
+
+    async def test_what_the_fast_model_proposed_to_send_still_needs_the_users_yes(self):
+        script = TwoModels([SEND], [SEND])
+        machine = ReplayComputer(scenario())
+        machine.goto("typed")
+        backend, _ = make(script, machine, fast_model=FAST)
+        _, events = await turn(backend, answer="deny")
+        self.assertEqual((events[-1].error, machine.executed), ('the user did not allow: Click "Send"', []))
+        self.assertEqual((script.asked, len([e for e in events if asks(e)])),
+                         ([("fast", "decide"), ("main", "decide")], 1))
+
+    async def test_the_gate_answers_the_main_model_as_it_always_did(self):
+        never = call("press_key", key="q", modifiers=["cmd"], note="quit")
+        for proposal, told, how in ((SECRET, "(not done: type", "refused"),
+                                    (never, "(not done: press", "rejected")):
+            script = TwoModels([proposal], [proposal, call("fail", reason="enough")])
+            machine = ReplayComputer(scenario())
+            machine.goto("typed")
+            backend, _ = make(script, machine, fast_model=FAST)
+            backend.trace = []
+            _, events = await turn(backend)
+            self.assertEqual((machine.executed, events[-1].error), ([], "enough"))
+            self.assertEqual((backend.trace[0]["result"], backend.trace[0]["escalated"], roles(backend.trace[0])),
+                             (how, "not_allowed", ["fast", "decide"]))
+            self.assertEqual(script.text_of(3).count(told), 1, script.text_of(3))     # said once: to the main model
+
+    async def test_a_commit_declared_by_the_fast_model_stays_one(self):
+        twins = scenario()                           # a second button of the same name, somewhere else
+        twins["states"]["home"]["elements"].append(
+            {"id": "open2", "role": "button", "name": "Open form", "rect": [600, 400, 200, 50]})
+        # "Open form" is at (100, 100) and 200 by 50 on a screen of 1000 by 800: its centre in thousandths
+        at_its_centre = call("click", x=200, y=156.25, note="open the form")
+        cases = (("the same element", scenario(), OPEN, 1), ("the same place, named by a point", scenario(),
+                                                            at_its_centre, 1),
+                 ("another control", scenario(), SEARCH, 0),
+                 ("another control of the same name", twins, call("click", element="e3", note="the other one"), 0))
+        for name, screens, main, asked in cases:
+            script = TwoModels([also(OPEN, risk="commit")], [main, call("fail", reason="enough")])
+            backend, machine = make(script, ReplayComputer(screens), fast_model=FAST)
+            backend.trace = []
+            _, events = await turn(backend, answer="allow")
+            self.assertEqual(len([e for e in events if asks(e)]), asked, name)   # the same operation: the user is asked
+            self.assertEqual((len(machine.executed), backend.trace[0]["risk"]),
+                             (1, "commit" if asked else "navigate"), name)
+
+    async def test_the_step_budget_counts_every_decision_that_is_asked_for(self):
+        script = TwoModels([SEND], [SEND])
+        machine = ReplayComputer(scenario())
+        machine.goto("typed")
+        backend, _ = make(script, machine, settings={"max_steps": 1}, fast_model=FAST)
+        backend.trace = []
+        _, events = await turn(backend, answer="allow")
+        self.assertEqual((events[-1].error, machine.executed, script.asked),
+                         ("step budget exhausted (1 steps)", [], [("fast", "decide")]))
+        self.assertEqual([(s["kind"], s["escalated"], roles(s)) for s in backend.trace],
+                         [("discarded", "commit", ["fast"])])
+        script = TwoModels([OPEN, WRITE, SEND], [SEND])          # two fast decisions and one of each: four
+        backend, machine = make(script, settings={"max_steps": 4}, fast_model=FAST)
+        _, events = await turn(backend, answer="allow")
+        self.assertEqual((events[-1].error, len(machine.executed)), ("step budget exhausted (4 steps)", 3))
+
+    async def test_a_main_call_that_fails_ends_the_turn(self):
+        script = TwoModels([[]], [httpx.Response(500, text="provider-secret")])
+        backend, machine = make(script, fast_model=FAST)
+        backend.trace = []
+        _, events = await turn(backend)
+        self.assertEqual((events[-1].error, machine.executed), ("the model call failed (HTTP 500)", []))
+        self.assertEqual([(s["kind"], s["escalated"], [c.get("error") for c in s["calls"]]) for s in backend.trace],
+                         [("model_error", "unusable", [None, "HTTP 500"])])
+
+    async def test_the_same_step_on_an_unchanged_screen_still_ends_as_stuck(self):
+        script = TwoModels([call("fail", reason="cannot"), SEARCH], [SEARCH] * 9)
+        backend, machine = make(script, settings={"stuck_hint": 2, "stuck_fail": 3}, fast_model=FAST)
+        _, events = await turn(backend)
+        self.assertIn("stuck: the same step was tried 3 times", events[-1].error)
+        # the fast model was asked once; after that the screen did not change, and the main model decided
+        self.assertEqual(("".join(who[0] for who, _ in script.asked), len(machine.executed)), ("fmmm", 2))
+
+
+def all_on(script: Script, machine: ReplayComputer | None = None, **settings: Any) -> tuple[CuaRunnerBackend, Any]:
+    """An executor with every switch on: the machine says "paused" in its look, the pause after an action is
+    watched, an action may say that it finishes the task, the start of a request is marked, and a second model
+    decides what is routine."""
+    machine = machine or Counted(scenario(), pause_in_look=True)
+    return make(script, machine, settings={"settle_s": 0.02, "settle_floor_s": 0.004, "settle_watch": True,
+                                           "expect_done": True, **settings},
+                profile=Profile(cache_prefix=True), fast_model=FAST)
+
+
+class AllOnTests(unittest.IsolatedAsyncioTestCase):
+    """What a turn must never do, it does not do with every switch on either."""
+
+    async def test_the_fixtures_reach_their_goals_with_one_image_a_request(self):
+        for name, walk in WALKS.items():
+            last = also(walk[-1], expect_done="Everything that was asked for is done.")
+            commit = name == "feedback_send"         # its last action is the main model's: it needs a yes
+            script = TwoModels([*walk[:-1], last], [last] if commit else [], [YES])
+            machine = Counted(os.path.join(FIXTURES, name), pause_in_look=True)
+            backend, _ = all_on(script, machine)
+            backend.trace = []
+            _, events = await turn(backend, text=machine.scenario.task, answer="allow")
+            await backend.close()
+            self.assertEqual((events[-1].type, machine.goal_reached), ("turn_complete", True), name)
+            self.assertEqual((script.asked[-1], machine.asked.count("status"), len(machine.executed)),
+                             (("main", "check"), 0, len(walk)), name)
+            pictures = {state.image for state in machine.scenario.states.values()}
+            for body in script.bodies:               # exactly one picture, and it is a frame's own bytes
+                self.assertIn(image_of(body), pictures, name)
+                self.assertEqual(json.dumps(body).count("cache_control"), 1)
+            self.assertEqual(image_of(script.bodies[-1]), machine.scenario.states[machine.state].image)
+            self.assertEqual([len(e.title) > 0 for e in events if asks(e)], [True] * commit, name)
+
+    async def test_an_approval_is_for_one_action_on_the_screen_it_was_given_for(self):
+        # unchanged screen, new refs: carried out once
+        script = TwoModels([SEND, DONE], [SEND], [YES])
+        machine = Counted(scenario(), pause_in_look=True)
+        machine.goto("typed")
+        backend, _ = all_on(script, machine)
+        _, events = await turn(backend, answer="allow")
+        self.assertEqual((events[-1].type, [done["target"] for done in machine.executed]),
+                         ("turn_complete", ["send"]))
+        at = machine.asked.index("act")
+        self.assertEqual(machine.asked[at - 1], "look")          # nothing between the look that validated it and it
+        # the window changes while the user answers: nothing is sent under that approval
+        for elsewhere in ("home", "form"):
+            script = TwoModels([SEND, call("fail", reason="enough")], [SEND])
+            machine = Counted(scenario(), pause_in_look=True)
+            machine.goto("typed")
+            backend, _ = all_on(script, machine)
+            backend.trace = []
+            _, events = await turn(backend, answer=lambda ev, to=elsewhere: machine.goto(to) or "allow")
+            if elsewhere == "home":                  # another window: the approval is void
+                self.assertEqual((machine.executed, backend.trace[0]["result"]), ([], "approval_stale"))
+            else:                                    # the same controls: the action is the one that was approved
+                self.assertEqual(len(machine.executed), 1)
+
+    async def test_an_approval_does_not_outlive_a_window_of_another_size(self):
+        class Resized(Counted):
+            wider = 0
+
+            async def observe(self) -> Observation:
+                obs = await super().observe()
+                return dataclasses.replace(obs, width=obs.width + self.wider)
+
+        for on in (False, True):
+            script = TwoModels([SEND] if on else [], [SEND, call("fail", reason="enough")])
+            machine = Resized(scenario(), pause_in_look=on)
+            machine.goto("typed")
+            backend, _ = all_on(script, machine) if on else make(script, machine)
+            backend.trace = []
+            _, events = await turn(backend, answer=lambda ev: setattr(machine, "wider", 50) or "allow")
+            self.assertEqual((machine.executed, backend.trace[0]["result"], len([e for e in events if asks(e)])),
+                             ([], "approval_stale", 1), on)
+
+    async def test_a_refused_frame_is_tried_once_more_and_a_maybe_never(self):
+        script = TwoModels([OPEN, call("fail", reason="enough")])
+        machine = Counted(scenario(), pause_in_look=True)
+        machine.inject(STALE_FRAME)
+        backend, _ = all_on(script, machine)
+        await turn(backend)
+        self.assertEqual((machine.asked[:4], machine.state), (["look", "act", "look", "act"], "form"))
+
+        class Once(Counted):
+            first: Any = None
+
+            async def act(self, actions: Any, frame_id: str) -> Any:
+                if self.first is not None:
+                    self.asked.append("act")
+                    first, self.first = self.first, None
+                    return [first]
+                return await super().act(actions, frame_id)
+
+        script = TwoModels([SEND, SEND, call("fail", reason="enough")], [SEND, SEND])
+        machine = Once(scenario(), pause_in_look=True)
+        machine.goto("typed")
+        machine.first = ActionResult(False, STALE_FRAME, "it may or may not have happened", maybe=True)
+        backend, _ = all_on(script, machine)
+        _, events = await turn(backend, answer="allow")
+        self.assertEqual(["again" in e.title for e in events if asks(e)], [False, True])
+        self.assertEqual(machine.asked.count("act"), 2)          # once each time it was approved: no retry
+
+    async def test_what_a_machine_could_not_confirm_is_said_and_not_checked(self):
+        class Unsure(Counted):
+            async def act(self, actions: Any, frame_id: str) -> Any:
+                return [ActionResult(True, None, "sent, effect not verified") if r.ok else r
+                        for r in await super().act(actions, frame_id)]
+
+        script = TwoModels([also(OPEN, expect_done="The form is open."), [WRITE, SEND], DONE], [], [YES])
+        backend, machine = all_on(script, Unsure(scenario(), pause_in_look=True))
+        _, events = await turn(backend)
+        self.assertEqual((events[-1].type, script.asked.count(("main", "check")), len(machine.executed)),
+                         ("turn_complete", 1, 2))                # two function calls in one answer: one was done
+        self.assertIn("-> ok (sent, effect not verified)", script.text_of(1))
+        self.assertIn("1 more function calls in the same answer were ignored", script.text_of(2))
+
+    async def test_every_budget_still_ends_the_turn_that_runs_into_it(self):
+        cases = {
+            "step budget exhausted (2 steps)": ({"max_steps": 2}, [OPEN, WRITE, SEND], [SEND], [], None),
+            "time budget exhausted (0.2 s)": ({"max_seconds": 0.2}, [stall], [], [], None),
+            "the last 2 actions failed (boom)": ({"action_errors": 2}, [OPEN], [OPEN] * 5, [], "boom"),
+            "stuck: the same step was tried 3 times": ({"stuck_hint": 2, "stuck_fail": 3}, [SEARCH],
+                                                       [SEARCH] * 5, [], None),
+            "could not confirm that the task was finished": ({"verify_rejections": 2}, [DONE], [DONE], [NO, NO],
+                                                             None),
+            "the model gave 2 unusable answers in a row": ({"invalid_decisions": 2}, [[], []], [[], []], [], None),
+        }
+        for error, (settings, fast, main, checks, inject) in cases.items():
+            script = TwoModels(fast, main, checks)
+            backend, machine = all_on(script, **settings)
+            if inject:
+                machine.inject(inject, 9)
+            _, events = await turn(backend, answer="allow")
+            self.assertEqual(events[-1].type, "turn_error", error)
+            self.assertIn(error, events[-1].error)
+            await backend.close()
+
+    async def test_a_machine_is_never_looked_at_while_it_acts(self):
+        class Busy(Counted):
+            acting = False
+            overlaps = 0
+
+            async def observe(self) -> Observation:
+                self.overlaps += self.acting
+                return await super().observe()
+
+            async def act(self, actions: Any, frame_id: str) -> Any:
+                self.acting = True
+                try:
+                    await asyncio.sleep(0.01)
+                    return await super().act(actions, frame_id)
+                finally:
+                    self.acting = False
+
+        script = TwoModels([OPEN, WRITE, SEND, DONE], [SEND], [YES])
+        backend, machine = all_on(script, Busy(scenario(), pause_in_look=True))
+        _, events = await turn(backend, answer="allow")
+        self.assertEqual((events[-1].type, machine.overlaps, machine.goal_reached), ("turn_complete", 0, True))
+        self.assertGreater(machine.asked.count("look"), 5)       # (the looks of settling among them)
+
+    async def test_a_stop_ends_the_turn_wherever_it_comes(self):
+        class Hangs(Counted):
+            """Its second look does not come back."""
+
+            async def observe(self) -> Observation:
+                obs = await super().observe()
+                if self.asked.count("look") == 2:
+                    await asyncio.sleep(30)
+                return obs
+
+        parked = TwoModels([SEND], [SEND])
+        # (what is under way when the stop comes: the machine, the settings, the endpoint, when to stop)
+        cases = {
+            "the floor of settling": (Counted, {"settle_s": 20, "settle_floor_s": 10},
+                                      TwoModels([OPEN, WRITE]), "activity"),
+            "a look while settling": (Hangs, {"settle_s": 20}, TwoModels([OPEN, WRITE]), "activity"),
+            "a fast decision": (Counted, {}, TwoModels([stall]), None),
+            "the main decision after a discarded one": (Counted, {}, TwoModels([[]], [stall]), None),
+            "a direct check": (Counted, {"settle_s": 0}, TwoModels([also(OPEN, expect_done="Open.")], [], [stall]),
+                               "activity"),
+            "a parked confirmation": (Counted, {}, parked, "permission_request"),
+        }
+        for name, (kind, settings, script, wait_for) in cases.items():
+            machine = kind(scenario(), pause_in_look=True)
+            if script is parked:
+                machine.goto("typed")
+            backend, _ = all_on(script, machine, **settings)
+            backend.trace = []
+            session, stream, _ = await begin(backend)
+            events: list[Any] = []
+            if wait_for is not None:
+                events = await following(stream, lambda ev, kind=wait_for: ev.type == kind)
+            await asyncio.sleep(0.1)
+            asked, sent = list(machine.asked), len(script.bodies)
+            self.assertEqual(await backend.cancel(session), "stopping", name)
+            events += await following(stream, ended)
+            await asyncio.sleep(0.05)
+            self.assertEqual([(e.type, e.error) for e in events if ended(e)], [("turn_error", "cancelled")], name)
+            self.assertEqual((machine.asked, len(script.bodies), stream.queue.empty()), (asked, sent, True), name)
+            # what was under way is in the trace: every request that was sent, every look that was asked for
+            calls = [c for step in backend.trace for c in step.get("calls", [])]
+            self.assertEqual((len(calls), sums(backend.trace, "looks"), sums(backend.trace, "status_asked")),
+                             (sent, asked.count("look"), asked.count("status")), name)
+            if "decision" in name or "check" in name:
+                self.assertEqual((calls[-1]["error"], calls[-1]["usage"], calls[-1]["cached_tokens"]),
+                                 ("unfinished", {}, None), name)
+            await stream.aclose()
+            await backend.close()
+
+
+
+class SwitchCommandTests(unittest.TestCase):
+    """The command's switches, and the account a trace gives of a run."""
+
+    run_cli = CommandTests.run_cli
+
+    def test_the_trace_says_what_the_switches_were(self):
+        script = [call("fail", reason="nothing to do")]
+        # When nobody sets it: on in the command (the rule of the comparison in docs/computer-use.md gave that),
+        # off in the executor, like the other four.
+        self.assertEqual((EXPECT_DONE, RunnerSettings().expect_done, RunnerSettings().settle_watch,
+                          Profile().cache_prefix), (True, False, False, False))
+        _, trace, _ = self.run_cli("settings_dark_mode", Script(script))
+        self.assertEqual(trace["switches"], {"status_with_look": False, "settle_watch": False, "settle_s": 0,
+                                             "expect_done": EXPECT_DONE, "cache_prefix": False, "fast_model": None})
+        for flag, on in (("--expect-done", True), ("--no-expect-done", False)):
+            model = Script(script)
+            _, trace, _ = self.run_cli("settings_dark_mode", model, flag)
+            self.assertEqual((trace["switches"]["expect_done"], "expect_done" in json.dumps(model.bodies)), (on, on))
+        _, trace, _ = self.run_cli("settings_dark_mode", TwoModels([], script), "--status-with-look",
+                                   "--settle-watch", "--settle-s", "0.25", "--expect-done", "--cache-prefix",
+                                   "--fast-model", FAST)
+        self.assertEqual(trace["switches"], {"status_with_look": True, "settle_watch": True, "settle_s": 0.25,
+                                             "expect_done": True, "cache_prefix": True, "fast_model": FAST})
+
+    def test_a_switch_that_cannot_be_meant_stops_the_run_before_it_starts(self):
+        for flags, words in ((("--fast-model", ""), "--fast-model"), (("--fast-model", " "), "--fast-model"),
+                             (("--fast-model", LLM["model"]), "the fast model is the main model"),
+                             (("--fast-model", FAST, "--extra-body", '{"model": "another"}'),
+                              "the extra body must not name a model")):
+            script = Script([DONE], [YES])
+            code, trace, err = self.run_cli("settings_dark_mode", script, *flags)
+            self.assertEqual((code, script.bodies, trace["_raw"]), (2, [], "{}"), flags)
+            self.assertIn(words, err)
+        script = TwoModels([DONE], [], [YES])        # an extra body of other keys goes to both models
+        code, trace, _ = self.run_cli("settings_dark_mode", script, "--fast-model", FAST, "--extra-body",
+                                      '{"provider": {"order": ["one"], "allow_fallbacks": false}}')
+        self.assertEqual((trace["verified"], [body["model"] for body in script.bodies]),
+                         (True, [FAST, LLM["model"]]))
+        self.assertTrue(all(body["provider"] == {"order": ["one"], "allow_fallbacks": False}
+                            for body in script.bodies))
+
+    def test_the_totals_are_what_the_endpoint_and_the_machine_were_asked(self):
+        made: list[Counted] = []
+
+        class Kept(Counted):
+            def __init__(self, *args: Any, **kw: Any):
+                super().__init__(*args, **kw)
+                made.append(self)
+
+        walk = WALKS["feedback_send"]
+        last = also(walk[-1], expect_done="The feedback is sent.")
+        runs = ((Script([*walk, DONE], [YES]), (), {"decide": 4, "verify": 1}),
+                (TwoModels([*walk[:-1], last], [last], [YES]),
+                 ("--status-with-look", "--settle-watch", "--settle-s", "0.25", "--expect-done", "--cache-prefix",
+                  "--fast-model", FAST), {"decide": 1, "fast": 3, "verify": 1}))
+        for script, flags, by_role in runs:
+            with mock.patch("alicization.harness.cua.__main__.ReplayComputer", Kept):
+                code, trace, _ = self.run_cli("feedback_send", script, "--auto-allow", *flags)
+            machine = made.pop()
+            self.assertEqual((code, trace["verified"], trace["goal_reached"]), (0, True, True))
+            self.assertEqual((trace["model_calls"], trace["model_calls_by_role"], trace["model_calls_failed"]),
+                             (len(script.bodies), by_role, 0))
+            self.assertEqual((trace["status_calls"], trace["looks"]),
+                             (machine.asked.count("status"), machine.asked.count("look")))
+            self.assertEqual((trace["status_calls"] == 0, trace["settle_ms"] > 0), (bool(flags), bool(flags)))
+            self.assertEqual((trace["actions_carried_out"], trace["actions_without_effect"]), (3, 0))
+            self.assertEqual((trace["prompt_tokens"], trace["cached_tokens"]), (10 * len(script.bodies), None))
+            for leak in ("The app is great", "data:image", "iVBOR"):
+                self.assertNotIn(leak, trace["_raw"])
+        step = trace["steps"][-1]                    # the step that was sent, watched and then checked
+        self.assertEqual((step["expected"], step["verified"], step["escalated"], [c["role"] for c in step["calls"]]),
+                         (True, True, "commit", ["fast", "decide", "verify"]))
+        for key in ("status_ms", "look_ms", "act_ms", "check_look_ms", "status_asked", "looks", "settle_ms",
+                    "settle_looks", "settled"):
+            self.assertIn(key, step)
+        # the pause was watched: each screen settled at the second look, well before the quarter of a second
+        self.assertEqual([(s["settle_looks"], s["settled"]) for s in trace["steps"]], [(2, True)] * 3)
+        self.assertLess(trace["settle_ms"], 3 * 250)
+
+    def test_an_action_that_moved_nothing_is_counted(self):
+        script = Script([call("click", x=5, y=5, note="click into the corner"),
+                         call("wait", seconds=0.01, note="wait a moment"), call("fail", reason="nothing to do")])
+        _, trace, _ = self.run_cli("settings_dark_mode", script, "--auto-allow")      # (a click on nothing is asked)
+        self.assertEqual((trace["actions_carried_out"], trace["actions_without_effect"]), (2, 1))
+
+    def test_a_finished_that_is_not_the_goal_shows_as_one(self):
+        first = also(WALKS["settings_dark_mode"][0], expect_done="Dark mode is on.")
+        code, trace, _ = self.run_cli("settings_dark_mode", Script([first], [YES]), "--expect-done")
+        self.assertEqual((code, trace["verified"], trace["goal_reached"], trace["model_calls"], trace["summary"]),
+                         (1, True, False, 2, "Dark mode is on."))
+
+    def test_cached_tokens_are_summed_and_an_unknown_part_makes_the_sum_unknown(self):
+        def used(cached: int) -> dict[str, Any]:
+            return {"prompt_tokens": 900, "completion_tokens": 5, "prompt_tokens_details": {"cached_tokens": cached}}
+
+        script = Script([reply(DONE, used(800))], [reply(YES, used(40))])
+        _, trace, _ = self.run_cli("settings_dark_mode", script)
+        self.assertEqual((trace["cached_tokens"], [c["cached_tokens"] for c in trace["steps"][0]["calls"]]),
+                         (840, [800, 40]))
+        script = Script([reply(DONE, used(800))], [YES])         # the check's usage has no such count
+        _, trace, _ = self.run_cli("settings_dark_mode", script)
+        self.assertEqual((trace["cached_tokens"], [c["cached_tokens"] for c in trace["steps"][0]["calls"]]),
+                         (None, [800, None]))
+        script = Script([reply(DONE, "n/a")], [reply(YES, "n/a")])      # a usage that cannot be read
+        _, trace, _ = self.run_cli("settings_dark_mode", script)
+        self.assertEqual((trace["model_calls"], trace["prompt_tokens"], trace["completion_tokens"],
+                          trace["cached_tokens"]), (2, None, None, None))
+
+    def test_a_check_that_fails_after_the_goal_is_counted_and_is_not_a_yes(self):
+        script = Script([*WALKS["settings_dark_mode"], DONE], [httpx.Response(500, text="provider-secret-body")])
+        code, trace, _ = self.run_cli("settings_dark_mode", script)
+        self.assertEqual((code, trace["goal_reached"], trace["verified"], trace["error"]),
+                         (0, True, False, "the model call failed (HTTP 500)"))
+        self.assertEqual((trace["model_calls"], trace["model_calls_failed"], trace["model_calls_by_role"],
+                          trace["prompt_tokens"]), (4, 1, {"decide": 3, "verify": 1}, None))
+        self.assertNotIn("provider-secret", trace["_raw"])
+
+    def test_the_command_closes_the_shared_connections_it_used(self):
+        async def post(url: str, *, headers: Any, json: Any, timeout: float) -> httpx.Response:
+            answer = reply(DONE if "tools" in json else YES, {"prompt_tokens": 10, "completion_tokens": 2})
+            answer.request = httpx.Request("POST", url)
+            return answer
+
+        flags = ["--scenario", os.path.join(FIXTURES, "settings_dark_mode"), "--base-url", LLM["base_url"],
+                 "--model", LLM["model"]]
+        for transport, closed in ((None, 1), (Script([DONE], [YES]).transport(), 0)):
+            closing = mock.AsyncMock(return_value=0)
+            with tempfile.TemporaryDirectory() as tmp, \
+                    mock.patch("alicization.harness.llm.pooled_post", post), \
+                    mock.patch("alicization.harness.cua.__main__.aclose_pooled_clients", closing):
+                code = cli_main([*flags, "--out", os.path.join(tmp, "trace.json")], transport=transport)
+            self.assertEqual((code, closing.await_count), (1, closed))
 
 
 if __name__ == "__main__":
