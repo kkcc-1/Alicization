@@ -771,8 +771,9 @@ class ObserveTests(MachineCase):
         await case("not a PNG", picture(b"\x89PNG\r\n\x1a\n cut short"))
         await case("not the size", picture(png(640, 480)))
         await case("not the size", lambda r: r["structuredContent"].pop("screenshot_width"))
-        await case("larger than", lambda r: (picture(png(9000, 4))(r), r["structuredContent"].update(
-            screenshot_width=9000, screenshot_height=4)))
+        for width, height in ((9000, 4), (3000, 2000)):                     # too long a side, too many pixels
+            await case("larger than can be worked with", lambda r, w=width, h=height: (
+                picture(png(w, h))(r), r["structuredContent"].update(screenshot_width=w, screenshot_height=h)))
         await case("the screen is locked", lambda r: (r.clear(), r.update(fault("screen_locked"))))
 
     async def test_where_things_are(self):

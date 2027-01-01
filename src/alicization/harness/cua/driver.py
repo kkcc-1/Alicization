@@ -58,7 +58,8 @@ OBSERVE_TIMEOUT_S = 30.0
 ACTION_TIMEOUT_S = 30.0
 STATUS_TIMEOUT_S = 10.0
 MAX_WAIT_S = 30.0                 # the longest a ``wait`` action sleeps
-MAX_SIDE = 8192                   # the longest edge of a screenshot that is taken
+MAX_SIDE = 4096                   # the longest edge of a screenshot that is taken,
+MAX_PIXELS = 4_000_000            # and the most pixels (what is asked for stays well below both)
 MAX_ROWS = 4000                   # rows of one kind looked at in an answer
 NAME_CHARS = 200
 ROLE_CHARS = 60
@@ -451,8 +452,8 @@ class DriverComputer:
         if size != declared:
             raise ComputerError("the screenshot is not the size the driver says it is")
         width, height = size
-        if max(width, height) > MAX_SIDE:
-            raise ComputerError(f"the screenshot is larger than {MAX_SIDE} pixels on a side")
+        if max(width, height) > MAX_SIDE or width * height > MAX_PIXELS:
+            raise ComputerError(f"the screenshot is larger than can be worked with ({width} x {height} pixels)")
         window = _bounds(answer.get("window_bounds"))
 
         complete = not (answer.get("truncated") is True or answer.get("degraded") is True
