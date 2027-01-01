@@ -1,16 +1,33 @@
 """What the model may ask for, and how its answer becomes one decision.
 
-The model is given five functions: ``click``, ``type_text`` and ``wait`` act on the screen; ``done`` and ``fail``
-end the turn. One model step yields exactly one decision: the first tool call. Further calls in the same answer are
-dropped (and counted, so the loop can say so). An answer that cannot be carried out as it stands (no call, an
-unknown function, arguments that are not an object, no target or two targets, an element that is not on the list,
-a point outside the screenshot, a wait or click count out of range, a text that is empty, too long or holds control
-characters other than line breaks) is an *invalid* decision: it is never executed and never repaired by guessing.
+The model is given ``done`` and ``fail``, which end the turn, and one function for each kind of action the machine
+can carry out (``FUNCTIONS``): ``click``, ``type_text`` and ``wait`` on every machine; ``scroll``, ``press_key`` and
+``drag`` on a machine that says it has them. A function that is not offered does not exist: an answer that calls it
+names an unknown tool.
+
+One model step yields exactly one decision: the first tool call. Further calls in the same answer are dropped (and
+counted, so the loop can say so). An answer that cannot be carried out as it stands (no call, an unknown function,
+arguments that are not an object, no target or two targets, an element that is not on the list, a point outside the
+screenshot, a wait or click count out of range, a text that is empty, too long or holds control characters other
+than line breaks, an argument that is given twice) is an *invalid* decision: it is never executed and never
+repaired by guessing.
 
 A target is either ``element``, a short index (``e1``, ``e2``, ...) into the list of controls shown with the
 screenshot, or ``x``/``y``. Two coordinate conventions exist because models differ in which one they are good at:
 ``norm1000`` (x is the fraction of the width times 1000, y likewise) and ``pixel`` (pixels of the screenshot).
 Either way a decision carries pixels of the frame it was made on.
+
+The three newer functions are stricter than the older three in one way: an argument whose name is not theirs makes
+the decision invalid (``modifier`` for ``modifiers`` must not turn Cmd+S into the letter S). Beyond that:
+
+* ``scroll`` has a target, a direction, an amount of 1 to 10 (3 when left out) and a unit, lines or pages.
+* ``press_key`` has a key from the list in ``keys.py`` and modifiers out of Cmd, Alt and Shift, and no target: the
+  key goes to whatever has the keyboard focus. A letter without Cmd, and the space bar, would type a character;
+  that is what ``type_text`` is for, and here it is invalid. Whether a well-formed combination is pressed at all
+  is the gate's question (``risk.py``), not this module's.
+* ``drag`` has two ends, each given like a target (the second as ``to_element`` or ``to_x``/``to_y``). An end
+  given as an element needs a box whose centre is in the screenshot, because a drag is carried out between two
+  points. The two points must be at least a pixel apart.
 """
 
 from __future__ import annotations
@@ -18,12 +35,25 @@ from __future__ import annotations
 import json
 import math
 import unicodedata
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any
 
-from alicization.harness.cua.types import Action, Element, Observation
+from alicization.harness.cua.keys import KEYS, MODIFIERS, SAME_KEY, ordered, spoken, types_a_character
+from alicization.harness.cua.types import (ACTION_KINDS, BASE_KINDS, MAX_SCROLL, SCROLL_DIRECTIONS, SCROLL_UNITS,
+                                           Action, Element, Observation)
 
 COORDS = ("norm1000", "pixel")
+FUNCTIONS = {"click": "click", "type_text": "type", "wait": "wait",        # the model's function -> the kind of
+             "scroll": "scroll", "press_key": "key", "drag": "drag"}       # action it asks for
+ENDING = ("done", "fail")                                                  # always offered
+DEFAULT_SCROLL = 3
+_SAID = ("note", "progress", "risk")
+_ARGUMENTS = {                               # every argument name of the functions that refuse unknown ones
+    "scroll": {"element", "x", "y", "direction", "amount", "by", *_SAID},
+    "press_key": {"key", "modifiers", *_SAID},
+    "drag": {"element", "x", "y", "to_element", "to_x", "to_y", *_SAID},
+}
 MAX_WAIT_S = 5.0
 NOTE_CHARS = 120
 TEXT_CHARS = 10_000    # the longest text one step may type: longer answers are a model gone wrong, not a message
@@ -41,6 +71,14 @@ def action_point(action: Action, elements: tuple[Element, ...]) -> tuple[float, 
     if action.point is not None:
         return action.point
     el = find_element(elements, action.element)
+    return el.rect.center if el is not None and el.rect is not None else None
+
+
+def drop_point(action: Action, elements: tuple[Element, ...]) -> tuple[float, float] | None:
+    """Where a drag ends: its own point, or the centre of the element it names (None when that is unknown)."""
+    if action.to_point is not None:
+        return action.to_point
+    el = find_element(elements, action.to_element)
     return el.rect.center if el is not None and el.rect is not None else None
 
 
@@ -103,7 +141,13 @@ def describe_elements(index: dict[str, Element], obs: Observation, coords: str) 
 
 
 # ------------------------------------------------------------------ the functions offered to the model
-def tool_specs(coords: str) -> list[dict[str, Any]]:
+def offered(kinds: Collection[str] = BASE_KINDS) -> list[str]:
+    """The names of the functions a machine with these kinds of action is given, in the order they are listed."""
+    by_kind = {kind: name for name, kind in FUNCTIONS.items()}
+    return [by_kind[kind] for kind in ACTION_KINDS if kind in kinds] + list(ENDING)
+
+
+def tool_specs(coords: str, kinds: Collection[str] = BASE_KINDS) -> list[dict[str, Any]]:
     if coords == "pixel":
         x_doc, y_doc = ("pixel column in the screenshot, counted from its left edge",
                         "pixel row in the screenshot, counted from its top edge")
@@ -126,29 +170,67 @@ def tool_specs(coords: str) -> list[dict[str, Any]]:
                                 "undone"},
     }
 
+    end = {
+        "to_element": {"type": "string", "description": "index of the place to drop at in the element list"},
+        "to_x": {"type": "number", "description": x_doc},
+        "to_y": {"type": "number", "description": y_doc},
+    }
+
     def fn(name: str, description: str, properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
         return {"type": "function", "function": {
             "name": name, "description": description,
             "parameters": {"type": "object", "properties": properties, "required": required}}}
 
-    return [
-        fn("click", "Click a target on the screen: give either element or x and y.",
-           {**target, "button": {"type": "string", "enum": ["left", "right"]},
-            "count": {"type": "integer", "enum": [1, 2], "description": "2 for a double click"}, **common},
-           ["note"]),
-        fn("type_text", "Type text into a target: give either element or x and y for the field to type into.",
-           {"text": {"type": "string"}, **target,
-            "submit": {"type": "boolean", "description": "press Enter after typing"}, **common},
-           ["text", "note"]),
-        fn("wait", "Wait for the screen to change.",
-           {"seconds": {"type": "number", "minimum": 0, "maximum": MAX_WAIT_S},
-            "note": common["note"]}, ["seconds", "note"]),
-        fn("done", "The task is finished.",
-           {"summary": {"type": "string", "description": "one sentence on what was done, in the user's language"}},
-           ["summary"]),
-        fn("fail", "The task cannot be done.",
-           {"reason": {"type": "string"}}, ["reason"]),
-    ]
+    specs = {
+        "click": fn(
+            "click", "Click a target on the screen: give either element or x and y.",
+            {**target, "button": {"type": "string", "enum": ["left", "right"]},
+             "count": {"type": "integer", "enum": [1, 2], "description": "2 for a double click"}, **common},
+            ["note"]),
+        "type_text": fn(
+            "type_text", "Type text into a target: give either element or x and y for the field to type into.",
+            {"text": {"type": "string"}, **target,
+             "submit": {"type": "boolean", "description": "press Enter after typing"}, **common},
+            ["text", "note"]),
+        "wait": fn(
+            "wait", "Wait for the screen to change.",
+            {"seconds": {"type": "number", "minimum": 0, "maximum": MAX_WAIT_S},
+             "note": common["note"]}, ["seconds", "note"]),
+        "scroll": fn(
+            "scroll", "Turn the scroll wheel over a target, to bring more of a list or a page into view: give "
+                      "either element or x and y for the place the pointer is over.",
+            {**target,
+             "direction": {"type": "string", "enum": list(SCROLL_DIRECTIONS),
+                           "description": "down shows what is further down, up what is further up"},
+             "amount": {"type": "integer", "minimum": 1, "maximum": MAX_SCROLL,
+                        "description": f"how many lines or pages; {DEFAULT_SCROLL} when left out"},
+             "by": {"type": "string", "enum": list(SCROLL_UNITS), "description": "line when left out"},
+             **common},
+            ["direction", "note"]),
+        "press_key": fn(
+            "press_key", "Press one key, alone or with modifiers held. It has no target: the key goes to "
+                         "whatever has the keyboard focus in the window. Only some combinations are pressed at "
+                         "all. Text is typed with type_text, never with this.",
+            {"key": {"type": "string", "enum": list(KEYS)},
+             "modifiers": {"type": "array", "items": {"type": "string", "enum": list(MODIFIERS)},
+                           "description": "the modifiers held, each at most once; none when left out"},
+             **common},
+            ["key", "note"]),
+        "drag": fn(
+            "drag", "Press the mouse button on one place, move to another and let go: give element or x and y "
+                    "for the start, and to_element or to_x and to_y for the place to drop at.",
+            {**target, **end, **common},
+            ["note"]),
+        "done": fn(
+            "done", "The task is finished.",
+            {"summary": {"type": "string",
+                         "description": "one sentence on what was done, in the user's language"}},
+            ["summary"]),
+        "fail": fn(
+            "fail", "The task cannot be done.",
+            {"reason": {"type": "string"}}, ["reason"]),
+    }
+    return [specs[name] for name in offered(kinds)]
 
 
 # ------------------------------------------------------------------ one answer -> one decision
@@ -178,31 +260,44 @@ def number(value: Any) -> float | None:
     return result if math.isfinite(result) else None
 
 
-def _target(args: dict[str, Any], obs: Observation, index: dict[str, Element],
-            coords: str) -> tuple[str | None, tuple[float, float] | None, Element | None, str | None]:
-    """(element ref, point, the named element, what is wrong)."""
-    has_el = args.get("element") not in (None, "")
-    has_xy = args.get("x") is not None or args.get("y") is not None
+def _target(args: dict[str, Any], obs: Observation, index: dict[str, Element], coords: str,
+            to: str = "") -> tuple[str | None, tuple[float, float] | None, Element | None, str | None]:
+    """(element ref, point, the named element, what is wrong). ``to="to_"`` reads the place a drag ends at."""
+    element, kx, ky = f"{to}element", f"{to}x", f"{to}y"
+    has_el = args.get(element) not in (None, "")
+    has_xy = args.get(kx) is not None or args.get(ky) is not None
     if has_el and has_xy:
-        return None, None, None, "give either element or x and y, not both"
+        return None, None, None, f"give either {element} or {kx} and {ky}, not both"
     if has_el:
-        el = index.get(str(args["element"]).strip())
+        el = index.get(str(args[element]).strip())
         if el is None:
-            return None, None, None, f"unknown element {str(args['element'])[:20]!r}"
+            return None, None, None, f"unknown element {str(args[element])[:20]!r}"
         return el.ref, None, el, None
     if not has_xy:
-        return None, None, None, "no target: give element or x and y"
-    x, y = number(args.get("x")), number(args.get("y"))
+        return None, None, None, ("no place to drop at" if to else "no target") + f": give {element} or {kx} and {ky}"
+    x, y = number(args.get(kx)), number(args.get(ky))
     if x is None or y is None:
-        return None, None, None, "x and y must both be numbers"
+        return None, None, None, f"{kx} and {ky} must both be numbers"
     if coords == "pixel":
         if not (0 <= x < obs.width and 0 <= y < obs.height):
             return None, None, None, "the point is outside the screenshot"
         return None, (x, y), None, None
     if not (0 <= x <= 1000 and 0 <= y <= 1000):
-        return None, None, None, "x and y must be between 0 and 1000"
+        return None, None, None, f"{kx} and {ky} must be between 0 and 1000"
     px, py = min(x / 1000 * obs.width, obs.width - 1), min(y / 1000 * obs.height, obs.height - 1)
     return None, (px, py), None, None
+
+
+def _drag_point(el: Element | None, point: tuple[float, float] | None,
+                obs: Observation) -> tuple[float, float] | None:
+    """Where an end of a drag is: its point, or the centre of its element's box when that lies in the
+    screenshot; None for an element a drag cannot start or end at."""
+    if el is None:
+        return point
+    if el.rect is None or el.rect.area <= 0:
+        return None
+    x, y = el.rect.center
+    return (x, y) if 0 <= x < obs.width and 0 <= y < obs.height else None
 
 
 def element_label(el: Element) -> str:
@@ -217,8 +312,43 @@ def target_label(el: Element | None, point: tuple[float, float] | None) -> str:
     return "at ({:.0f}, {:.0f})".format(*point) if point is not None else "the screen"
 
 
-def parse_decision(tool_calls: list[Any], obs: Observation, index: dict[str, Element], coords: str) -> Decision:
-    """The first tool call of a model answer as a decision (see the module docstring)."""
+def _key(args: dict[str, Any]) -> tuple[Action | None, str]:
+    """(the key press asked for, or None; what is wrong with it)."""
+    key, held = args.get("key"), ordered(_given(args, "modifiers", []))
+    key = SAME_KEY.get(key, key) if isinstance(key, str) else key
+    if held is None:
+        return None, "modifiers must be a list of " + ", ".join(MODIFIERS) + ", each at most once"
+    if key == "space" or (isinstance(key, str) and key in KEYS and types_a_character(key, held)):
+        return None, "that would type a character: use type_text to enter text"
+    if not isinstance(key, str) or key not in KEYS:
+        return None, "key must be one of the listed names or one letter a to z; modifiers go in modifiers"
+    return Action("key", key=key, modifiers=held), ""
+
+
+class _Twice(ValueError):
+    """An object of the arguments names something twice."""
+
+
+def _once_each(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """The pairs of a JSON object as a dict. A name that comes twice is two answers to one question: taking the
+    last would be choosing for the model (and would let ``"modifiers": ["ctrl"], "modifiers": []`` through)."""
+    found = dict(pairs)
+    if len(found) != len(pairs):
+        raise _Twice
+    return found
+
+
+def place_label(el: Element | None, point: tuple[float, float] | None) -> str:
+    """An end of a drag in a few words: the element's label, or the point as ``(x, y)``."""
+    if el is not None:
+        return element_label(el)
+    return "({:.0f}, {:.0f})".format(*point) if point is not None else "the screen"
+
+
+def parse_decision(tool_calls: list[Any], obs: Observation, index: dict[str, Element], coords: str,
+                   kinds: Collection[str] = BASE_KINDS) -> Decision:
+    """The first tool call of a model answer as a decision (see the module docstring). ``kinds``: the kinds of
+    action the machine can carry out."""
     calls = [c for c in (tool_calls or []) if isinstance(c, dict)]
     if not calls:
         return Decision("invalid", text="no tool call in the answer")
@@ -231,12 +361,26 @@ def parse_decision(tool_calls: list[Any], obs: Observation, index: dict[str, Ele
     name = fn.get("name")
     raw = fn.get("arguments")
     try:
-        args = json.loads(raw) if isinstance(raw, str) else raw
+        args = json.loads(raw, object_pairs_hook=_once_each) if isinstance(raw, str) else raw
+    except _Twice:
+        return invalid("an argument is given twice: say each thing once")
     except (ValueError, RecursionError):             # not JSON, or brackets nested thousands deep
         args = None
     if not isinstance(args, dict):
         return invalid("the tool arguments are not a JSON object")
 
+    def said(action: Action, default_note: str) -> Decision:
+        risk = args.get("risk")
+        return Decision(
+            "action", action,
+            note=one_line(args.get("note") or "", NOTE_CHARS) or default_note,
+            progress=one_line(args.get("progress") or "", PROGRESS_CHARS) or None,
+            # a declaration can only tighten: anything other than "normal" counts as "commit"
+            risk="normal" if risk in (None, "", "normal") else "commit",
+            dropped=dropped)
+
+    if name not in ENDING and (not isinstance(name, str) or FUNCTIONS.get(name) not in kinds):
+        return invalid(f"unknown tool {str(name)[:30]!r}")      # also one this machine is not offered
     if name == "done":
         return Decision("done", text=one_line(args.get("summary") or "", 400), dropped=dropped)
     if name == "fail":
@@ -248,13 +392,43 @@ def parse_decision(tool_calls: list[Any], obs: Observation, index: dict[str, Ele
             return invalid(f"seconds must be between 0 and {MAX_WAIT_S:g}")
         return Decision("action", Action("wait", seconds=seconds),
                         note=one_line(args.get("note") or "", NOTE_CHARS) or "wait", dropped=dropped)
-    if name not in ("click", "type_text"):
-        return invalid(f"unknown tool {str(name)[:30]!r}")
+    if name in _ARGUMENTS and (extra := sorted(set(args) - _ARGUMENTS[name])):
+        if name == "press_key" and extra[0] in ("element", "x", "y"):
+            return invalid("press_key has no target: the key goes to whatever has the keyboard focus")
+        return invalid(f"unknown argument {extra[0][:30]!r} for {name}")
+    if name == "press_key":
+        action, wrong = _key(args)
+        if action is None:
+            return invalid(wrong)
+        return said(action, f"press {spoken(action.key, action.modifiers)}")
 
     ref, point, el, wrong = _target(args, obs, index, coords)
     if wrong:
         return invalid(wrong)
-    if name == "click":
+    if name == "scroll":
+        direction, by = args.get("direction"), _given(args, "by", "line")
+        amount = _given(args, "amount", DEFAULT_SCROLL)
+        if direction not in SCROLL_DIRECTIONS:
+            return invalid("direction must be one of " + ", ".join(SCROLL_DIRECTIONS))
+        if by not in SCROLL_UNITS:
+            return invalid("by must be line or page")
+        turns = number(amount)
+        if turns is None or turns != int(turns) or not (1 <= turns <= MAX_SCROLL):
+            return invalid(f"amount must be a whole number from 1 to {MAX_SCROLL}")
+        action = Action("scroll", element=ref, point=point, direction=direction, amount=int(turns), unit=by)
+        default_note = f"scroll {direction} " + (f"over {element_label(el)}" if el else target_label(el, point))
+    elif name == "drag":
+        to_ref, to_point, to_el, wrong = _target(args, obs, index, coords, to="to_")
+        if wrong:
+            return invalid(wrong)
+        start, stop = _drag_point(el, point, obs), _drag_point(to_el, to_point, obs)
+        if start is None or stop is None:
+            return invalid("an element a drag starts or ends at needs a place on the screenshot: give a point")
+        if abs(start[0] - stop[0]) < 1 and abs(start[1] - stop[1]) < 1:
+            return invalid("a drag needs two different places")
+        action = Action("drag", element=ref, point=point, to_element=to_ref, to_point=to_point)
+        default_note = f"drag {place_label(el, point)} to {place_label(to_el, to_point)}"
+    elif name == "click":
         button, count = _given(args, "button", "left"), _given(args, "count", 1)
         if button not in ("left", "right"):
             return invalid("button must be left or right")
@@ -277,16 +451,10 @@ def parse_decision(tool_calls: list[Any], obs: Observation, index: dict[str, Ele
             return invalid("submit must be true or false")
         action = Action("type", element=ref, point=point, text=text, submit=submit)
         default_note = f"type into {target_label(el, point)}"
-    risk = args.get("risk")
-    return Decision(
-        "action", action,
-        note=one_line(args.get("note") or "", NOTE_CHARS) or default_note,
-        progress=one_line(args.get("progress") or "", PROGRESS_CHARS) or None,
-        # a declaration can only tighten: anything other than "normal" counts as "commit"
-        risk="normal" if risk in (None, "", "normal") else "commit",
-        dropped=dropped)
+    return said(action, default_note)
 
 
-__all__ = ["COORDS", "Decision", "MAX_WAIT_S", "action_point", "describe_elements", "element_label", "elements_at",
-           "find_element", "index_elements", "led_by", "number", "one_line", "parse_decision", "sendable",
-           "target_label", "to_model_coords", "tool_specs"]
+__all__ = ["COORDS", "DEFAULT_SCROLL", "Decision", "ENDING", "FUNCTIONS", "MAX_WAIT_S", "action_point",
+           "describe_elements", "drop_point", "element_label", "elements_at", "find_element", "index_elements",
+           "led_by", "number", "offered", "one_line", "parse_decision", "place_label", "sendable", "target_label",
+           "to_model_coords", "tool_specs"]

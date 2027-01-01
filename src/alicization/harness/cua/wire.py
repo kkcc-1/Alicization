@@ -26,6 +26,7 @@ import base64
 import binascii
 import json
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -50,6 +51,7 @@ RPC = "rpc"                       # the peer answered with a JSON-RPC error
 UNREADABLE = "unreadable"         # the answer was not what the protocol says
 TOO_LARGE = "too_large"           # a record over the limit, in either direction
 UNSENDABLE = "unsendable"         # the request cannot be put on the wire
+WITHHELD = "withheld"             # the caller took the request back before it was written
 
 
 class LinkError(Exception):
@@ -294,10 +296,16 @@ class McpSession:
         return found
 
     async def call(self, tool: str, arguments: dict[str, Any] | None = None, *,
-                   timeout: float = CALL_TIMEOUT_S) -> ToolReply:
+                   timeout: float = CALL_TIMEOUT_S, unless: Callable[[], object] | None = None) -> ToolReply:
         """Call one tool. The reply may itself report a failure (``is_error``); that is the tool's answer, not a
-        :class:`LinkError`."""
-        return tool_reply(await self._request("tools/call", {"name": tool, "arguments": arguments or {}}, timeout))
+        :class:`LinkError`.
+
+        Calls go out one at a time, so a call may wait for the one before it. ``unless`` is asked at the moment
+        this call would be written, with nothing in between: when it says yes, the call is not sent
+        (``LinkError`` of kind ``WITHHELD``, ``sent`` false). That is how a caller that was told to stop while
+        its call waited keeps it back."""
+        return tool_reply(await self._request("tools/call", {"name": tool, "arguments": arguments or {}}, timeout,
+                                              unless))
 
     async def close(self) -> None:
         """End the session: stop reading, fail what waits, close the writer. Safe to call again. The writer is
@@ -334,13 +342,16 @@ class McpSession:
             await _closed(writer)
 
     # ------------------------------------------------------------------ one request
-    async def _request(self, method: str, params: dict[str, Any], timeout: float) -> dict[str, Any]:
+    async def _request(self, method: str, params: dict[str, Any], timeout: float,
+                       unless: Callable[[], object] | None = None) -> dict[str, Any]:
         sent = False
         try:
             async with asyncio.timeout(timeout):
                 async with self._call_lock:
                     if self._down is not None:
                         raise LinkError(self._down, CLOSED, sent=False)
+                    if unless is not None and unless():
+                        raise LinkError("the call was withheld by its caller", WITHHELD, sent=False)
                     self._next_id += 1
                     rid = self._next_id
                     data = self._encode({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
@@ -464,4 +475,5 @@ class McpSession:
 
 
 __all__ = ["CALL_TIMEOUT_S", "CLOSED", "LinkError", "MAX_REPLY_BYTES", "MAX_REQUEST_BYTES", "McpSession", "PROTOCOL",
-           "RPC", "TIMEOUT", "TOO_LARGE", "ToolReply", "UNREADABLE", "UNSENDABLE", "parse_record", "tool_reply"]
+           "RPC", "TIMEOUT", "TOO_LARGE", "ToolReply", "UNREADABLE", "UNSENDABLE", "WITHHELD", "parse_record",
+           "tool_reply"]

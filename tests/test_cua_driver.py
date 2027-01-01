@@ -55,8 +55,9 @@ from alicization.harness.cua.__main__ import build_parser, live  # noqa: E402
 from alicization.harness.cua.__main__ import main as cli_main  # noqa: E402
 from alicization.harness.cua.driver import NOT_DONE, DriverComputer, check_tools, png_size, to_pixels  # noqa: E402
 from alicization.harness.cua.runner import CuaRunnerBackend  # noqa: E402
-from alicization.harness.cua.types import (MAX_IMAGE_BYTES, NOT_FOUND, STALE_FRAME, UNSUPPORTED,  # noqa: E402
-                                           USER_BUSY, Action, ComputerError, Rect)
+from alicization.harness.cua.types import (ACTION_KINDS, BASE_KINDS, MAX_IMAGE_BYTES, NOT_FOUND,  # noqa: E402
+                                           STALE_FRAME, UNSUPPORTED, USER_BUSY, Action, ComputerError, Rect,
+                                           kinds_of)
 from alicization.harness.cua.wire import (CLOSED, PROTOCOL, RPC, TIMEOUT, TOO_LARGE, UNREADABLE,  # noqa: E402
                                           UNSENDABLE, LinkError, McpSession, tool_reply)
 
@@ -121,13 +122,17 @@ SCHEMAS: dict[str, dict[str, Any]] = {
     "click": {**AIM, "button": {}, "count": {}, "modifier": {}},
     "type_text": {**AIM, "text": {}, "delay_ms": {}, "literal": {}},
     "press_key": {**AIM, "key": {}, "modifiers": {}},
+    "scroll": {**AIM, "direction": {}, "by": {}, "amount": {}},
+    "drag": {"session": {}, "target": WINDOW_TARGET, "pid": {}, "window_id": {}, "delivery_mode": {}, "from_x": {},
+             "from_y": {}, "to_x": {}, "to_y": {}, "path": {}, "duration_ms": {}, "steps": {}, "button": {},
+             "modifier": {}},
     "launch_app": {"name": {}},
     "clipboard_read": {},
 }
 
 
 class StandIn:
-    """A scripted driver. It answers the seven tools the way the real one does, for one small app: a window
+    """A scripted driver. It answers the tools this code uses the way the real one does, for one small app: a window
     "Draft" of "Notes" with a button that counts its clicks, a search field, a titled field, a password field, a
     text area that has text and no label, a "Send" button, a disabled button and one line of static text.
 
@@ -177,6 +182,8 @@ class StandIn:
         self.requests: list[dict[str, Any]] = []  # every record received
         self.typed: list[str] = []
         self.keys: list[dict[str, Any]] = []
+        self.scrolled: list[dict[str, Any]] = []
+        self.dragged: list[dict[str, Any]] = []
         self.count = 0
         self.snapshot = 0
         self.repeat_snapshot = False          # hand out the same snapshot id again
@@ -263,6 +270,10 @@ class StandIn:
                 row["value"] = (row.get("value") or "") + arguments["text"].rstrip("\n")
         elif name == "press_key":
             self.keys.append(arguments)
+        elif name == "scroll":
+            self.scrolled.append(arguments)
+        elif name == "drag":
+            self.dragged.append(arguments)
         return done(effect)
 
     def aimed(self, arguments: dict[str, Any]) -> Any:
@@ -834,7 +845,7 @@ class MachineCase(LinkCase):
         return computer, stand, await computer.observe()
 
 
-INPUT = ("click", "type_text", "press_key")
+INPUT = ("click", "type_text", "press_key", "scroll", "drag")
 ADD = call("click", element="e1", note="press Add")
 TARGET = {"kind": "window", "pid": 700, "window_id": 41}
 
@@ -1263,15 +1274,19 @@ class ActTests(MachineCase):
             ({"structuredContent": {"effect": "refused", "error": {"code": "screen_locked"}}}, USER_BUSY, sent),
             ({"structuredContent": {"effect": "refused", "code": "element_disabled", "error": {"code": "other"}}},
              "element_disabled", sent),
-            (flat("screenshot_context_missing", effect="refused", reason="window_never_read"), STALE_FRAME, sent),
+            (flat("screenshot_context_missing", effect="refused", reason="window_never_read"), STALE_FRAME,
+             f"{sent} (window_never_read)"),                                    # its reason is a code: passed on
+            (flat("capture_expired", effect="refused", reason="free text; rm -rf"), STALE_FRAME, sent),
             (flat("capture_expired", effect="refused"), STALE_FRAME, sent),
             (fault("user_busy"), USER_BUSY, sent),
             (fault("screen_locked"), USER_BUSY, sent),
             (fault("element_disabled"), "element_disabled", sent),
             (turned_away("permissions_pending"), "permissions_pending", sent),
-            (flat("invalid_arguments", reason="type_text_synthesis_budget_exceeded"), UNSUPPORTED, sent),
+            (flat("invalid_arguments", reason="type_text_synthesis_budget_exceeded"), UNSUPPORTED,
+             f"{sent} (type_text_synthesis_budget_exceeded)"),
             (flat("tool_invocation_failed"), "tool_invocation_failed", maybe),
-            (fault("operation_failed", effect="unknown", reason="type_text_incomplete"), "operation_failed", maybe),
+            (fault("operation_failed", effect="unknown", reason="type_text_incomplete"), "operation_failed",
+             f"{maybe} (type_text_incomplete)"),
             (fault("operation_failed", effect="none"), "operation_failed", maybe),
             (fault("stale_element_token", effect="unknown"), "stale_element_token", maybe),   # says both: not sure
             (turned_away("Weird Code; rm -rf"), "refused", sent),
@@ -1292,7 +1307,7 @@ class ActTests(MachineCase):
                 stand.answers["click"] = [answer]
                 result = (await self.act(computer, obs.frame_id, Action("click", element=obs.elements[0].ref)))[0]
                 self.assertEqual((result.ok, result.code, result.message), (False, code, message))
-                self.assertEqual(result.maybe, message is maybe)                # said to the executor as a fact too
+                self.assertEqual(result.maybe, message.startswith(maybe))       # said to the executor as a fact too
         self.assertEqual(stand.count, 0)
         self.assertEqual(computer.carried_out, 0)
         self.assertNotIn("free text", " ".join(self.lines))
@@ -1329,7 +1344,8 @@ class ActTests(MachineCase):
             "four clicks": (Action("click", element=obs.elements[0].ref, count=4), UNSUPPORTED),
             "no clicks": (Action("click", element=obs.elements[0].ref, count=0), UNSUPPORTED),
             "a button there is not": (Action("click", element=obs.elements[0].ref, button="back"), UNSUPPORTED),
-            "another kind of action": (Action("scroll", element=obs.elements[0].ref), UNSUPPORTED),
+            "another kind of action": (Action("hover", element=obs.elements[0].ref), UNSUPPORTED),
+            "a kind that is no word": (Action(7, element=obs.elements[0].ref), UNSUPPORTED),
         }
         for what, (action, code) in refused.items():
             with self.subTest(what):
@@ -1458,15 +1474,356 @@ class ActTests(MachineCase):
         obs = await computer.observe()
         await self.act(computer, obs.frame_id, Action("type", element=self.named(obs, "Title").ref, text="hi",
                                                       submit=True), Action("click", point=(50.0, 50.0)))
+        for action in (Action("scroll", point=(400.0, 300.0), direction="down", amount=3), Action("key", key="tab"),
+                       Action("drag", point=(60.0, 60.0), to_point=(400.0, 300.0))):
+            obs = await computer.observe()
+            self.assertTrue((await self.act(computer, obs.frame_id, action))[0].ok)
         await computer.status()
         self.assertEqual({name for name, _ in stand.calls},
                          {"list_apps", "list_windows", "get_window_state", "click", "type_text", "press_key",
-                          "screen_lock"})
+                          "scroll", "drag", "screen_lock"})
         for name, arguments in stand.calls:
             self.assertNotIn("session", arguments)
             if name in INPUT:
                 self.assertEqual(arguments["delivery_mode"], "background")
         self.assertEqual([r["method"] for r in stand.requests if "id" not in r], ["notifications/initialized"])
+
+
+class HandsTests(MachineCase):
+    """Scrolling, keys and dragging on the stand-in: what is sent, what is never sent, what the answer becomes."""
+
+    @staticmethod
+    def scroll(obs: Any) -> Action:
+        return Action("scroll", element=obs.elements[2].ref, direction="down", amount=3)
+
+    @staticmethod
+    def key(obs: Any) -> Action:
+        return Action("key", key="escape")
+
+    @staticmethod
+    def drag(obs: Any) -> Action:
+        return Action("drag", element=obs.elements[0].ref, to_point=(400.0, 300.0))
+
+    async def test_the_request_for_each(self):
+        window = {"target": TARGET, "delivery_mode": "background"}
+        rows = [
+            (self.scroll, "scroll", lambda obs: {"element_token": obs.elements[2].ref, "delivery_mode": "background",
+                                                 "direction": "down", "by": "line", "amount": 3},
+             'scroll down 3 lines over text field "Title"'),
+            (lambda obs: Action("scroll", point=(400.0, 300.0), direction="up", amount=1, unit="page"), "scroll",
+             lambda obs: {**window, "x": 400.0, "y": 300.0, "direction": "up", "by": "page", "amount": 1},
+             "scroll up 1 page over the point (400, 300)"),            # (no capture id: that is a click's)
+            (lambda obs: Action("scroll", element=obs.elements[-1].ref, direction="left", amount=10), "scroll",
+             lambda obs: {**window, "x": 140.0, "y": 536.0, "direction": "left", "by": "line", "amount": 10},
+             'scroll left 10 lines over static text "Count: 0"'),       # a row that has a place and no token
+            (self.key, "press_key", lambda obs: {**window, "key": "escape"}, "press Escape"),
+            (lambda obs: Action("key", key="z", modifiers=("cmd", "shift")), "press_key",
+             lambda obs: {**window, "key": "z", "modifiers": ["cmd", "shift"]}, "press Cmd+Shift+Z"),
+            (lambda obs: Action("key", key="page_down", modifiers=("alt", "shift")), "press_key",
+             lambda obs: {**window, "key": "pagedown", "modifiers": ["option", "shift"]},    # the driver's words
+             "press Alt+Shift+Page Down"),
+            (self.drag, "drag", lambda obs: {**window, "from_x": 100.0, "from_y": 60.0, "to_x": 400.0, "to_y": 300.0},
+             'drag button "Add" to the point (400, 300)'),
+            (lambda obs: Action("drag", point=(60.0, 60.0), to_element=obs.elements[-1].ref), "drag",
+             lambda obs: {**window, "from_x": 60.0, "from_y": 60.0, "to_x": 140.0, "to_y": 536.0},
+             'drag the point (60, 60) to static text "Count: 0"'),
+        ]
+        computer, stand = await self.machine()
+        self.assertEqual(computer.kinds, frozenset(ACTION_KINDS))
+        for i, (action, tool, request, line) in enumerate(rows, 1):
+            with self.subTest(line):
+                obs = await computer.observe()
+                stand.calls.clear()
+                add = Action("click", element=obs.elements[0].ref)
+                results = await self.act(computer, obs.frame_id, action(obs), add)
+                self.assertEqual([(r.ok, r.code, r.message) for r in results], [
+                    (True, None, None),                              # ... and the frame is used up:
+                    (False, NOT_DONE, "not carried out: the action before it changed what this frame showed")])
+                self.assertEqual(stand.calls, [(tool, request(obs))])
+                self.assertEqual((self.lines[-1], computer.carried_out, computer.uncertain), (line, i, 0))
+                again = await self.act(computer, obs.frame_id, add)
+                self.assertEqual((again[0].code, len(stand.calls)), (STALE_FRAME, 1))
+        self.assertEqual((len(stand.scrolled), len(stand.keys), len(stand.dragged), stand.count), (3, 3, 2, 0))
+
+    async def test_what_the_answer_becomes(self):
+        sent, maybe = driver.NOTHING_SENT, driver.MAYBE
+        unverified = driver.NOTES["unverifiable"]
+        rows = [
+            (self.key, "press_key", fault("window_not_key"), (False, "window_not_key", sent)),
+            (self.scroll, "scroll", fault("background_unavailable", reason="chromium_drops_background_scroll"),
+             (False, "background_unavailable", f"{sent} (chromium_drops_background_scroll)")),
+            (self.drag, "drag", fault("background_unavailable", effect="unknown", reason="drag_and_drop_session"),
+             (False, "background_unavailable", f"{maybe} (drag_and_drop_session)")),
+            (self.drag, "drag", fault("security_prompt_protected"), (False, "security_prompt_protected", sent)),
+            (self.drag, "drag", fault("operation_failed", effect="none"), (False, "operation_failed", maybe)),
+            (self.key, "press_key", fault("operation_failed", effect="unknown", reason="target_focus_unconfirmed"),
+             (False, "operation_failed", f"{maybe} (target_focus_unconfirmed)")),
+            (self.scroll, "scroll", turned_away("stale_element_token"), (False, STALE_FRAME, sent)),
+            (self.scroll, "scroll", fault("stale_element_token", effect="unknown"),
+             (False, "stale_element_token", maybe)),                           # may have been sent: not "look again"
+            (self.key, "press_key", fault("screen_locked"), (False, USER_BUSY, sent)),
+            (self.scroll, "scroll", rpc_error(-32603), (False, "driver_error", maybe)),
+            (self.key, "press_key", rpc_error(-32602), (False, "turned_down", sent)),
+            (self.key, "press_key", done("unverifiable"), (True, None, unverified)),
+            (self.scroll, "scroll", done("unverifiable"), (True, None, unverified)),
+            (self.drag, "drag", done("suspected_noop"), (True, None, driver.NOTES["suspected_noop"])),
+            (self.drag, "drag", {"structuredContent": {}}, (False, "unreadable", maybe)),
+        ]
+        for action, tool, answer, (ok, code, message) in rows:
+            with self.subTest(tool=tool, code=code, message=message):
+                computer, stand, obs = await self.looking()
+                stand.answers[tool] = [answer]
+                (result,) = await self.act(computer, obs.frame_id, action(obs))
+                self.assertEqual((result.ok, result.code, result.message), (ok, code, message))
+                certain = message is None or message.startswith(sent)
+                self.assertEqual((result.maybe, computer.uncertain), (not ok and not certain, 0 if certain else 1))
+                self.assertEqual((computer.carried_out, len(self.sent(stand, tool))), (1 if ok else 0, 1))
+                add = Action("click", element=obs.elements[0].ref)            # only a frame nothing was sent on
+                again = (await self.act(computer, obs.frame_id, add))[0]      # is good for another action
+                self.assertEqual(again.code, None if not ok and certain else STALE_FRAME)
+                self.assertNotIn("free text", " ".join(self.lines))
+        self.assertEqual(self.lines[-1], 'drag button "Add" to the point (400, 300) -> unreadable')
+
+    async def test_nothing_is_sent_for_what_is_never_done(self):
+        stand = StandIn()
+        stand.rows[5]["label"] = stand.rows[5]["title"] = "Send " * 50              # a name too long to be kept
+        stand.notes.append({"role": "AXStaticText", "depth": 1, "label": "nowhere", "value": "nowhere"})
+        computer, stand, first = await self.looking(stand=stand)
+        obs = await computer.observe()
+        title, secret, long = obs.elements[2].ref, obs.elements[3].ref, obs.elements[5].ref
+        nowhere = self.named(obs, "nowhere").ref
+
+        def scroll(**how: Any) -> Action:
+            return Action("scroll", **{"element": title, "direction": "down", "amount": 3, **how})
+
+        def drag(**ends: Any) -> Action:
+            return Action("drag", **({"element": title} if "point" not in ends else {}), **ends)
+
+        stand.calls.clear()
+        refused = {
+            "a key that is not on the list": (Action("key", key="q", modifiers=("cmd",)), UNSUPPORTED),
+            "the clipboard": (Action("key", key="v", modifiers=("cmd",)), UNSUPPORTED),
+            "a letter": (Action("key", key="s"), UNSUPPORTED),
+            "a key with one modifier too many": (Action("key", key="s", modifiers=("cmd", "shift")), UNSUPPORTED),
+            "a key there is not": (Action("key", key="f5"), UNSUPPORTED),
+            "a modifier there is not": (Action("key", key="s", modifiers=("ctrl",)), UNSUPPORTED),
+            "a key press without a key": (Action("key"), UNSUPPORTED),
+            "a drag into a password field": (drag(to_element=secret), UNSUPPORTED),
+            "a drag to a point of one": (drag(to_point=(50.0, 190.0)), UNSUPPORTED),
+            "a drag out of one": (drag(point=(50.0, 190.0), to_point=(400.0, 300.0)), UNSUPPORTED),
+            "a drag to what could not be read in full": (drag(to_element=long), UNSUPPORTED),
+            "a drag from a point of it": (drag(point=(50.0, 470.0), to_point=(400.0, 300.0)), UNSUPPORTED),
+            "a drag to an element without a place": (drag(to_element=nowhere), UNSUPPORTED),
+            "a drag to a ref of an older frame": (drag(to_element=first.elements[0].ref), NOT_FOUND),
+            "a drag to a point outside": (drag(to_point=(800.0, 10.0)), UNSUPPORTED),
+            "a drag with one end": (drag(), UNSUPPORTED),
+            "a drag that goes nowhere": (drag(to_point=(240.0, 140.0)), UNSUPPORTED),     # the middle of "Title"
+            "a scroll without a direction": (scroll(direction=None), UNSUPPORTED),
+            "a scroll of too much": (scroll(amount=11), UNSUPPORTED),
+            "a scroll of nothing": (scroll(amount=0), UNSUPPORTED),
+            "a scroll by a unit there is not": (scroll(unit="screen"), UNSUPPORTED),
+            "a scroll over what could not be read in full": (scroll(element=long), UNSUPPORTED),
+            "a scroll over a ref that is none": (scroll(element="e1"), NOT_FOUND),
+            "a scroll at a point outside": (scroll(element=None, point=(800.0, 10.0)), UNSUPPORTED),
+        }
+        for what, (action, code) in refused.items():
+            with self.subTest(what):
+                result = (await self.act(computer, obs.frame_id, action))[0]
+                self.assertEqual((result.ok, result.code, result.maybe), (False, code, False))
+        self.assertEqual((stand.calls, computer.carried_out, computer.uncertain), ([], 0, 0))
+        # A frame whose list of controls is incomplete: nobody knows what a drag takes hold of. A scroll presses
+        # nothing, so it goes ahead.
+        computer, stand = await self.machine()
+        stand.window_extra = {"elements_complete": False}
+        obs = await computer.observe()
+        result = (await self.act(computer, obs.frame_id, Action("drag", element=obs.elements[0].ref,
+                                                               to_element=obs.elements[2].ref)))[0]
+        self.assertEqual((result.code, "incomplete" in result.message, self.sent(stand, *INPUT)),
+                         (UNSUPPORTED, True, []))
+        result = (await self.act(computer, obs.frame_id, Action("scroll", point=(400.0, 300.0), direction="down",
+                                                               amount=3)))[0]
+        self.assertEqual((result.ok, len(stand.scrolled)), (True, 1))
+        # After a halt nothing of the new kinds is sent either.
+        computer, stand, obs = await self.looking()
+        computer.halt("nobody is watching")
+        results = await self.act(computer, obs.frame_id, self.scroll(obs), self.key(obs), self.drag(obs))
+        self.assertEqual([r.code for r in results], [driver.HALTED] * 3)
+        self.assertEqual(self.sent(stand, *INPUT), [])
+
+    async def test_a_driver_that_lacks_a_kind_lacks_only_that_kind(self):
+        def without(*changes: Any) -> StandIn:
+            stand = StandIn()
+            for tool, name in changes:
+                if name is None:
+                    del stand.schemas[tool]
+                else:
+                    del stand.schemas[tool][name]
+            return stand
+
+        rows = [
+            ((("drag", None), ("press_key", "modifiers")), {"click", "type", "wait", "scroll"},
+             {"key": "no `modifiers`", "drag": "no tool drag"}),
+            ((("scroll", "by"), ("scroll", "amount")), {"click", "type", "wait", "key", "drag"},
+             {"scroll": "no `by`, `amount`"}),
+            ((("scroll", None), ("drag", "from_x")), {"click", "type", "wait", "key"},
+             {"scroll": "no tool scroll", "drag": "no `from_x`"}),
+            ((), set(ACTION_KINDS), {}),
+        ]
+        for changes, kinds, missing in rows:
+            with self.subTest(changes):
+                computer, stand, obs = await self.looking(stand=without(*changes))
+                self.assertEqual((computer.kinds, kinds_of(computer)), (kinds, kinds))
+                _, offered = check_tools(await self.session.tools())
+                self.assertEqual((driver.lacking(offered), set(driver.kinds_offered(offered))), (missing, kinds))
+                for build in (self.scroll, self.key, self.drag):
+                    action = build(obs)
+                    result = (await self.act(computer, obs.frame_id, action))[0]
+                    if action.kind in kinds:
+                        self.assertTrue(result.ok, action.kind)
+                        obs = await computer.observe()
+                    else:
+                        self.assertEqual((result.ok, result.code, result.maybe), (False, UNSUPPORTED, False))
+                self.assertEqual({name for name, _ in stand.calls if name in ("scroll", "drag")},
+                                 kinds & {"scroll", "drag"})
+                self.assertEqual(len(stand.keys), 1 if "key" in kinds else 0)
+                typing = Action("type", element=obs.elements[2].ref, text="hi", submit=True)   # Return still goes
+                self.assertTrue((await self.act(computer, obs.frame_id, typing))[0].ok)
+                self.assertEqual(stand.keys[-1]["key"], "return")
+        plain = DriverComputer(self.session, "Notes")             # built without what the driver offers
+        self.assertEqual(plain.kinds, frozenset(BASE_KINDS))
+
+    async def test_being_stopped_while_a_drag_is_under_way_leaves_the_books_right(self):
+        computer, stand, obs = await self.looking()
+        stand.answers["drag"] = ["hang"]
+        task = asyncio.ensure_future(computer.act([self.drag(obs)], obs.frame_id))
+        await self.until(lambda: self.sent(stand, "drag"))
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertEqual((computer.carried_out, computer.uncertain), (0, 1))
+        self.assertEqual(self.lines[-1],
+                         'drag button "Add" to the point (400, 300) -> stopped while it was under way')
+        again = await self.act(computer, obs.frame_id, self.drag(obs))
+        self.assertEqual((again[0].code, len(self.sent(stand, "drag"))), (STALE_FRAME, 1))
+
+        def halting(request: dict[str, Any]) -> Any:
+            computer.halt("stopped")
+            return stand.answer("scroll", request["params"]["arguments"])
+
+        computer, stand, obs = await self.looking()             # a halt under a scroll: what follows is not sent
+        stand.answers["scroll"] = [halting]
+        results = await self.act(computer, obs.frame_id, self.scroll(obs), self.key(obs))
+        self.assertEqual([(r.ok, r.code) for r in results], [(True, None), (False, driver.HALTED)])
+        self.assertEqual((len(stand.scrolled), stand.keys), (1, []))
+
+
+class HeldBackTests(MachineCase):
+    """Requests that must not go out: found by reading the code for what it would let through."""
+
+    async def test_a_key_that_waited_behind_another_request_is_not_sent_after_a_halt(self):
+        computer, stand, obs = await self.looking()
+
+        def stop(request: dict[str, Any]) -> Any:     # the halt comes while the key waits for this answer
+            computer.halt("stop")
+            return stand.answer("screen_lock", {})
+
+        stand.answers["screen_lock"] = [stop]
+        _, results = await asyncio.wait_for(asyncio.gather(
+            computer.status(), computer.act([Action("key", key="tab")], obs.frame_id)), 5)
+        self.assertEqual((stand.keys, results[0].ok, results[0].code, results[0].maybe),
+                         ([], False, driver.HALTED, False))
+        self.assertEqual([name for name, _ in stand.calls].count("press_key"), 0)
+        await self.refuses(computer.observe(), "stop")           # and a look that waits is kept back the same way
+
+    async def test_an_action_waits_for_the_batch_before_it_and_meets_the_frame_as_that_left_it(self):
+        computer, stand, old = await self.looking()
+        drag = Action("drag", element=old.elements[0].ref, to_point=(400, 300))
+        batch = asyncio.ensure_future(computer.act([Action("wait", seconds=0.05), drag], old.frame_id))
+        await asyncio.sleep(0)
+        new = await computer.observe()                # the window is looked at again while the batch waits
+        results = await asyncio.wait_for(batch, 5)
+        self.assertEqual(([r.ok for r in results], results[1].code, stand.dragged), ([True, False], STALE_FRAME, []))
+        first, second = await asyncio.wait_for(asyncio.gather(
+            computer.act([Action("key", key="tab")], new.frame_id),
+            computer.act([Action("key", key="escape")], new.frame_id)), 5)
+        self.assertEqual(([k["key"] for k in stand.keys], first[0].ok, second[0].code), (["tab"], True, STALE_FRAME))
+
+    async def test_fewer_rows_than_the_driver_announces_is_an_incomplete_frame(self):
+        computer, stand = await self.machine()
+
+        def without_the_password_row(request: dict[str, Any]) -> Any:
+            reply = stand.window_state(request["params"]["arguments"])
+            answer = reply["structuredContent"]
+            del answer["elements"][3]                 # seven announced, six sent, and no word on completeness
+            del answer["returned_element_count"], answer["elements_complete"]
+            return reply
+
+        stand.answers["get_window_state"] = [without_the_password_row]
+        obs = await computer.observe()
+        self.assertEqual(len(obs.elements), 7)        # six rows and the line of text
+        results = await self.act(computer, obs.frame_id, Action("drag", point=(75, 320), to_point=(500, 500)))
+        self.assertEqual((results[0].ok, results[0].code, stand.dragged), (False, UNSUPPORTED, []))
+        self.assertIn("incomplete", results[0].message)
+
+    async def test_a_password_field_that_is_only_shown_has_its_place_or_the_frame_is_incomplete(self):
+        computer, stand = await self.machine()
+        stand.notes.append({"role": "AXSecureTextField", "label": "PIN",
+                            "screenshot_frame": {"x": 600, "y": 50, "w": 80, "h": 30}})
+        obs = await computer.observe()
+        pin = self.named(obs, "PIN")
+        self.assertEqual((pin.secure, pin.rect), (True, Rect(600, 50, 80, 30)))
+        into = Action("drag", element=obs.elements[0].ref, to_point=(640, 60))
+        results = await self.act(computer, obs.frame_id, into)
+        self.assertEqual((results[0].ok, stand.dragged), (False, []))
+        self.assertIn("password", results[0].message)
+        stand.notes[-1] = {"role": "AXSecureTextField", "label": "PIN"}     # it is there, nobody knows where
+        obs = await computer.observe()
+        results = await self.act(computer, obs.frame_id,
+                                 Action("drag", element=obs.elements[0].ref, to_point=(640, 60)))
+        self.assertEqual((results[0].ok, stand.dragged), (False, []))
+        self.assertIn("incomplete", results[0].message)
+
+    async def test_an_effect_that_cannot_be_read_is_not_taken_for_nothing_sent(self):
+        computer, stand, obs = await self.looking()
+
+        def pressed_and_unsure(request: dict[str, Any]) -> Any:
+            stand.answer("press_key", request["params"]["arguments"])
+            return fault("stale_revision", effect={"state": "unknown"})
+
+        stand.answers["press_key"] = [pressed_and_unsure]
+        results = await self.act(computer, obs.frame_id, Action("key", key="delete"))
+        self.assertEqual((results[0].ok, results[0].maybe, len(stand.keys)), (False, True, 1))
+
+    async def test_a_frame_is_used_up_even_when_telling_about_the_action_fails(self):
+        def report(line: str) -> None:
+            if line == "press Tab":
+                raise BrokenPipeError
+
+        computer, stand, obs = await self.looking(say=report)
+        with self.assertRaises(BrokenPipeError):
+            await self.act(computer, obs.frame_id, Action("key", key="tab"))
+        results = await self.act(computer, obs.frame_id, Action("key", key="escape"))
+        self.assertEqual(([k["key"] for k in stand.keys], results[0].code), (["tab"], STALE_FRAME))
+
+    async def test_what_is_cut_off_for_showing_still_tells_two_looks_apart(self):
+        computer, stand = await self.machine()
+        stand.window()["title"] = "t" * 80 + "1"
+        stand.rows[0].update(label="n" * 200 + "1", title="n" * 200 + "1")
+        stand.rows[5]["role"] = "AX" + "r" * 60 + "1"
+        one = await computer.observe()
+        stand.window()["title"] = "t" * 80 + "2"
+        stand.rows[0].update(label="n" * 200 + "2", title="n" * 200 + "2")
+        stand.rows[5]["role"] = "AX" + "r" * 60 + "2"
+        stand.window()["app_name"] = "Mail"           # the same process and window, answering to another name
+        two = await computer.observe()
+        self.assertNotEqual(one.title, two.title)
+        self.assertNotEqual(one.elements[0].name, two.elements[0].name)
+        self.assertNotEqual(one.elements[5].role, two.elements[5].role)
+        self.assertEqual((one.app, two.app), ("Notes", "Mail"))
+        for text, limit in ((one.title, 80), (one.elements[0].name, 200), (one.elements[5].role, 60)):
+            self.assertLessEqual(len(text), limit)
+        stand.window()["title"] = "Draft"             # a text that fits is shown as it is
+        self.assertEqual((await computer.observe()).title, "Draft")
 
 
 class HaltTests(MachineCase):
@@ -1658,6 +2015,66 @@ class ExecutorTests(MachineCase):
         self.assertEqual((events[-1].type, stand.count), ("turn_complete", 1))
         self.assertEqual([c["element_token"] for c in self.sent(stand, "click")], ["s00000001:0", "s00000066:0"])
 
+    async def test_a_yes_to_a_key_does_not_outlive_a_change_beyond_what_is_shown(self):
+        changes = {
+            "the title": lambda s, n: s.window().update(title="t" * 80 + n),
+            "a name": lambda s, n: s.rows[0].update(label="n" * 200 + n, title="n" * 200 + n),
+            "a role": lambda s, n: s.rows[5].update(role="AX" + "r" * 60 + n),
+            "the app": lambda s, n: s.window().update(app_name="Notes" if n == "1" else "Mail"),
+        }
+        for what, change in changes.items():
+            backend, stand = await self.executor(Script([call("press_key", key="return", note="enter"), DONE]))
+            backend.trace = []
+            change(stand, "1")
+
+            def allow(ev: Any, change: Any = change, stand: StandIn = stand) -> str:
+                change(stand, "2")                    # while the question is open
+                return "allow"
+
+            _, events = await turn(backend, answer=allow)
+            self.assertEqual((stand.keys, backend.trace[0]["result"], sum(asks(e) for e in events) >= 1),
+                             ([], "approval_stale", True), what)
+
+    async def test_a_key_whose_effect_the_driver_garbled_is_pressed_once(self):
+        backend, stand = await self.executor(Script([call("press_key", key="delete", note="remove"), DONE]))
+
+        def pressed_and_unsure(request: dict[str, Any]) -> Any:
+            stand.answer("press_key", request["params"]["arguments"])
+            return fault("stale_revision", effect={"state": "unknown"})
+
+        stand.answers["press_key"] = [pressed_and_unsure]
+        _, events = await turn(backend, answer="allow")
+        self.assertEqual((len(stand.keys), sum(asks(e) for e in events)), (1, 1))
+
+    async def test_a_turn_that_scrolls_presses_a_key_and_drags(self):
+        steps = [call("scroll", element="e5", direction="down", note="further down"),
+                 call("press_key", key="tab", note="next field"),
+                 call("press_key", key="q", modifiers=["cmd"], note="quit"),           # never pressed, never asked
+                 call("drag", element="e1", to_x=500, to_y=500, note="move it"), DONE]
+        script = Script(steps, [YES])
+        backend, stand = await self.executor(script)
+        backend.trace = []
+        asked: list[str] = []
+
+        def allow(ev: Any) -> str:
+            asked.append(ev.title)
+            return "allow"
+
+        _, events = await turn(backend, answer=allow)
+        self.assertEqual(events[-1].type, "turn_complete")
+        self.assertEqual([t["function"]["name"] for t in script.bodies[0]["tools"]],
+                         ["click", "type_text", "wait", "scroll", "press_key", "drag", "done", "fail"])
+        self.assertEqual(asked, ['Drag "Add" to text area'])                    # what lies under that point
+        self.assertEqual([(s["kind"], s["risk"], s["result"]) for s in backend.trace[:4]],
+                         [("scroll", "navigate", "ok"), ("key", "navigate", "ok"), ("key", "rejected", "rejected"),
+                          ("drag", "commit", "ok")])
+        self.assertEqual((len(stand.scrolled), [k["key"] for k in stand.keys], len(stand.dragged)), (1, ["tab"], 1))
+        self.assertEqual(stand.dragged[0], {"target": TARGET, "delivery_mode": "background", "from_x": 100.0,
+                                            "from_y": 60.0, "to_x": 400.0, "to_y": 300.0})
+        self.assertIn("(not done: press Cmd+Q: not a key this version presses)", script.text_of(3))
+        self.assertEqual(self.lines, ["window: Notes - Draft", 'scroll down 3 lines over text area ""',
+                                      "press Tab", 'drag button "Add" to the point (400, 300)'])
+
     async def test_what_the_driver_cannot_account_for_is_told_to_the_model_and_marks_the_next_asking(self):
         send = call("click", element="e6", note="send it")
         cases = ((rpc_error(-32603), "-> failed: driver_error (it may or may not have happened)\n", True),
@@ -1783,6 +2200,39 @@ class LiveTests(CommandCase):
             "connected to stand-in 0", "window: Notes - Draft", 'click button "Add"',
             'type 5 characters into text field "Title"', "done: Added one and wrote the title."])
 
+    async def test_a_driver_without_some_kinds_is_used_for_the_rest_and_the_person_is_told(self):
+        def lacking() -> StandIn:
+            stand = StandIn()
+            del stand.schemas["drag"]
+            del stand.schemas["press_key"]["modifiers"]
+            return stand
+
+        script = Script([call("scroll", element="e5", direction="down", note="further down"), ADD,
+                         call("press_key", key="escape", note="close it"), DONE], [YES])
+        code, trace, said = await self.work(script, stand=lacking())
+        self.assertEqual((code, trace["verified"], trace["kinds"]), (0, True, ["click", "type", "wait", "scroll"]))
+        self.assertEqual(said.splitlines()[:6], [
+            "connected to stand-in 0", "not offered by this driver: key (no `modifiers`)",
+            "not offered by this driver: drag (no tool drag)", "window: Notes - Draft",
+            'scroll down 3 lines over text area ""', 'click button "Add"'])
+        self.assertEqual([t["function"]["name"] for t in script.bodies[0]["tools"]],
+                         ["click", "type_text", "wait", "scroll", "done", "fail"])
+        self.assertEqual([(s["kind"], s.get("result")) for s in trace["steps"]],
+                         [("scroll", "ok"), ("click", "ok"), ("invalid", None), ("done", None)])
+        self.assertEqual((len(self.stand.scrolled), self.stand.count, self.stand.keys), (1, 1, []))
+        for step in trace["steps"]:                   # where the time of a step went, and nothing but numbers
+            self.assertTrue(step["status_ms"] >= 0 and step["look_ms"] >= 0, step)
+            self.assertEqual("act_ms" in step, step.get("result") == "ok", step)
+        self.assertTrue(trace["steps"][-1]["check_look_ms"] >= 0)
+        # A line about a missing kind is a line like any other: when it cannot be shown, no task starts.
+        put = command._put
+        with mock.patch.object(command, "_put", lambda text: not text.startswith("not offered") and put(text)), \
+                self.assertRaisesRegex(ValueError, "nothing is done on a desktop unseen"):
+            await self.work(Script([ADD, DONE], [YES]), stand=lacking())
+        self.assertEqual(self.stand.calls, [])
+        code, trace, said = await self.work(Script([ADD, DONE], [YES]))       # a driver that has them all
+        self.assertEqual((code, trace["kinds"], "not offered" in said), (0, list(ACTION_KINDS), False))
+
     async def test_a_commit_is_denied_unless_it_is_allowed(self):
         send = call("click", element="e6", note="send it")
         code, trace, said = await self.work(Script([send, DONE]))
@@ -1793,6 +2243,17 @@ class LiveTests(CommandCase):
         code, trace, said = await self.work(Script([send, DONE], [YES]), "--auto-allow")
         self.assertEqual((code, len(self.sent(self.stand, "click"))), (0, 1))
         self.assertIn("-> allow", said)
+        # A drag and a shortcut that can change something are asked about every time, so they end a run here too.
+        asked = {'Drag "Add" to "Title"': call("drag", element="e1", to_element="e3", note="move it"),
+                 'Press Cmd+S in the window "Draft" of Notes: the key goes to whatever has the keyboard focus '
+                 'there': call("press_key", key="s", modifiers=["cmd"], note="save")}
+        for title, step in asked.items():
+            code, trace, said = await self.work(Script([step, DONE]))
+            self.assertEqual((code, self.sent(self.stand, *INPUT)), (1, []), title)
+            self.assertEqual(trace["confirmations"], [{"title": title, "answer": "deny"}])
+            self.assertIn(f"confirmation: {title} -> deny", said)
+            code, trace, said = await self.work(Script([step, DONE], [YES]), "--auto-allow")
+            self.assertEqual((code, len(self.sent(self.stand, *INPUT))), (0, 1), title)
 
     async def test_a_run_whose_lines_can_no_longer_be_shown_asks_nothing_more_of_the_desktop(self):
         def until(words: str) -> Any:
@@ -1935,7 +2396,7 @@ class LiveTests(CommandCase):
             await self.work(Script(), stand=stand)
         lines = str(caught.exception).split("\n")
         self.assertEqual(lines[0], "the driver does not offer what is needed: click does not take element_token")
-        self.assertTrue(lines[1].endswith("and 49 more") and len(lines[1]) < 400, lines[1])
+        self.assertTrue(lines[1].endswith("and 51 more") and len(lines[1]) < 400, lines[1])
         self.assertEqual(stand.calls, [])
 
     async def test_nothing_is_asked_of_the_desktop_before_the_run_can_start(self):
@@ -2194,9 +2655,35 @@ class ProbeTests(CommandCase):
                                            "unreadable": 0, "cut_short": 0, "complete": True, "width": 800,
                                            "height": 600, "title_chars": 5})
         self.assertEqual(record["lock"], {"is_error": False, "state": "unlocked", "screen_locked": False})
+        self.assertEqual(record["kinds"], list(ACTION_KINDS))
+        self.assertEqual({kind: (o["tool"], o["offered"], o["missing"]) for kind, o in record["optional"].items()},
+                         {"scroll": ("scroll", True, []), "key": ("press_key", True, []), "drag": ("drag", True, [])})
+        self.assertEqual([t["tool"] for t in record["took_ms"]],                # how long each call took
+                         ["list_apps", "list_windows", "get_window_state", "screen_lock"])
+        self.assertTrue(all(isinstance(t["ms"], float) and 0 <= t["ms"] < 5000 for t in record["took_ms"]))
         for shown_on_the_screen in ("Draft", "dear diary", "Count:", "Password", '"Send"', '"Add"'):
             self.assertNotIn(shown_on_the_screen, raw)
         self.assertIn("sent no input", said)
+
+    async def test_a_probe_says_which_kinds_of_action_the_driver_has(self):
+        stand = StandIn()
+        del stand.schemas["drag"]
+        del stand.schemas["press_key"]["modifiers"]
+        folder = os.path.join(self.tmp, "probe")
+        code, said, script = await self.probe(folder, stand)
+        record, _ = self.record(folder)
+        self.assertEqual((code, record["error"], record["missing"], script.bodies), (0, None, [], []))   # no error
+        self.assertEqual(record["kinds"], ["click", "type", "wait", "scroll"])
+        self.assertEqual((record["optional"]["scroll"]["missing"], record["optional"]["key"]),
+                         ([], {"tool": "press_key", "offered": True, "missing": ["modifiers"]}))
+        self.assertEqual((record["optional"]["drag"]["offered"], record["optional"]["drag"]["missing"]),
+                         (False, ["from_x", "from_y", "to_x", "to_y", "target", "delivery_mode"]))
+        self.assertEqual([name for name, _ in stand.calls],                     # what a probe always asks
+                         ["list_apps", "list_windows", "get_window_state", "screen_lock"])
+        self.assertEqual(self.sent(stand, *INPUT), [])
+        self.assertEqual(len(record["took_ms"]), 4)
+        self.assertEqual(said.splitlines()[0], "connected to stand-in 0")
+        self.assertIn("sent no input", said.splitlines()[1])
 
     async def test_a_place_that_is_not_private_or_not_empty_is_refused(self):
         async def refused(words: str, folder: str) -> None:

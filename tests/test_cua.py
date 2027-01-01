@@ -28,13 +28,14 @@ from alicization.harness.backends import BackendRegistry
 from alicization.harness.backends.types import BackendAdaptor, PermissionDetails, PermissionOption
 from alicization.harness.cua import NAME, RunnerSettings
 from alicization.harness.cua.__main__ import main as cli_main
-from alicization.harness.cua.actions import index_elements, parse_decision, tool_specs
-from alicization.harness.cua.model import CuaModel, ModelError, Profile
+from alicization.harness.cua.actions import index_elements, offered, parse_decision, tool_specs
+from alicization.harness.cua.model import COORD_RULES, RULES, CuaModel, ModelError, Profile, rules
 from alicization.harness.cua.replay import ReplayComputer, load_scenario
 from alicization.harness.cua.risk import COMMIT, NAVIGATE, OBSERVE, REFUSED, REJECTED, classify
-from alicization.harness.cua.runner import CuaRunnerBackend, _plain, _same_target, _Typed
-from alicization.harness.cua.types import (NOT_FOUND, STALE_FRAME, UNSUPPORTED, USER_BUSY, Action, ActionResult,
-                                           Computer, ComputerError, ComputerStatus, Element, Observation, Rect)
+from alicization.harness.cua.runner import CuaRunnerBackend, _key, _plain, _reaim, _same_target, _Typed
+from alicization.harness.cua.types import (ACTION_KINDS, BASE_KINDS, NOT_FOUND, STALE_FRAME, UNSUPPORTED, USER_BUSY,
+                                           Action, ActionResult, Computer, ComputerError, ComputerStatus, Element,
+                                           Observation, Rect, kinds_of)
 from alicization.harness.llm import ChatClient
 
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "cua")
@@ -299,7 +300,7 @@ class ReplayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((res.ok, res.code, machine.state), (False, STALE_FRAME, "home"))
         (res,) = await machine.act([Action("click", element=old.elements[0].ref)], new.frame_id)
         self.assertEqual((res.code, machine.state), (NOT_FOUND, "home"))
-        (res,) = await machine.act([Action("drag", point=(1, 1))], new.frame_id)
+        (res,) = await machine.act([Action("hover", point=(1, 1))], new.frame_id)
         self.assertEqual((res.code, machine.state), (UNSUPPORTED, "home"))
         (res,) = await machine.act([Action("click", point=(900, 700))], new.frame_id)
         self.assertEqual((res.ok, machine.state, machine.goal_reached), (True, "home", False))
@@ -616,7 +617,8 @@ class RiskTests(unittest.TestCase):
     def test_what_is_never_done(self):
         self.assertEqual(self.cls(Action("type", element="f:6", text="hunter2")), REFUSED)
         self.assertEqual(self.cls(Action("type", point=(10, 460), text="hunter2")), REFUSED)
-        self.assertEqual(self.cls(Action("drag", point=(1, 1))), REJECTED)
+        self.assertEqual(self.cls(Action("hover", point=(1, 1))), REJECTED)
+        self.assertEqual(self.cls(Action("drag", point=(1, 1), to_point=(9, 9))), REJECTED)   # not on this machine
 
 
 class LoopTests(unittest.IsolatedAsyncioTestCase):
@@ -635,13 +637,17 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(backend.sessions(), [{"id": session.id, "state": "idle"}])
         await backend.close()
 
-    async def test_both_fixtures_run_to_their_goal(self):
+    async def test_the_fixtures_run_to_their_goal(self):
         runs = {
             "settings_dark_mode": [call("click", element="e3", note="open Appearance"),
                                    call("click", x=938, y=137, note="switch dark mode on"), DONE],
             "feedback_send": [call("click", element="e2", note="open Feedback"),
                               call("type_text", element="e4", text="The app is great", note="write it"),
                               call("click", element="e5", note="send"), DONE],
+            # "Walden" is further down the list, and its preview closes with Escape and nothing else
+            "library_open_close": [call("scroll", element="e4", direction="down", note="look further down"),
+                                   call("click", element="e9", note="open Walden"),
+                                   call("press_key", key="escape", note="close the preview"), DONE],
         }
         for name, steps in runs.items():
             backend, machine = make(Script(steps, [YES]), ReplayComputer(os.path.join(FIXTURES, name)))
@@ -1593,6 +1599,643 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(job_task.done())
         self.assertEqual((backend.broker.pending(), machine.state, machine.closed), ([], "typed", True))
         self.assertEqual((await backend.prompt(session, "More.")).status, "rejected")
+
+
+def board() -> dict[str, Any]:
+    """One window with a file, two folders, a list, a slider, a password field and a disabled button. From "desk":
+    dragging the file into Archive leads to "filed", scrolling the list down to "scrolled", Cmd+S to "saved",
+    Cmd+Shift+Z to "desk" again, Escape to "closed". The other states are "desk" with one thing different."""
+    els = [{"id": "file", "role": "image", "name": "report.pdf", "rect": [100, 100, 80, 80]},
+           {"id": "archive", "role": "group", "name": "Archive", "rect": [400, 100, 200, 200]},
+           {"id": "old", "role": "group", "name": "Old", "rect": [700, 100, 200, 200]},
+           {"id": "inbox", "role": "list", "name": "Inbox", "rect": [100, 400, 400, 300]},
+           {"id": "volume", "role": "slider", "name": "Volume", "rect": [600, 500, 300, 20]},
+           {"id": "pw", "role": "secure text field", "name": "Password", "rect": [600, 600, 300, 30],
+            "secure": True},
+           {"id": "off", "role": "button", "name": "Off", "rect": [600, 700, 100, 40], "enabled": False}]
+    on = [{"action": "drag", "target": "file", "to": "archive", "goto": "filed"},
+          {"action": "scroll", "target": "inbox", "direction": "down", "goto": "scrolled"},
+          {"action": "key", "key": "s", "modifiers": ["cmd"], "goto": "saved"},
+          {"action": "key", "key": "z", "modifiers": ["shift", "cmd"], "goto": "desk"},
+          {"action": "key", "key": "escape", "goto": "closed"}]
+    window = {**SCREEN, "app": "Desk", "title": "Board"}
+    moved = [dict(e, rect=[400, 450, 200, 200]) if e["id"] == "archive" else e for e in els]
+    renamed = [dict(e, name="Archive 2") if e["id"] == "archive" else e for e in els]
+    more = [*els, {"id": "note", "role": "text", "name": "1 new", "rect": [10, 10, 60, 20]}]
+    end = {**SCREEN, "elements": []}
+    return {"name": "board", "task": "Tidy up.", "start": "desk", "goal_states": ["filed"], "states": {
+        "desk": {**window, "elements": els, "on": on},
+        "repainted": {**window, "elements": els, "on": on},                # another picture, the same controls
+        "retitled": {**window, "title": "Board (2)", "elements": els, "on": on},
+        "gone": {**window, "elements": [e for e in els if e["id"] != "archive"]},
+        "moved": {**window, "elements": moved}, "renamed": {**window, "elements": renamed},
+        "more": {**window, "elements": more, "on": on},
+        "filed": end, "scrolled": end, "saved": end, "closed": end}}
+
+
+# the element list of "desk", as the model is shown it
+FILE, ARCHIVE, OLD, INBOX, VOLUME, PASSWORD, OFF = (f"e{i}" for i in range(1, 8))
+DRAG = call("drag", element=FILE, to_element=ARCHIVE, note="file the report")
+SAVE = call("press_key", key="s", modifiers=["cmd"], note="save")
+
+
+class Plain:
+    """A machine written before machines said what they can do: it has no ``kinds``."""
+
+    def __init__(self, inner: ReplayComputer):
+        self.inner = inner
+
+    async def observe(self) -> Observation:
+        return await self.inner.observe()
+
+    async def act(self, actions: list[Action], frame_id: str) -> list[ActionResult]:
+        return await self.inner.act(actions, frame_id)
+
+    async def status(self) -> ComputerStatus:
+        return await self.inner.status()
+
+    async def close(self) -> None:
+        await self.inner.close()
+
+
+def functions(body: dict[str, Any]) -> list[str]:
+    return [t["function"]["name"] for t in body["tools"]]
+
+
+class KindsTests(unittest.IsolatedAsyncioTestCase):
+    """Which kinds of action there are is the machine's to say, and everything asks the machine."""
+
+    def test_what_a_machine_says_and_what_is_made_of_it(self):
+        class Says:
+            def __init__(self, kinds: Any):
+                self.kinds = kinds
+
+        self.assertEqual(kinds_of(object()), frozenset(BASE_KINDS))
+        self.assertEqual(kinds_of(Says(["click", "scroll", "hover"])), {"click", "scroll"})    # hover: unknown here
+        for nothing in ((), [], "click", 7):
+            self.assertEqual(kinds_of(Says(nothing)), frozenset(), nothing)
+        self.assertEqual(offered(), ["click", "type_text", "wait", "done", "fail"])
+        self.assertEqual(offered(ACTION_KINDS),
+                         ["click", "type_text", "wait", "scroll", "press_key", "drag", "done", "fail"])
+        self.assertEqual(offered(()), ["done", "fail"])
+        self.assertEqual(rules("pixel"), RULES.format(coords=COORD_RULES["pixel"]))     # the text it always had
+        every = rules("norm1000", ACTION_KINDS)
+        for said in ("Scroll when what you need is not on the screen yet", "Never use it to enter text",
+                     "a short list of keys and shortcuts", "`drag` presses on one place",
+                     "always needs the user's yes"):
+            self.assertIn(said, every)
+
+    async def test_a_machine_that_says_nothing_is_treated_as_before(self):
+        script = Script([OPEN, WRITE, SEND, DONE], [YES])
+        machine = ReplayComputer(scenario())
+        plain = Plain(machine)
+        self.assertIsInstance(plain, Computer)
+        backend, _ = make(script, plain)
+        _, events = await turn(backend, answer="allow")
+        self.assertEqual((events[-1].type, machine.goal_reached), ("turn_complete", True))
+        self.assertEqual(functions(script.bodies[0]), ["click", "type_text", "wait", "done", "fail"])
+        self.assertEqual(script.bodies[0]["messages"][0]["content"], RULES.format(coords=COORD_RULES["norm1000"]))
+        await backend.close()
+
+    async def test_functions_and_rules_follow_the_machine(self):
+        some = {**board(), "kinds": ["click", "type", "wait", "scroll"]}
+        for state in some["states"].values():
+            state["on"] = [r for r in state.get("on", []) if r["action"] == "scroll"]
+        none = {**scenario(), "kinds": []}
+        none["states"] = {name: {**state, "on": []} for name, state in none["states"].items()}
+        for data, names in ((some, ["click", "type_text", "wait", "scroll", "done", "fail"]),
+                            (none, ["done", "fail"])):
+            script = Script([call("fail", reason="enough")])
+            backend, _ = make(script, ReplayComputer(data))
+            await turn(backend)
+            told = script.bodies[0]["messages"][0]["content"]
+            self.assertEqual(functions(script.bodies[0]), names)
+            self.assertEqual(("`scroll`" in told, "press_key" in told, "`drag`" in told, "type_text" in told),
+                             ("scroll" in names, False, False, "type_text" in names))
+            await backend.close()
+
+    async def test_a_machine_without_a_kind_gives_the_same_answer_everywhere(self):
+        data = {**board(), "kinds": ["click", "type", "wait", "scroll"]}
+        for state in data["states"].values():
+            state["on"] = [r for r in state.get("on", []) if r["action"] == "scroll"]
+        machine = ReplayComputer(data)
+        kinds = kinds_of(machine)
+        script = Script([SAVE, DRAG])
+        backend, _ = make(script, machine)
+        _, events = await turn(backend)
+        self.assertIn("2 unusable answers in a row", events[-1].error)            # the parser: no such functions
+        self.assertIn("unknown tool 'drag'", events[-1].error)
+        self.assertNotIn("press_key", functions(script.bodies[0]))                 # what the model was offered
+        self.assertNotIn("press_key", script.bodies[0]["messages"][0]["content"])  # and told
+        old, new = await machine.observe(), await machine.observe()
+        for action in (Action("key", key="escape"),
+                       Action("drag", element=old.elements[0].ref, to_element=old.elements[1].ref)):
+            verdict = classify(action, old.elements, "normal", kinds)              # the gate, at the first look
+            self.assertEqual((verdict.cls, "this machine cannot" in verdict.reason), (REJECTED, True))
+            allowed = classify(action, old.elements, "normal", ACTION_KINDS)       # what was once let through
+            self.assertIsNone(_reaim(action, old, new, "normal", allowed, kinds))  # is not on the fresh frame
+            self.assertIsNotNone(_reaim(action, old, new, "normal", allowed, ACTION_KINDS))
+            aimed = _same_target(action, old, new)
+            (res,) = await machine.act([aimed], new.frame_id)                      # the machine itself
+            self.assertEqual((res.ok, res.code), (False, UNSUPPORTED))
+        self.assertEqual((machine.executed, machine.state), ([], "desk"))
+        await backend.close()
+
+
+class WrittenDownTests(unittest.TestCase):
+    """What the guides and the docstrings say about the actions there are."""
+
+    def test_the_guides_name_the_actions_there_are_and_claim_nothing_that_was_not_seen(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        pages: dict[str, str] = {}
+        for name in ("docs/computer-use.md", "docs/computer-use_ZH.md"):
+            with open(os.path.join(root, name), encoding="utf-8") as fh:
+                pages[name] = fh.read()
+        package = os.path.join(root, "src", "alicization", "harness", "cua")
+        for name in sorted(os.listdir(package)):
+            if name.endswith(".py"):
+                with open(os.path.join(package, name), encoding="utf-8") as fh:
+                    pages[name] = fh.read()
+        for name in ("docs/computer-use.md", "docs/computer-use_ZH.md"):
+            for function in ("`scroll`", "`press_key`", "`drag`", "--auto-allow", "Cmd+Q", "Cmd+V", "Chromium"):
+                self.assertIn(function, pages[name], name)
+        gone = ("Keyboard shortcuts, dragging and scrolling are not in the action space", "No scrolling, no dragging",
+                "It cannot scroll, drag or press keyboard shortcuts", "five functions", "不能滚动，不能拖拽",
+                "只有三种操作", "五个函数")
+        for name, text in pages.items():
+            for sentence in gone:
+                self.assertNotIn(sentence, text, name)
+        self.assertIn("has not been\nrun on a real Mac or against a real Cua Driver", pages["docs/computer-use.md"])
+        self.assertIn("还没有在真实的 Mac 或真实的 Cua Driver 上运行过", pages["docs/computer-use_ZH.md"])
+        self.assertIn("never been measured on real apps", pages["docs/computer-use.md"])
+        self.assertIn("None of this\nhas been measured on real apps", pages["keys.py"])
+        self.assertIn("which this gate cannot see", pages["risk.py"])
+
+
+class HandsGrammarTests(unittest.IsolatedAsyncioTestCase):
+    """What ``scroll``, ``press_key`` and ``drag`` may say, and that nothing else is carried out."""
+
+    async def asyncSetUp(self):
+        self.obs = await ReplayComputer(board()).observe()
+        self.index = index_elements(self.obs, 120)
+        self.refs = {name: el.ref for name, el in self.index.items()}
+
+    def parse(self, name: str, coords: str = "pixel", **args: Any) -> Any:
+        return parse_decision([call(name, **args)], self.obs, self.index, coords, ACTION_KINDS)
+
+    def test_each_function_becomes_one_action(self):
+        a = self.parse("scroll", element=INBOX, direction="down", note="further").action
+        self.assertEqual((a.kind, a.element, a.direction, a.amount, a.unit),
+                         ("scroll", self.refs[INBOX], "down", 3, "line"))
+        a = self.parse("scroll", x=300, y=500, direction="up", amount=10, by="page", risk="x").action
+        self.assertEqual((a.point, a.direction, a.amount, a.unit), ((300.0, 500.0), "up", 10, "page"))
+        d = self.parse("scroll", coords="norm1000", x=500, y=500, direction="left", amount=None, by=None)
+        self.assertEqual((d.action.point, d.action.amount, d.action.unit, d.note),
+                         ((500.0, 400.0), 3, "line", "scroll left at (500, 400)"))
+        self.assertEqual(self.parse("scroll", x=1, y=1, direction="up", risk="commit").risk, "commit")
+        a = self.parse("press_key", key="escape").action
+        self.assertEqual((a.kind, a.key, a.modifiers, a.element, a.point), ("key", "escape", (), None, None))
+        self.assertEqual(self.parse("press_key", key="enter").action, self.parse("press_key", key="return").action)
+        self.assertEqual(self.parse("press_key", key="z", modifiers=["shift", "cmd"]).action,
+                         self.parse("press_key", key="z", modifiers=["cmd", "shift"]).action)
+        d = self.parse("press_key", key="z", modifiers=["shift", "cmd"])
+        self.assertEqual((d.action.modifiers, d.note), (("cmd", "shift"), "press Cmd+Shift+Z"))
+        self.assertEqual(self.parse("press_key", key="q", modifiers=["cmd"]).kind, "action")   # the gate's to refuse
+        d = self.parse("drag", element=FILE, to_element=ARCHIVE)
+        self.assertEqual((d.action.kind, d.action.element, d.action.to_element, d.note),
+                         ("drag", self.refs[FILE], self.refs[ARCHIVE], 'drag "report.pdf" to "Archive"'))
+        a = self.parse("drag", coords="norm1000", x=140, y=175, to_element=ARCHIVE).action
+        self.assertEqual((a.point, a.element, a.to_element), ((140.0, 140.0), None, self.refs[ARCHIVE]))
+        a = self.parse("drag", element=VOLUME, to_x=800, to_y=510).action
+        self.assertEqual((a.element, a.to_element, a.to_point), (self.refs[VOLUME], None, (800.0, 510.0)))
+
+    def test_an_argument_given_twice_is_an_unusable_answer(self):
+        twice = {
+            "press_key": '{"key":"tab","modifiers":["ctrl"],"modifiers":[],"note":"next"}',
+            "scroll": '{"element":"%s","direction":"up","direction":"down"}' % INBOX,
+            "drag": '{"element":"%s","to_x":10,"to_y":10,"to_x":500}' % FILE,
+            "click": '{"element":"%s","element":"%s"}' % (FILE, ARCHIVE),
+        }
+        for name, arguments in twice.items():
+            step = call(name)
+            step["function"]["arguments"] = arguments
+            d = parse_decision([step], self.obs, self.index, "pixel", ACTION_KINDS)
+            self.assertEqual((d.kind, d.action), ("invalid", None), name)
+            self.assertIn("given twice", d.text, name)
+        nested = call("press_key")                    # (also inside a value: the whole answer is one statement)
+        nested["function"]["arguments"] = '{"key":"tab","modifiers":[{"a":1,"a":2}]}'
+        self.assertEqual(parse_decision([nested], self.obs, self.index, "pixel", ACTION_KINDS).kind, "invalid")
+
+    def test_everything_else_is_an_unusable_answer(self):
+        flat = Element("f:flat", "image", "Flat", Rect(10, 10, 0, 0))
+        bare = Element("f:bare", "image", "Bare")
+        off_screen = Element("f:off", "image", "Off screen", Rect(2000, 10, 40, 40))
+        twin = Element("f:twin", "image", "Twin", Rect(120, 120, 40, 40))              # the middle of "report.pdf"
+        self.index.update(e90=flat, e91=bare, e92=off_screen, e93=twin)
+        cases = {
+            "a direction that is none": ("scroll", dict(element=INBOX, direction="diagonal")),
+            "no direction": ("scroll", dict(element=INBOX)),
+            "a unit that is none": ("scroll", dict(element=INBOX, direction="down", by="screen")),
+            "no amount": ("scroll", dict(element=INBOX, direction="down", amount=0)),
+            "too much": ("scroll", dict(element=INBOX, direction="down", amount=11)),
+            "half a line": ("scroll", dict(element=INBOX, direction="down", amount=2.5)),
+            "an amount that is a truth": ("scroll", dict(element=INBOX, direction="down", amount=True)),
+            "an amount in quotes": ("scroll", dict(element=INBOX, direction="down", amount="3")),
+            "a scroll nowhere": ("scroll", dict(direction="down")),
+            "an argument scroll does not have": ("scroll", dict(element=INBOX, direction="down", speed=2)),
+            "a key that is none": ("press_key", dict(key="f5")),
+            "no key": ("press_key", dict()),
+            "a key with its modifier in one word": ("press_key", dict(key="cmd+s")),
+            "ctrl": ("press_key", dict(key="s", modifiers=["ctrl"])),
+            "fn": ("press_key", dict(key="s", modifiers=["fn"])),
+            "a modifier twice": ("press_key", dict(key="s", modifiers=["cmd", "cmd"])),
+            "modifiers that are no list": ("press_key", dict(key="s", modifiers="cmd")),
+            "modifiers that are no words": ("press_key", dict(key="s", modifiers=[1])),
+            "modifier for modifiers": ("press_key", dict(key="s", modifier=["cmd"])),
+            "a key aimed at an element": ("press_key", dict(key="escape", element=INBOX)),
+            "a key aimed at a point": ("press_key", dict(key="escape", x=5, y=5)),
+            "a letter": ("press_key", dict(key="s")),
+            "a capital letter": ("press_key", dict(key="s", modifiers=["shift"])),
+            "a letter with alt": ("press_key", dict(key="a", modifiers=["alt"])),
+            "the space bar": ("press_key", dict(key="space")),
+            "a drag from nowhere": ("drag", dict(to_element=ARCHIVE)),
+            "a drag to nowhere": ("drag", dict(element=FILE)),
+            "two ends where one belongs": ("drag", dict(element=FILE, to_element=ARCHIVE, to_x=5, to_y=5)),
+            "two starts": ("drag", dict(element=FILE, x=5, y=5, to_element=ARCHIVE)),
+            "half a point": ("drag", dict(element=FILE, to_x=5)),
+            "an end nobody listed": ("drag", dict(element=FILE, to_element="e99")),
+            "an end outside the picture": ("drag", dict(element=FILE, to_x=1000, to_y=5)),
+            "a start outside the picture": ("drag", dict(x=-1, y=5, to_element=ARCHIVE)),
+            "an end without a box": ("drag", dict(element=FILE, to_element="e91")),
+            "a start without a box": ("drag", dict(element="e91", to_element=ARCHIVE)),
+            "an end with an empty box": ("drag", dict(element=FILE, to_element="e90")),
+            "an end whose middle is off the screen": ("drag", dict(element=FILE, to_element="e92")),
+            "two elements with one middle": ("drag", dict(element=FILE, to_element="e93")),
+            "an element and its own middle": ("drag", dict(element=FILE, to_x=140, to_y=140)),
+            "an argument drag does not have": ("drag", dict(element=FILE, to_element=ARCHIVE, speed=2)),
+        }
+        for why, (name, args) in cases.items():
+            self.assertEqual(self.parse(name, **args).kind, "invalid", why)
+        self.assertIn("use type_text", self.parse("press_key", key="s").text)
+        self.assertIn("use type_text", self.parse("press_key", key="space").text)
+        self.assertIn("no target", self.parse("press_key", key="escape", element=INBOX).text)
+        for name, args in (("scroll", dict(element=INBOX, direction="down")), ("press_key", dict(key="escape")),
+                           ("drag", dict(element=FILE, to_element=ARCHIVE))):
+            told = parse_decision([call(name, **args)], self.obs, self.index, "pixel")      # a plain machine
+            self.assertEqual((told.kind, told.text), ("invalid", f"unknown tool {name!r}"))
+
+
+class HandsGateTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.obs = await ReplayComputer(board()).observe()
+        self.ref = {el.name: el.ref for el in self.obs.elements}
+
+    def verdict(self, action: Action, declared: str = "normal") -> Any:
+        return classify(action, self.obs.elements, declared, ACTION_KINDS)
+
+    def test_scrolling(self):
+        def scroll(**where: Any) -> Action:
+            return Action("scroll", direction="down", amount=3, **where)
+
+        rows = {
+            "over a list": (scroll(element=self.ref["Inbox"]), "normal", NAVIGATE),
+            "where nothing is known": (scroll(point=(990, 790)), "normal", NAVIGATE),
+            "over a disabled control": (scroll(element=self.ref["Off"]), "normal", NAVIGATE),
+            "over a password field": (scroll(element=self.ref["Password"]), "normal", NAVIGATE),
+            "over a slider": (scroll(element=self.ref["Volume"]), "normal", COMMIT),
+            "at a point of a slider": (scroll(point=(610, 505)), "normal", COMMIT),
+            "when the model says so": (scroll(element=self.ref["Inbox"]), "commit", COMMIT),
+        }
+        for why, (action, declared, cls) in rows.items():
+            self.assertEqual(self.verdict(action, declared).cls, cls, why)
+        for role in ("AXSlider", "AXIncrementor", "stepper", "AXPopUpButton", "combo box", "AXComboBox",
+                     "date picker", "AXValueIndicator", "level indicator", "spinbutton"):
+            holder = Element("f:v", role, "", Rect(0, 0, 50, 50))
+            self.assertEqual(classify(scroll(element="f:v"), (holder,), "normal", ACTION_KINDS).cls, COMMIT, role)
+        for role in ("list", "AXScrollArea", "AXTable", "AXButton", "AXWebArea"):
+            plain = Element("f:p", role, "", Rect(0, 0, 50, 50))
+            self.assertEqual(classify(scroll(element="f:p"), (plain,), "normal", ACTION_KINDS).cls, NAVIGATE, role)
+        # A slider that is disabled is judged the same whether it is named or lies under the point: a wheel does
+        # not change it, so neither is asked about (and neither gets an approval it could never keep).
+        off = Element("f:off", "AXSlider", "Brightness", Rect(0, 0, 50, 50), enabled=False)
+        for why, action in {"named": scroll(element="f:off"), "under the point": scroll(point=(25, 25))}.items():
+            self.assertEqual(classify(action, (off,), "normal", ACTION_KINDS).cls, NAVIGATE, why)
+
+    def test_keys_are_judged_by_one_table_and_nothing_else(self):
+        def key(combo: str) -> Action:
+            *held, name = combo.split("+")
+            return Action("key", key=name, modifiers=tuple(m for m in ("cmd", "alt", "shift") if m in held))
+
+        moving = ("up", "down", "left", "right", "page_up", "page_down", "home", "end")
+        goes = [f"{held}{k}" for k in moving for held in ("", "shift+", "alt+", "alt+shift+")]
+        goes += ["escape", "tab", "shift+tab"]
+        asked = ["return", "delete", "forward_delete", "cmd+s", "cmd+z", "cmd+shift+z", "cmd+f", "cmd+a",
+                 "cmd+return"]
+        never = ["cmd+q", "cmd+w", "cmd+h", "cmd+m", "cmd+n", "cmd+v", "cmd+c", "cmd+x", "cmd+shift+v", "cmd+tab",
+                 "cmd+alt+escape", "cmd+shift+s", "cmd+alt+z", "shift+return", "alt+return", "alt+delete",
+                 "cmd+delete", "cmd+left", "cmd+up", "shift+escape", "alt+tab", "cmd+b", "cmd+shift+a", "s",
+                 "shift+s"]
+        for combo in goes:
+            self.assertEqual((self.verdict(key(combo)).cls, self.verdict(key(combo), "commit").cls),
+                             (NAVIGATE, COMMIT), combo)
+        for combo in asked:
+            self.assertEqual((self.verdict(key(combo)).cls, self.verdict(key(combo), "commit").cls),
+                             (COMMIT, COMMIT), combo)
+        for combo in never:                           # not asked about either, whatever the model declares
+            for declared in ("normal", "commit"):
+                verdict = self.verdict(key(combo), declared)
+                self.assertEqual((verdict.cls, verdict.reason), (REJECTED, "not a key this version presses"), combo)
+        self.assertEqual(self.verdict(Action("key")).cls, REJECTED)              # a key press without a key
+
+    def test_every_drag_is_asked_about_unless_it_is_never_done(self):
+        def drag(start: Any, end: Any) -> Action:
+            at = {"element": self.ref[start]} if isinstance(start, str) else {"point": start}
+            to = {"to_element": self.ref[end]} if isinstance(end, str) else {"to_point": end}
+            return Action("drag", **at, **to)
+
+        rows = {
+            "between two ordinary things": (drag("report.pdf", "Archive"), COMMIT, "report.pdf", "Archive"),
+            "between two points": (drag((110, 110), (450, 150)), COMMIT, "report.pdf", "Archive"),
+            "where nothing is known": (drag((990, 790), (980, 780)), COMMIT, None, None),
+            "along a slider": (drag("Volume", (800, 510)), COMMIT, "Volume", "Volume"),
+            "into a password field": (drag("report.pdf", "Password"), REFUSED, "report.pdf", "Password"),
+            "to a point of a password field": (drag("report.pdf", (650, 610)), REFUSED, "report.pdf", "Password"),
+            "out of a password field": (drag("Password", "Archive"), REFUSED, "Password", "Archive"),
+            "from a disabled control": (drag("Off", "Archive"), REJECTED, "Off", "Archive"),
+            "to a disabled control": (drag("report.pdf", "Off"), REJECTED, "report.pdf", "Off"),
+            "to a point of a disabled control": (drag("report.pdf", (610, 710)), REJECTED, "report.pdf", "Off"),
+            "a password field before a disabled control": (drag("Off", "Password"), REFUSED, "Off", "Password"),
+        }
+        for why, (action, cls, start, end) in rows.items():
+            for declared in ("normal", "commit"):
+                verdict = self.verdict(action, declared)
+                named = (verdict.target.name if verdict.target else None, verdict.end.name if verdict.end else None)
+                self.assertEqual((verdict.cls, *named), (cls, start, end), why)
+        named_secret = Element("f:n", "text field", "Passcode", Rect(0, 0, 50, 50))     # by its name alone
+        plain = Element("f:p", "image", "photo", Rect(100, 100, 50, 50))
+        verdict = classify(Action("drag", element="f:p", to_element="f:n"), (named_secret, plain), "normal",
+                           ACTION_KINDS)
+        self.assertEqual((verdict.cls, verdict.end.name), (REFUSED, "Passcode"))
+
+
+class HandsLoopTests(unittest.IsolatedAsyncioTestCase):
+    """The loop around the new actions: what it calls them, when it takes two for one, what a yes is worth."""
+
+    def start(self, steps: Any, settings: dict[str, Any] | None = None,
+              machine: ReplayComputer | None = None) -> tuple[Script, CuaRunnerBackend, ReplayComputer]:
+        script = Script([*steps, call("fail", reason="enough")])
+        backend, machine = make(script, machine or ReplayComputer(board()), settings)
+        backend.trace = []
+        return script, backend, machine
+
+    async def test_words_and_records(self):
+        steps = [call("scroll", element=INBOX, direction="up", note="look up"),
+                 call("scroll", x=990, y=790, direction="down", amount=1, by="page", note="the corner"),
+                 call("press_key", key="tab", modifiers=["shift"], note="back one"),
+                 SAVE]
+        script, backend, machine = self.start(steps)
+        _, events = await turn(backend, answer="deny")
+        told = script.text_of(3)
+        for line in ('1. scroll up 3 lines over "Inbox" (look up) -> ok',
+                     "2. scroll down 1 page at (990, 632) (the corner) -> ok",     # (790 of 1000, in pixels)
+                     "3. press Shift+Tab (back one) -> ok"):
+            self.assertIn(line, told)
+        ask = next(e for e in events if asks(e))
+        self.assertEqual(ask.title, 'Press Cmd+S in the window "Board" of Desk: the key goes to whatever has the '
+                                    'keyboard focus there')
+        self.assertEqual((ask.details.tool_name, machine.state), ("key", "desk"))
+        scroll, corner, tab, save = backend.trace
+        self.assertEqual((scroll["kind"], scroll["target"], scroll["direction"], scroll["amount"], scroll["unit"]),
+                         ("scroll", '"Inbox"', "up", 3, "line"))
+        self.assertEqual((corner["target"], corner["amount"], corner["unit"]), (None, 1, "page"))
+        self.assertEqual((tab["kind"], tab["key"], tab["modifiers"], tab["risk"]),
+                         ("key", "tab", ["shift"], NAVIGATE))
+        self.assertEqual((save["key"], save["modifiers"], save["risk"], save["result"]),
+                         ("s", ["cmd"], COMMIT, "not_approved"))
+        for step in backend.trace:                      # how long the machine took: the look, and the action
+            self.assertTrue(step["look_ms"] >= 0 and step["status_ms"] >= 0, step)
+            self.assertEqual("act_ms" in step, step["result"] == "ok", step)
+        await backend.close()
+        script, backend, machine = self.start([DRAG])
+        _, events = await turn(backend, answer="allow")
+        ask = next(e for e in events if asks(e))
+        self.assertEqual((ask.title, ask.details.tool_name), ('Drag "report.pdf" to "Archive"', "drag"))
+        self.assertEqual((backend.trace[0]["target"], backend.trace[0]["end"], backend.trace[0]["result"]),
+                         ('"report.pdf"', '"Archive"', "ok"))
+        self.assertEqual(machine.executed, [{"kind": "drag", "target": "file", "drop": "archive", "from": "desk",
+                                             "to": "filed"}])
+        self.assertTrue(machine.goal_reached)
+        await backend.close()
+
+    async def test_a_yes_to_a_drag_holds_while_both_places_are_what_they_were(self):
+        to_point = call("drag", element=FILE, to_x=450, to_y=150, note="file the report")
+        from_point = call("drag", x=110, y=140, to_element=ARCHIVE, note="file the report")
+        rows = [(DRAG, None, True), (DRAG, "repainted", True),          # two elements: the picture may differ
+                (DRAG, "gone", False), (DRAG, "renamed", False), (DRAG, "moved", False), (DRAG, "more", False),
+                (DRAG, "retitled", False),
+                (to_point, None, True), (to_point, "repainted", False),     # a point: only what is drawn says
+                (from_point, None, True), (from_point, "repainted", False)]
+        for step, change, carried_out in rows:
+            script, backend, machine = self.start([step])
+
+            def yes(ev: Any, machine: ReplayComputer = machine, change: str | None = change) -> str:
+                if change:
+                    machine.goto(change)
+                return "allow"
+
+            await turn(backend, answer=yes)
+            done = [e["kind"] for e in machine.executed]
+            self.assertEqual(done, ["drag"] if carried_out else [], (step, change))
+            self.assertEqual("approved, but the screen changed" in script.text_of(1), not carried_out, change)
+            self.assertEqual(backend.trace[0]["result"], "ok" if carried_out else "approval_stale", change)
+            await backend.close()
+
+    async def test_a_yes_to_a_key_holds_while_the_window_and_its_controls_are_what_they_were(self):
+        for change, carried_out in ((None, True), ("repainted", True), ("retitled", False), ("more", False),
+                                    ("gone", False)):
+            script, backend, machine = self.start([SAVE])
+
+            def yes(ev: Any, machine: ReplayComputer = machine, change: str | None = change) -> str:
+                if change:
+                    machine.goto(change)
+                return "allow"
+
+            await turn(backend, answer=yes)
+            self.assertEqual(machine.state, "saved" if carried_out else change, change)
+            self.assertEqual([e["kind"] for e in machine.executed], ["key"] if carried_out else [], change)
+            await backend.close()
+
+    async def test_a_frame_that_went_stale_is_tried_once_more_under_the_same_conditions(self):
+        class Shifting(ReplayComputer):
+            """The screen changes between the look after the yes and the action."""
+
+            change: str | None = None
+
+            async def act(self, actions: list[Action], frame_id: str) -> list[ActionResult]:
+                if self.change:
+                    self.goto(self.change)
+                    self.change = None
+                return await super().act(actions, frame_id)
+
+        for step, change, kinds in ((DRAG, "repainted", ["drag"]), (DRAG, "gone", []), (DRAG, "renamed", []),
+                                    (SAVE, "repainted", ["key"]), (SAVE, "retitled", [])):
+            machine = Shifting(board())
+            machine.change = change
+            script, backend, _ = self.start([step], machine=machine)
+            await turn(backend, answer="allow")
+            self.assertEqual([e["kind"] for e in machine.executed], kinds, (step, change))
+            self.assertEqual(backend.trace[0]["result"], "ok" if kinds else STALE_FRAME, change)
+            await backend.close()
+        navigate = call("press_key", key="escape", note="close")            # nothing was asked: the same rule
+        for change, state in (("repainted", "closed"), ("retitled", "retitled"), ("more", "more")):
+            machine = Shifting(board())
+            machine.change = change
+            script, backend, _ = self.start([navigate], machine=machine)
+            await turn(backend)
+            self.assertEqual(machine.state, state, change)
+            await backend.close()
+
+    async def test_what_counts_as_the_same_action(self):
+        redo = [call("press_key", key="z", modifiers=order, note="redo") for order in (["cmd", "shift"],
+                                                                                    ["shift", "cmd"])]
+        script, backend, machine = self.start(redo)
+        titles: list[str] = []
+
+        def note_and_allow(ev: Any) -> str:
+            titles.append(ev.title)
+            return "allow"
+
+        await turn(backend, answer=note_and_allow)
+        self.assertEqual([("again" in t) for t in titles], [False, True])         # one key, whatever the order
+        self.assertEqual([e["modifiers"] for e in machine.executed], [["cmd", "shift"]] * 2)
+        await backend.close()
+        left = call("scroll", element=INBOX, direction="left", note="left")
+        right = call("scroll", element=INBOX, direction="right", note="right")
+        more = call("scroll", element=INBOX, direction="left", amount=4, note="left")
+        pages = call("scroll", element=INBOX, direction="left", by="page", note="left")
+        settings = {"stuck_hint": 2, "stuck_fail": 3}
+        for steps, stuck in (([left] * 3, True), ([left, right, left, right], False),
+                             ([left, more, pages, left], False)):
+            script, backend, machine = self.start(steps, settings)
+            _, events = await turn(backend)
+            self.assertEqual("stuck" in events[-1].error, stuck, steps)
+            if stuck:
+                self.assertIn('scroll left 3 lines over "Inbox"', events[-1].error)
+            await backend.close()
+        obs = await ReplayComputer(board()).observe()
+        ref = {el.name: el.ref for el in obs.elements}
+
+        def same(one: Action, other: Action) -> bool:
+            keys = []
+            for action in (one, other):
+                verdict = classify(action, obs.elements, "normal", ACTION_KINDS)
+                keys.append(_key(action, verdict.target, verdict.end))
+            return keys[0] == keys[1]
+
+        def drag(start: str, **end: Any) -> Action:
+            return Action("drag", element=ref[start], **end)
+
+        self.assertTrue(same(drag("Volume", to_point=(800, 510)), drag("Volume", to_point=(801, 511))))
+        self.assertFalse(same(drag("Volume", to_point=(800, 510)), drag("Volume", to_point=(650, 510))))
+        filed = drag("report.pdf", to_element=ref["Archive"])
+        self.assertFalse(same(filed, drag("Archive", to_element=ref["report.pdf"])))      # and its reverse
+        self.assertFalse(same(filed, drag("report.pdf", to_element=ref["Old"])))
+        self.assertFalse(same(Action("key", key="z", modifiers=("cmd",)),
+                              Action("key", key="z", modifiers=("cmd", "shift"))))
+        self.assertFalse(same(Action("scroll", element=ref["Inbox"], direction="down", amount=3),
+                              Action("scroll", element=ref["Inbox"], direction="up", amount=3)))
+
+
+class HandsReplayTests(unittest.IsolatedAsyncioTestCase):
+    async def test_transitions_of_the_new_kinds_fire_on_exactly_what_they_name(self):
+        async def after(action: Any) -> tuple[Any, str, ReplayComputer]:
+            machine = ReplayComputer(board())
+            obs = await machine.observe()
+            ref = {el.name: el.ref for el in obs.elements}
+            (res,) = await machine.act([action(ref)], obs.frame_id)
+            return res, machine.state, machine
+
+        def drag(start: str, **end: str) -> Any:
+            return lambda r: Action("drag", element=r[start], **{k: r[v] for k, v in end.items()})
+
+        def scroll(over: str, direction: str) -> Any:
+            return lambda r: Action("scroll", element=r[over], direction=direction, amount=1)
+
+        def key(name: str, *held: str) -> Any:
+            return lambda r: Action("key", key=name, modifiers=held)
+
+        rows = {
+            "a drag from one thing to another": (drag("report.pdf", to_element="Archive"), "filed"),
+            "the same drag between points": (lambda r: Action("drag", point=(110, 110), to_point=(590, 290)), "filed"),
+            "a drag that ends elsewhere": (drag("report.pdf", to_element="Old"), "desk"),
+            "a drag that ends beside it": (
+                lambda r: Action("drag", element=r["report.pdf"], to_point=(601, 150)), "desk"),
+            "a drag that starts elsewhere": (drag("Old", to_element="Archive"), "desk"),
+            "a scroll the way it names": (scroll("Inbox", "down"), "scrolled"),
+            "a scroll the other way": (scroll("Inbox", "up"), "desk"),
+            "a scroll over something else": (scroll("Archive", "down"), "desk"),
+            "its exact key": (key("s", "cmd"), "saved"),
+            "the key with one more modifier": (key("s", "cmd", "shift"), "desk"),
+            "the key alone": (key("s"), "desk"),
+            "a key without modifiers": (key("escape"), "closed"),
+            "that key with one": (key("escape", "shift"), "desk"),
+        }
+        for why, (action, state) in rows.items():
+            res, now, machine = await after(action)
+            self.assertEqual((res.ok, now, len(machine.executed)), (True, state, 1), why)   # carried out either way
+        without = {**board(), "kinds": ["click", "type", "wait", "scroll", "key"]}
+        for state in without["states"].values():
+            state["on"] = [r for r in state.get("on", []) if r["action"] != "drag"]
+        machine = ReplayComputer(without)
+        obs = await machine.observe()
+        (res,) = await machine.act([Action("drag", element=obs.elements[0].ref, to_element=obs.elements[1].ref)],
+                                   obs.frame_id)
+        self.assertEqual((res.code, machine.state, machine.executed), (UNSUPPORTED, "desk", []))
+        res, now, machine = await after(lambda r: Action("drag", element=r["report.pdf"], to_element="board-0:x"))
+        self.assertEqual((res.code, now, machine.executed), (NOT_FOUND, "desk", []))
+        _, _, machine = await after(
+            lambda r: Action("scroll", point=(150, 450), direction="down", amount=2, unit="page"))
+        self.assertEqual(machine.executed, [{"kind": "scroll", "target": "inbox", "from": "desk", "to": "scrolled",
+                                             "direction": "down", "amount": 2, "unit": "page"}])
+
+    def test_a_scenario_that_names_what_does_not_exist_is_not_loaded(self):
+        def broken(rule: dict[str, Any], **top: Any) -> dict[str, Any]:
+            data = {**board(), **top}
+            data["states"]["desk"]["on"] = [*data["states"]["desk"]["on"], rule] if rule else []
+            return data
+
+        cases = {
+            "'action' in": {"action": "hover", "goto": "desk"},
+            "unknown direction 'diagonal'": {"action": "scroll", "direction": "diagonal", "goto": "desk"},
+            "unknown key 'f5'": {"action": "key", "key": "f5", "goto": "desk"},
+            "unknown key None": {"action": "key", "goto": "desk"},
+            r"unknown modifiers \['ctrl'\]": {"action": "key", "key": "s", "modifiers": ["ctrl"], "goto": "desk"},
+            "names 'modifier', which it cannot": {"action": "key", "key": "return", "modifier": ["cmd"],
+                                                 "goto": "desk"},          # (or plain Return would satisfy it)
+            "names 'amount', 'unit', which it cannot": {"action": "scroll", "direction": "down", "unit": "page",
+                                                        "amount": 5, "goto": "desk"},
+            "names 'from', which it cannot": {"action": "drag", "from": "file", "to": "archive", "goto": "desk"},
+            "unknown modifiers 'cmd'": {"action": "key", "key": "s", "modifiers": "cmd", "goto": "desk"},
+            "'to' names 'nowhere'": {"action": "drag", "target": "file", "to": "nowhere", "goto": "desk"},
+            "a key has no target": {"action": "key", "key": "escape", "target": "inbox", "goto": "desk"},
+            "'direction' belongs to a transition of kind 'scroll'": {"action": "click", "direction": "down",
+                                                                    "goto": "desk"},
+            "'to' belongs to a transition of kind 'drag'": {"action": "click", "to": "archive", "goto": "desk"},
+            "'key' belongs to a transition of kind 'key'": {"action": "scroll", "key": "s", "goto": "desk"},
+        }
+        for words, rule in cases.items():
+            with self.assertRaisesRegex(ValueError, words):
+                load_scenario(broken(rule))
+        with self.assertRaisesRegex(ValueError, "'kinds' must be a list out of"):
+            load_scenario(broken({}, kinds=["click", "hover"]))
+        with self.assertRaisesRegex(ValueError, "'kinds' must be a list out of"):
+            load_scenario(broken({}, kinds="click"))
+        with self.assertRaisesRegex(ValueError, "a transition of kind 'drag', which the scenario's 'kinds' leave"):
+            load_scenario({**board(), "kinds": ["click", "scroll", "key"]})
+        self.assertEqual(load_scenario(board()).kinds, ACTION_KINDS)
+        fixture = load_scenario(os.path.join(FIXTURES, "library_open_close"))
+        self.assertEqual((fixture.kinds, fixture.goal_states),
+                         (("click", "type", "wait", "scroll", "key"), ("closed",)))
 
 
 class FakeRuntime:

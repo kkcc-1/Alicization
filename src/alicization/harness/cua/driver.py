@@ -27,13 +27,23 @@ scripted one. So this adapter is narrow on purpose:
   asked for, is a second call and is only sent once the text is known or likely to be there. Refs and points are
   checked against the latest frame before anything is sent. Text is never typed "to wherever the keyboard is":
   what is there cannot be seen, and it may be a password field.
+* **Scrolling, keys, dragging.** Each is there when the driver offers what it takes (``OPTIONAL``), and the
+  machine's ``kinds`` say which are; a driver without one of them still clicks and types. A scroll goes to a
+  control's token or to a point of the window. A key goes to the window, that is, to whatever has the keyboard
+  focus in it, and only a combination of the key table (``keys.py``) is ever sent. A drag is one request between
+  two points of the window, a control's centre standing for the control; it is refused on an incomplete frame
+  and when either end is, or lies in, a password field. After any of the three the frame is used up: what it
+  showed is no longer what is there, so nothing further of a batch is carried out and the next action needs a
+  new look. There is no falling back to the foreground: what the driver will not do in the background (a
+  Chromium window that is not in front does not scroll, by the driver's sources) is reported as refused.
 * **Reporting.** The driver says how far it can account for an action. Confirmed is ``ok``; sent but not
   verified, partly done and probably without effect are ``ok`` with a note, and nothing further of a batch is
   carried out; a refusal is a failure with the driver's code; a call that does not come back (the link closed
   under it, or the work was stopped) is one whose effect is not known, and a failure that may have been carried
   out, in whole or in part, says so (``ActionResult.maybe``). ``stale_frame`` is only answered when
   nothing can have been sent, because the executor answers it by trying again. Nothing the driver writes for a
-  person (summary, hint, message) is passed on: only codes and the sentences of this module.
+  person (summary, hint, message) is passed on: only codes (a refusal's ``reason``, when it is a code, among
+  them) and the sentences of this module.
 
 Nothing here can be tried on the machine the tests run on; it follows the driver's sources and is exercised
 against a scripted stand-in. ``probe`` is what the first connection of a real machine runs: it looks, sends no
@@ -43,19 +53,24 @@ input, and records what is needed to check these assumptions.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import math
 import re
 import struct
+import time
 import unicodedata
 from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from alicization.harness.cua import keys
 from alicization.harness.cua.actions import TEXT_CHARS, number, one_line
-from alicization.harness.cua.types import (MAX_IMAGE_BYTES, NOT_FOUND, STALE_FRAME, UNSUPPORTED, USER_BUSY, Action,
-                                           ActionResult, ComputerError, ComputerStatus, Element, Observation, Rect)
-from alicization.harness.cua.wire import CLOSED, RPC, TIMEOUT, TOO_LARGE, LinkError, McpSession, ToolReply
+from alicization.harness.cua.types import (BASE_KINDS, MAX_IMAGE_BYTES, MAX_SCROLL, NOT_FOUND, SCROLL_DIRECTIONS,
+                                           SCROLL_UNITS, STALE_FRAME, UNSUPPORTED, USER_BUSY, Action, ActionResult,
+                                           ComputerError, ComputerStatus, Element, Observation, Rect)
+from alicization.harness.cua.wire import (CLOSED, RPC, TIMEOUT, TOO_LARGE, WITHHELD, LinkError, McpSession,
+                                          ToolReply)
 
 # ---------------------------------------------------------------- what is asked of the driver
 DIMENSIONS = (1280, 960, 720)     # longest edge of the screenshot asked for, tried in turn until a frame fits
@@ -91,8 +106,19 @@ WANTED: dict[str, tuple[str, ...]] = {
     "click": ("capture_id",),
     "type_text": ("capture_id", "literal"),
 }
+# The kinds of action a driver may or may not have: the tool each takes, and the argument names that must be
+# on offer for it. (``press_key`` is needed anyway, for Return after typing; a key press of its own also takes
+# ``modifiers``.) A kind whose tool or names are missing is left out, and only that kind.
+OPTIONAL: dict[str, tuple[str, tuple[str, ...]]] = {
+    "scroll": ("scroll", ("direction", "by", "amount", "target", "delivery_mode", "element_token", "x", "y")),
+    "key": ("press_key", ("key", "target", "delivery_mode", "modifiers")),
+    "drag": ("drag", ("from_x", "from_y", "to_x", "to_y", "target", "delivery_mode")),
+}
 RETURN_KEY = "return"
 BACKGROUND = "background"
+# The driver's spelling of a key or a modifier, where it is not ours (``keys.py``).
+DRIVER_KEY = {"page_up": "pageup", "page_down": "pagedown"}
+DRIVER_MODIFIER = {"alt": "option"}
 
 _TOKEN = re.compile(r"s[0-9a-f]{8}:[0-9]{1,9}\Z")
 _CODE = re.compile(r"[a-z][a-z0-9_]{0,47}\Z")
@@ -118,6 +144,7 @@ HALTED = "halted"                 # ... and of one that came after ``halt``: it 
 NOTES = {"unverifiable": "sent, effect not verified", "partial": "only partly done",
          "suspected_noop": "sent, but it probably had no effect"}
 NOTHING_SENT = "nothing was sent"
+UNREAD = "the name of what is there is too long to be read in full, so nothing is done to it"
 MAYBE = "it may or may not have happened"
 LINK_GONE = "the link to the desktop is closed"
 
@@ -168,6 +195,16 @@ def _line(value: Any) -> str:
 def _shown(value: Any, limit: int) -> str:
     """Text from the screen as one printable line of at most ``limit`` characters."""
     return one_line(_line(value), limit)
+
+
+def _kept(text: str, limit: int) -> str:
+    """``text`` (one line) in at most ``limit`` characters. A text that does not fit ends in a mark made of all
+    of it, so that two texts that differ only in what was cut off are still two texts: whoever compares one
+    look at a window with the next (an approval does) sees that something changed."""
+    if len(text) <= limit:
+        return one_line(text, limit)
+    mark = " #" + hashlib.sha1(text.encode("utf-8", "replace")).hexdigest()[:8]
+    return one_line(text, limit - len(mark)) + mark
 
 
 def _box(value: Any) -> Rect | None:
@@ -221,21 +258,51 @@ def check_tools(listing: Mapping[str, Any]) -> tuple[list[str], dict[str, frozen
     of its tools offers."""
     problems: list[str] = []
     offered: dict[str, frozenset[str]] = {}
+
+    def names_of(tool: str) -> frozenset[str] | None:
+        properties = _dig(listing[tool], "properties")
+        if not isinstance(properties, dict):
+            return None
+        return frozenset(k for k in properties if isinstance(k, str) and len(k) <= ROLE_CHARS)
+
     for tool, names in NEEDED.items():
         if tool not in listing:
             problems.append(f"the tool {tool} is not offered")
             continue
-        properties = _dig(listing[tool], "properties")
-        if not isinstance(properties, dict):
+        listed = names_of(tool)
+        if listed is None:
             if names:
                 problems.append(f"the arguments of {tool} are not listed")
             offered[tool] = frozenset()
             continue
-        offered[tool] = frozenset(k for k in properties if isinstance(k, str) and len(k) <= ROLE_CHARS)
+        offered[tool] = listed
         missing = [n for n in names if n not in offered[tool]]
         if missing:
             problems.append(f"{tool} does not take {', '.join(missing)}")
+    for tool, _ in OPTIONAL.values():                 # (not needed: what is missing here only leaves a kind out)
+        if tool not in offered and tool in listing:
+            offered[tool] = names_of(tool) or frozenset()
     return problems, offered
+
+
+def lacking(offered: Mapping[str, Any]) -> dict[str, str]:
+    """The kinds of action this driver does not have, each with what is missing for it, in a few words.
+    ``offered``: the second result of ``check_tools``."""
+    out: dict[str, str] = {}
+    for kind, (tool, names) in OPTIONAL.items():
+        if tool not in offered:
+            out[kind] = f"no tool {tool}"
+            continue
+        missing = [n for n in names if n not in offered[tool]]
+        if missing:
+            out[kind] = "no " + ", ".join(f"`{n}`" for n in missing)
+    return out
+
+
+def kinds_offered(offered: Mapping[str, Any]) -> tuple[str, ...]:
+    """The kinds of action a machine on this driver has: click, type and wait, and what is not ``lacking``."""
+    missing = lacking(offered)
+    return (*BASE_KINDS, *(kind for kind in OPTIONAL if kind not in missing))
 
 
 # ---------------------------------------------------------------- one frame, as the adapter remembers it
@@ -260,6 +327,7 @@ class _Outcome:
     effect: str = "confirmed"
     code: str | None = None
     sure: bool = False
+    reason: str | None = None              # the driver's own code for why it refused, when it gave one
 
     @property
     def note(self) -> str | None:
@@ -285,14 +353,15 @@ class _Parsed:
 # ---------------------------------------------------------------- the machine
 class DriverComputer:
     """See the module docstring. ``session`` is lent: ``close()`` leaves it open. ``offered`` is the second
-    result of ``check_tools`` (without it, only the argument names every driver must have are sent). ``say``
-    receives one line for a person about each thing that is done."""
+    result of ``check_tools`` (without it, only the argument names every driver must have are sent, and the
+    machine clicks, types and waits). ``say`` receives one line for a person about each thing that is done."""
 
     def __init__(self, session: McpSession, app: str, *, offered: Mapping[str, Any] | None = None,
                  say: Callable[[str], object] | None = None, dimensions: tuple[int, ...] = DIMENSIONS):
         self._session = session
         self._app = app
         self._offered = {tool: frozenset(names) for tool, names in (offered or {}).items()}
+        self.kinds = frozenset(kinds_offered(self._offered))   # the kinds of action this driver can be asked for
         self._say = say or (lambda line: None)
         self._dimensions = dimensions
         self._pid: int | None = None
@@ -307,6 +376,7 @@ class DriverComputer:
         self.carried_out = 0              # actions for which something was sent and that did not fail
         self.uncertain = 0                # actions whose effect the driver could not confirm
         self.halted: str | None = None    # why nothing more is asked of the desktop (see ``halt``)
+        self._acting = asyncio.Lock()     # one batch of actions at a time
 
     def halt(self, why: str) -> None:
         """From this call on, ask nothing more of the desktop: looking fails in these words, and an action is
@@ -346,26 +416,38 @@ class DriverComputer:
         return parsed.observation
 
     async def act(self, actions: list[Action], frame_id: str) -> list[ActionResult]:
+        """Carry out ``actions`` on the frame ``frame_id``, one batch at a time: a second batch waits for the
+        first and then meets the frame as the first left it. Every action is checked against the frame as it is
+        when its turn comes, because a wait in the batch gives a new look, or a halt, the time to come."""
+        async with self._acting:
+            return await self._act(actions, frame_id)
+
+    async def _act(self, actions: list[Action], frame_id: str) -> list[ActionResult]:
         if self.halted is not None:
             return [self._unasked() for _ in actions]
         self._usable()
         frame = self._frame
+        stale = ActionResult(False, STALE_FRAME, "the window has been looked at again, or changed, since")
         if frame is None or frame.retired or frame.frame_id != frame_id:
-            return [ActionResult(False, STALE_FRAME, "the window has been looked at again, or changed, since")
-                    for _ in actions]
+            return [stale for _ in actions]
         results: list[ActionResult] = []
-        skip = False
+        skip: str | None = None
         for action in actions:
             if self.halted is not None:               # (while the action before this one was being told)
                 results.append(self._unasked())
                 continue
             if skip:
-                results.append(ActionResult(False, NOT_DONE, "not carried out: the action before it was not "
-                                                             "confirmed"))
+                results.append(ActionResult(False, NOT_DONE, f"not carried out: {skip}"))
+                continue
+            if self._frame is not frame or frame.retired:    # looked at again while an action of this batch waited
+                results.append(stale)
                 continue
             result = await self._carry_out(frame, action)
             results.append(result)
-            skip = not result.ok or result.message is not None
+            if not result.ok or result.message is not None:
+                skip = "the action before it was not confirmed"
+            elif frame.retired:                       # a scroll, a key or a drag: the frame is used up
+                skip = "the action before it changed what this frame showed"
         return results
 
     async def status(self) -> ComputerStatus:
@@ -374,10 +456,12 @@ class DriverComputer:
         if self.halted is not None:
             raise ComputerError(self.halted)
         try:
-            reply = await self._session.call("screen_lock", {}, timeout=STATUS_TIMEOUT_S)
+            reply = await self._session.call("screen_lock", {}, timeout=STATUS_TIMEOUT_S, unless=self._is_halted)
         except LinkError as exc:
             if exc.kind == CLOSED:
                 return ComputerStatus(connected=False, reason=LINK_GONE)
+            if exc.kind == WITHHELD:
+                raise ComputerError(self.halted or LINK_GONE) from None
             return ComputerStatus()                   # the lock state is not known: that is not a pause
         answer = reply.structured
         if not reply.is_error and (answer.get("state") == "locked" or answer.get("screen_locked") is True):
@@ -392,7 +476,15 @@ class DriverComputer:
         """One request that only looks. A look is several of them, and a halt or a close can come while one is
         under way: the next is not sent."""
         self._usable()
-        return await self._session.call(tool, arguments, timeout=OBSERVE_TIMEOUT_S)
+        try:
+            return await self._session.call(tool, arguments, timeout=OBSERVE_TIMEOUT_S, unless=self._is_halted)
+        except LinkError as exc:
+            if exc.kind == WITHHELD:                  # halted while this request waited for the one before it
+                raise ComputerError(self.halted or LINK_GONE) from None
+            raise
+
+    def _is_halted(self) -> bool:
+        return self.halted is not None
 
     def _usable(self) -> None:
         if self._closed or self._session.closed:
@@ -522,6 +614,9 @@ class DriverComputer:
         rows, notes = answer.get("elements"), answer.get("observations")
         if not isinstance(rows, list):                # no list of controls at all: nothing is known of the window
             rows, complete = [], False
+        announced = returned if _is_int(returned) else total
+        if _is_int(announced) and len(rows) < announced:
+            complete = False                          # fewer rows than it says it sent, or than there are
         if notes is None:
             notes = []
         elif not isinstance(notes, list):
@@ -558,7 +653,7 @@ class DriverComputer:
                 label = named_by_app[0]               # what the app calls it (a placeholder comes after the value
             if entry and not _line(label):            # in the driver's label, so a field that holds text has
                 facts["unnamed_text_entry"] += 1      # lost it there)
-            rect = _box(row.get("screenshot_frame")) if addressable else None
+            rect = _box(row.get("screenshot_frame"))
             if rect is None and window is not None:
                 at = _box(row.get("frame"))
                 rect = to_pixels(at, window, width, height) if at is not None else None
@@ -579,16 +674,21 @@ class DriverComputer:
             if len(name) > NAME_CHARS or len(role) > ROLE_CHARS:
                 unread.add(ref)
                 facts["cut_short"] += 1
-            elements[ref] = Element(ref, one_line(role, ROLE_CHARS) or "element", one_line(name, NAME_CHARS), rect,
+            if secure and (rect is None or rect.area <= 0):
+                complete = False                      # a password field nobody can place may lie under any point
+            elements[ref] = Element(ref, _kept(role, ROLE_CHARS) or "element", _kept(name, NAME_CHARS), rect,
                                     enabled=row.get("enabled") is not False, secure=secure)
 
         self._frames += 1
-        self.window_title = _shown(answer.get("window_title"), LABEL_CHARS)
+        self.window_title = _kept(_line(answer.get("window_title")), LABEL_CHARS)
+        # The app is the one that was pinned. What this answer calls it is what the frame says, so that an
+        # answer which names another app is a frame of another app to whoever compares two looks.
+        named_now = _kept(_line(answer.get("app_name")), LABEL_CHARS)
         capture = answer.get("capture_id")
         frame = _Frame(f"frame-{self._frames}", width, height, elements, tokens, complete, frozenset(unread),
                        capture if isinstance(capture, str) and 0 < len(capture) <= NAME_CHARS else None)
         observation = Observation(frame.frame_id, image, "image/png", width, height, tuple(elements.values()),
-                                  self.app_name or None, self.window_title or None)
+                                  named_now or self.app_name or None, self.window_title or None)
         facts["complete"] = complete
         return _Parsed(observation, frame, facts)
 
@@ -597,20 +697,33 @@ class DriverComputer:
         if action.kind == "wait":
             await asyncio.sleep(min(max(number(action.seconds) or 0.0, 0.0), MAX_WAIT_S))
             return ActionResult(True)
-        if action.kind not in ("click", "type"):
+        if not isinstance(action.kind, str) or action.kind not in self.kinds:
             return ActionResult(False, UNSUPPORTED, f"this machine cannot do {_shown(action.kind, 20)!r}")
-        aim = self._aim(frame, action)
+        if action.kind == "key":
+            return await self._press(frame, action)
+        if action.kind == "drag":
+            return await self._drag(frame, action)
+        # A scroll presses nothing, so it may go to a place on a frame whose list of controls is incomplete.
+        aim = self._aim(frame, action, by_place=frame.complete or action.kind == "scroll")
         if aim.refused is not None:
             return aim.refused
-        if any(e.ref in frame.unread for e in self._touched(frame, aim)):
-            return ActionResult(False, UNSUPPORTED, "the name of what is there is too long to be read in full, so "
-                                                    "nothing is done to it")
+        if self._unread_at(frame, aim):
+            return ActionResult(False, UNSUPPORTED, UNREAD)
         if action.kind == "click":
             return await self._click(frame, action, aim)
+        if action.kind == "scroll":
+            return await self._scroll(frame, action, aim)
         return await self._type(frame, action, aim)
 
-    def _aim(self, frame: _Frame, action: Action) -> _Aim:
-        """What the action is aimed at, checked against the frame; nothing is sent for an aim that is refused."""
+    def _unread_at(self, frame: _Frame, aim: _Aim) -> bool:
+        return any(e.ref in frame.unread for e in self._touched(frame, aim))
+
+    def _aim(self, frame: _Frame, action: Action, by_place: bool | None = None) -> _Aim:
+        """What the action is aimed at, checked against the frame; nothing is sent for an aim that is refused.
+        ``by_place``: whether a place (a bare point, or a control that has no token) may be acted on; by default
+        only on a frame whose list of controls is complete."""
+        by_place = frame.complete if by_place is None else by_place
+
         def no(code: str, why: str) -> _Aim:
             return _Aim(refused=ActionResult(False, code, why))
 
@@ -625,7 +738,7 @@ class DriverComputer:
             point = element.rect.center if element.rect is not None and element.rect.area > 0 else None
             if point is None or not (0 <= point[0] < frame.width and 0 <= point[1] < frame.height):
                 return no(UNSUPPORTED, "this element has no place on the screenshot, so it cannot be acted on")
-            if not frame.complete:
+            if not by_place:
                 return no(UNSUPPORTED, "this element can only be acted on by its place, and the list of controls "
                                        "of this window is incomplete")
             return _Aim(point=point, element=element, label=label)
@@ -634,7 +747,7 @@ class DriverComputer:
             x, y = number(point[0]), number(point[1])
             if x is None or y is None or not (0 <= x < frame.width and 0 <= y < frame.height):
                 return no(UNSUPPORTED, "the point is outside the window")
-            if not frame.complete:
+            if not by_place:
                 return no(UNSUPPORTED, "the list of controls of this window is incomplete, so a bare point "
                                        "cannot be acted on: name an element")
             return _Aim(point=(x, y), label=f"the point ({round(x)}, {round(y)})")
@@ -648,9 +761,73 @@ class DriverComputer:
                                  "delivery_mode": BACKGROUND}
         if aim.point is not None:
             where["x"], where["y"] = aim.point
-            if frame.capture_id is not None and "capture_id" in self._offered.get(tool, ()):
+            if (frame.capture_id is not None and "capture_id" in WANTED.get(tool, ())
+                    and "capture_id" in self._offered.get(tool, ())):
                 where["capture_id"], frame.capture_id = frame.capture_id, None     # good for one action
         return where
+
+    async def _once(self, frame: _Frame, tool: str, request: dict[str, Any], said: str) -> ActionResult:
+        """An action that is one request and after which the frame no longer shows what is there (a scroll, a
+        key, a drag): when it was carried out the frame is used up, whatever the driver could confirm."""
+        outcome = await self._send(frame, tool, request, said)
+        if not outcome.ok:
+            self._say(f"{said} -> {outcome.code}")
+            return self._failed(outcome)
+        frame.retired = True                          # before anybody is told: the telling may fail
+        self.carried_out += 1
+        self._say(said)
+        return self._done(outcome.note)
+
+    async def _scroll(self, frame: _Frame, action: Action, aim: _Aim) -> ActionResult:
+        direction, unit, amount = action.direction, action.unit, _whole(action.amount, MAX_SCROLL)
+        if direction not in SCROLL_DIRECTIONS or unit not in SCROLL_UNITS or amount is None:
+            return ActionResult(False, UNSUPPORTED, "this machine cannot scroll that way")
+        said = f"scroll {direction} {amount} {unit}{'' if amount == 1 else 's'} over {aim.label}"
+        request = {**self._where(frame, "scroll", aim), "direction": direction, "by": unit, "amount": amount}
+        return await self._once(frame, "scroll", request, said)
+
+    async def _press(self, frame: _Frame, action: Action) -> ActionResult:
+        """A key, to the window: to whatever has the keyboard focus in it. Only a combination of the key table
+        is sent; the gate has said whether it needed a yes."""
+        key, held = action.key, keys.ordered(action.modifiers)
+        if keys.key_class(key, action.modifiers) is None or held is None:
+            return ActionResult(False, UNSUPPORTED, "this is not a key this machine presses")
+        request = {**self._where(frame, "press_key", _Aim()), "key": DRIVER_KEY.get(key, key)}
+        if held:
+            request["modifiers"] = [DRIVER_MODIFIER.get(m, m) for m in held]
+        return await self._once(frame, "press_key", request, f"press {keys.spoken(key, held)}")
+
+    def _end(self, frame: _Frame, ref: Any, point: Any) -> _Aim:
+        """One end of a drag: always a place, the middle of a control standing for the control. An end that is
+        refused says why; nothing is sent then."""
+        aim = self._aim(frame, Action("drag", element=ref, point=point), by_place=True)
+        if aim.refused is not None or aim.point is not None:
+            return aim
+        box = aim.element.rect if aim.element is not None else None       # a control the driver addresses
+        middle = box.center if box is not None and box.area > 0 else None
+        if middle is None or not (0 <= middle[0] < frame.width and 0 <= middle[1] < frame.height):
+            return _Aim(refused=ActionResult(False, UNSUPPORTED, "this element has no place on the screenshot, so "
+                                                                 "nothing can be dragged from or to it"))
+        return _Aim(point=middle, element=aim.element, label=aim.label)
+
+    async def _drag(self, frame: _Frame, action: Action) -> ActionResult:
+        if not frame.complete:
+            return ActionResult(False, UNSUPPORTED, "the list of controls of this window is incomplete, so nobody "
+                                                    "knows what a drag would take hold of or where it would land")
+        ends = (self._end(frame, action.element, action.point), self._end(frame, action.to_element, action.to_point))
+        for end in ends:
+            if end.refused is not None:
+                return end.refused
+        if any(self._unread_at(frame, end) for end in ends):
+            return ActionResult(False, UNSUPPORTED, UNREAD)
+        if any(self._secure_at(frame, end) for end in ends):
+            return ActionResult(False, UNSUPPORTED, "dragging from or into a password field is never done")
+        (from_x, from_y), (to_x, to_y) = ends[0].point, ends[1].point
+        if abs(from_x - to_x) < 1 and abs(from_y - to_y) < 1:
+            return ActionResult(False, UNSUPPORTED, "a drag needs two different places")
+        request = {**self._where(frame, "drag", _Aim()), "from_x": from_x, "from_y": from_y, "to_x": to_x,
+                   "to_y": to_y}
+        return await self._once(frame, "drag", request, f"drag {ends[0].label} to {ends[1].label}")
 
     async def _click(self, frame: _Frame, action: Action, aim: _Aim) -> ActionResult:
         button, count = action.button, action.count
@@ -731,8 +908,11 @@ class DriverComputer:
         if self.halted is not None:
             return _Outcome(False, code=HALTED, sure=True)
         try:
-            reply = await self._session.call(tool, arguments, timeout=ACTION_TIMEOUT_S)
+            # (asked once more when the request is written: it may have waited for another one meanwhile)
+            reply = await self._session.call(tool, arguments, timeout=ACTION_TIMEOUT_S, unless=self._is_halted)
         except LinkError as exc:
+            if exc.kind == WITHHELD:
+                return _Outcome(False, code=HALTED, sure=True)
             if not exc.sent:
                 return _Outcome(False, code="not_sent", sure=True)
             if exc.kind == RPC and exc.code in _RPC_BEFORE:
@@ -753,14 +933,19 @@ class DriverComputer:
     @staticmethod
     def _outcome(reply: ToolReply) -> _Outcome:
         answer = reply.structured
-        effect = answer.get("effect") if isinstance(answer.get("effect"), str) else None
+        said = answer.get("effect")
+        effect = said if isinstance(said, str) else None
+        # An effect that is there and cannot be read says nothing, least of all that nothing was sent.
+        unread = said is not None and effect is None
+        reason = (_slug(answer.get("reason")) or _slug(_dig(answer, "refusal", "reason"))
+                  or _slug(_dig(answer, "error", "reason")))
         if reply.is_error or answer.get("status") in ("refused", "failed"):
             code = _code(answer) or "refused"
-            sure = (effect == "refused" or (effect is None and answer.get("status") == "refused")
-                    or (effect is None and code in _BEFORE_DELIVERY))
-            return _Outcome(False, code=code, sure=sure)
+            sure = not unread and (effect == "refused" or (effect is None and answer.get("status") == "refused")
+                                   or (effect is None and code in _BEFORE_DELIVERY))
+            return _Outcome(False, code=code, sure=sure, reason=reason)
         if effect == "refused":
-            return _Outcome(False, code=_code(answer) or "refused", sure=True)
+            return _Outcome(False, code=_code(answer) or "refused", sure=True, reason=reason)
         if effect == "confirmed" or effect in NOTES:
             return _Outcome(True, effect=effect)
         return _Outcome(False, code="unreadable")     # no effect named: never counted as done
@@ -780,7 +965,8 @@ class DriverComputer:
             code = USER_BUSY
         elif code == "invalid_arguments":
             code = UNSUPPORTED
-        return ActionResult(False, code, NOTHING_SENT if outcome.sure else MAYBE, maybe=not outcome.sure)
+        why = f" ({outcome.reason})" if outcome.reason else ""     # the driver's own code for it, never its words
+        return ActionResult(False, code, (NOTHING_SENT if outcome.sure else MAYBE) + why, maybe=not outcome.sure)
 
 
 def _stacking(window: dict[str, Any]) -> int | None:
@@ -802,11 +988,32 @@ def _window_facts(window: dict[str, Any]) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------- looking only
+class _Timed:
+    """A session that notes how long each of its calls took: ``took``, a tool and its milliseconds, in order."""
+
+    def __init__(self, session: McpSession):
+        self._session = session
+        self.took: list[dict[str, Any]] = []
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._session, name)
+
+    async def call(self, tool: str, arguments: dict[str, Any], **how: Any) -> ToolReply:
+        began = time.monotonic()
+        try:
+            return await self._session.call(tool, arguments, **how)
+        finally:
+            self.took.append({"tool": _shown(tool, ROLE_CHARS), "ms": round((time.monotonic() - began) * 1000, 1)})
+
+
 async def probe(session: McpSession, app: str, listing: Mapping[str, Any]) -> tuple[dict[str, Any], bytes | None]:
     """Look at one window of ``app`` without sending any input, and say what was found: the record, and the
     window's screenshot when there was one. The record holds structure and geometry, never a name, a title or a
-    value (those are in the picture only). A step that fails ends the probe; ``error`` then says why."""
+    value (those are in the picture only). It also says which of the kinds of action that a driver may or may
+    not have this one has, and how long each call of the probe took. A step that fails ends the probe;
+    ``error`` then says why."""
     problems, offered = check_tools(listing)
+    timed = _Timed(session)
     record: dict[str, Any] = {
         "driver": dict(session.server),
         "tools_offered": sorted(_shown(name, ROLE_CHARS) for name in listing)[:200],
@@ -816,27 +1023,33 @@ async def probe(session: McpSession, app: str, listing: Mapping[str, Any]) -> tu
                              "optional_and_offered": [n for n in WANTED.get(tool, ()) if n in offered.get(tool, ())],
                              "names": sorted(offered.get(tool, ()))[:80]}
                       for tool, names in NEEDED.items()},
+        # What is missing here is no error: the machine then lacks that kind of action, and only that kind.
+        "optional": {kind: {"tool": tool, "offered": tool in listing,
+                            "missing": [n for n in names if n not in offered.get(tool, ())]}
+                     for kind, (tool, names) in OPTIONAL.items()},
+        "kinds": list(kinds_offered(offered)),
+        "took_ms": timed.took,                        # every call of the probe, in order (filled in as it goes)
         "error": None,
     }
     if problems:
         record["error"] = "the driver does not offer what is needed: " + "; ".join(problems)
         return record, None
-    computer = DriverComputer(session, app, offered=offered, dimensions=DIMENSIONS[:1])
+    computer = DriverComputer(timed, app, offered=offered, dimensions=DIMENSIONS[:1])
     image: bytes | None = None
     try:
         try:
             await computer._pin()
         finally:
             record["choice_of_window"] = computer.pin_facts
-        reply = await session.call("get_window_state", computer._window_request(DIMENSIONS[0]),
-                                   timeout=OBSERVE_TIMEOUT_S)
+        reply = await timed.call("get_window_state", computer._window_request(DIMENSIONS[0]),
+                                 timeout=OBSERVE_TIMEOUT_S)
         answer = reply.structured
         image = reply.images[0][1] if reply.images else None
         record["window_state"] = _facts(answer, reply, image)
         parsed = computer._read_window(reply)
         record["frame"] = {**parsed.facts, "width": parsed.frame.width, "height": parsed.frame.height,
                            "title_chars": len(computer.window_title)}
-        lock = await session.call("screen_lock", {}, timeout=STATUS_TIMEOUT_S)
+        lock = await timed.call("screen_lock", {}, timeout=STATUS_TIMEOUT_S)
         record["lock"] = {"is_error": lock.is_error, "state": _shown(lock.structured.get("state"), 20),
                           "screen_locked": lock.structured.get("screen_locked") is True}
     except ComputerError as exc:

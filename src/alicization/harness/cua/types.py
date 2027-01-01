@@ -12,6 +12,9 @@ The executor never touches a screen itself. Everything it knows about one comes 
 Coordinates are pixels of the frame's image, with the origin at the top left. An element's ``ref`` is opaque and
 valid only for the frame it came with.
 
+Which kinds of action a machine can carry out is the machine's to say: an attribute ``kinds`` (any collection of
+names). One that says nothing can click, type and wait. ``kinds_of`` is the one place that reads it.
+
 Everything here is data; the behaviour lives in ``replay.py`` (a scripted machine), ``actions.py`` (what the model
 may ask for), ``risk.py`` (what needs the user's yes) and ``runner.py`` (the loop).
 """
@@ -21,7 +24,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
-ACTION_KINDS = ("click", "type", "wait")
+ACTION_KINDS = ("click", "type", "wait", "scroll", "key", "drag")   # every kind the executor knows
+BASE_KINDS = ("click", "type", "wait")                              # those of a machine that declares nothing
+SCROLL_DIRECTIONS = ("up", "down", "left", "right")
+SCROLL_UNITS = ("line", "page")
+MAX_SCROLL = 10                                                     # lines or pages in one scroll
 
 # ActionResult.code values a machine may answer with.
 STALE_FRAME = "stale_frame"      # the frame the action was decided on is no longer the latest one
@@ -85,7 +92,10 @@ class Observation:
 @dataclass(frozen=True)
 class Action:
     """One thing to do on a frame. The target is ``element`` (a ref of that frame) or ``point`` (its pixels);
-    ``wait`` has none. ``submit`` presses Enter after typing."""
+    ``wait`` and ``key`` have none: a key goes to whatever has the keyboard focus. ``submit`` presses Enter after
+    typing. A scroll turns the wheel ``amount`` times (``unit``: lines or pages) in ``direction``. ``key`` and
+    ``modifiers`` are names of ``keys.py``, the modifiers in its order. A drag starts at the target and ends at
+    ``to_element`` or ``to_point``."""
 
     kind: str
     element: str | None = None
@@ -95,6 +105,13 @@ class Action:
     count: int = 1
     seconds: float = 0.0
     submit: bool = False
+    direction: str | None = None
+    amount: int = 0
+    unit: str = "line"
+    key: str | None = None
+    modifiers: tuple[str, ...] = ()
+    to_element: str | None = None
+    to_point: tuple[float, float] | None = None
 
 
 @dataclass(frozen=True)
@@ -144,8 +161,9 @@ def frame_too_large(image: bytes, elements: Any) -> str | None:
 
 @runtime_checkable
 class Computer(Protocol):
-    """The seam between the executor and a machine (a scripted one here, a real desktop later). ``observe``
-    returns frames within the bounds above."""
+    """The seam between the executor and a machine (a scripted one, or a window of a real desktop). ``observe``
+    returns frames within the bounds above. A machine may also say which kinds of action it can carry out (see
+    ``kinds_of``); that is not a member of this protocol, so a machine that does not say still is one."""
 
     async def observe(self) -> Observation: ...
 
@@ -156,7 +174,19 @@ class Computer(Protocol):
     async def close(self) -> None: ...
 
 
-__all__ = ["ACTION_KINDS", "Action", "ActionResult", "Computer", "ComputerError", "ComputerStatus", "Element",
-           "MAX_ELEMENTS",
-           "MAX_FRAME_TEXT", "MAX_IMAGE_BYTES", "NOT_FOUND", "Observation", "Rect", "STALE_FRAME", "UNSUPPORTED",
-           "USER_BUSY", "frame_too_large"]
+def kinds_of(machine: Any) -> frozenset[str]:
+    """The kinds of action ``machine`` can carry out: what its ``kinds`` says, as far as the executor knows the
+    names; click, type and wait when it says nothing; none when it says none, or something that cannot be read
+    as a collection of names."""
+    declared = getattr(machine, "kinds", None)
+    if declared is None:
+        return frozenset(BASE_KINDS)
+    if isinstance(declared, (str, bytes)) or not hasattr(declared, "__iter__"):
+        return frozenset()
+    return frozenset(kind for kind in declared if isinstance(kind, str) and kind in ACTION_KINDS)
+
+
+__all__ = ["ACTION_KINDS", "Action", "ActionResult", "BASE_KINDS", "Computer", "ComputerError", "ComputerStatus",
+           "Element", "MAX_ELEMENTS", "MAX_FRAME_TEXT", "MAX_IMAGE_BYTES", "MAX_SCROLL", "NOT_FOUND", "Observation",
+           "Rect", "SCROLL_DIRECTIONS", "SCROLL_UNITS", "STALE_FRAME", "UNSUPPORTED", "USER_BUSY",
+           "frame_too_large", "kinds_of"]

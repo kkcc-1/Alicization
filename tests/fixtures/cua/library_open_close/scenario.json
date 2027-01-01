@@ -1,0 +1,533 @@
+{
+ "name": "library_open_close",
+ "task": "Find the book \"Walden\" in the library list, open its preview, then close the preview again.",
+ "start": "top",
+ "goal_states": [
+  "closed"
+ ],
+ "kinds": [
+  "click",
+  "type",
+  "wait",
+  "scroll",
+  "key"
+ ],
+ "states": {
+  "top": {
+   "image": "top.png",
+   "width": 1280,
+   "height": 800,
+   "app": "Library",
+   "title": "Books",
+   "elements": [
+    {
+     "id": "nav_books",
+     "role": "button",
+     "name": "Books",
+     "rect": [
+      12,
+      57,
+      196,
+      36
+     ]
+    },
+    {
+     "id": "nav_authors",
+     "role": "button",
+     "name": "Authors",
+     "rect": [
+      12,
+      95,
+      196,
+      36
+     ]
+    },
+    {
+     "id": "nav_notes",
+     "role": "button",
+     "name": "Notes",
+     "rect": [
+      12,
+      133,
+      196,
+      36
+     ]
+    },
+    {
+     "id": "book_list",
+     "role": "list",
+     "name": "Books",
+     "rect": [
+      264,
+      105,
+      760,
+      512
+     ]
+    },
+    {
+     "id": "book_1",
+     "role": "row",
+     "name": "Middlemarch",
+     "rect": [
+      265,
+      106,
+      758,
+      64
+     ]
+    },
+    {
+     "id": "book_2",
+     "role": "row",
+     "name": "The Left Hand of Darkness",
+     "rect": [
+      265,
+      170,
+      758,
+      64
+     ]
+    },
+    {
+     "id": "book_3",
+     "role": "row",
+     "name": "Invisible Cities",
+     "rect": [
+      265,
+      234,
+      758,
+      64
+     ]
+    },
+    {
+     "id": "book_4",
+     "role": "row",
+     "name": "The Remains of the Day",
+     "rect": [
+      265,
+      298,
+      758,
+      64
+     ]
+    },
+    {
+     "id": "book_5",
+     "role": "row",
+     "name": "Pale Fire",
+     "rect": [
+      265,
+      362,
+      758,
+      64
+     ]
+    },
+    {
+     "id": "book_6",
+     "role": "row",
+     "name": "The Periodic Table",
+     "rect": [
+      265,
+      426,
+      758,
+      64
+     ]
+    },
+    {
+     "id": "book_7",
+     "role": "row",
+     "name": "Housekeeping",
+     "rect": [
+      265,
+      490,
+      758,
+      64
+     ]
+    },
+    {
+     "id": "book_8",
+     "role": "row",
+     "name": "The Rings of Saturn",
+     "rect": [
+      265,
+      554,
+      758,
+      64
+     ]
+    }
+   ],
+   "on": [
+    {
+     "action": "scroll",
+     "target": "book_list",
+     "direction": "down",
+     "goto": "lower"
+    }
+   ]
+  },
+  "lower": {
+   "image": "lower.png",
+   "width": 1280,
+   "height": 800,
+   "app": "Library",
+   "title": "Books",
+   "elements": [
+    {
+     "id": "nav_books",
+     "role": "button",
+     "name": "Books",
+     "rect": [
+      12,
+      57,
+      196,
+      36
+     ]
+    },
+    {
+     "id": "nav_authors",
+     "role": "button",
+     "name": "Authors",
+     "rect": [
+      12,
+      95,
+      196,
+      36
+     ]
+    },
+    {
+     "id": "nav_notes",
+     "role": "button",
+     "name": "Notes",
+     "rect": [
+      12,
+      133,
+      196,
+      36
+     ]
+    },
+    {
+     "id": "book_list",
+     "role": "list",
+     "name": "Books",
+     "rect": [
+      264,
+      105,
+      760,
+      512
+     ]
+    },
+    {
+     "id": "book_9",
+     "role": "row",
+     "name": "A Room of One's Own",
+     "rect": [
+      265,
+      106,
+      758,
+      64
+     ]
+    },
+    {
+     "id": "book_10",
+     "role": "row",
+     "name": "Pedro Paramo",
+     "rect": [
+      265,
+      170,
+      758,
+      64
+     ]
+    },
+    {
+     "id": "book_11",
+     "role": "row",
+     "name": "The Dispossessed",
+     "rect": [
+      265,
+      234,
+      758,
+      64
+     ]
+    },
+    {
+     "id": "book_12",
+     "role": "row",
+     "name": "Stoner",
+     "rect": [
+      265,
+      298,
+      758,
+      64
+     ]
+    },
+    {
+     "id": "book_13",
+     "role": "row",
+     "name": "Walden",
+     "rect": [
+      265,
+      362,
+      758,
+      64
+     ]
+    },
+    {
+     "id": "book_14",
+     "role": "row",
+     "name": "The Waves",
+     "rect": [
+      265,
+      426,
+      758,
+      64
+     ]
+    },
+    {
+     "id": "book_15",
+     "role": "row",
+     "name": "Austerlitz",
+     "rect": [
+      265,
+      490,
+      758,
+      64
+     ]
+    },
+    {
+     "id": "book_16",
+     "role": "row",
+     "name": "Gilead",
+     "rect": [
+      265,
+      554,
+      758,
+      64
+     ]
+    }
+   ],
+   "on": [
+    {
+     "action": "scroll",
+     "target": "book_list",
+     "direction": "up",
+     "goto": "top"
+    },
+    {
+     "action": "click",
+     "target": "book_13",
+     "goto": "preview"
+    }
+   ]
+  },
+  "preview": {
+   "image": "preview.png",
+   "width": 1280,
+   "height": 800,
+   "app": "Library",
+   "title": "Walden",
+   "elements": [
+    {
+     "id": "nav_books",
+     "role": "button",
+     "name": "Books",
+     "rect": [
+      12,
+      57,
+      196,
+      36
+     ]
+    },
+    {
+     "id": "nav_authors",
+     "role": "button",
+     "name": "Authors",
+     "rect": [
+      12,
+      95,
+      196,
+      36
+     ]
+    },
+    {
+     "id": "nav_notes",
+     "role": "button",
+     "name": "Notes",
+     "rect": [
+      12,
+      133,
+      196,
+      36
+     ]
+    },
+    {
+     "id": "preview",
+     "role": "group",
+     "name": "Preview of Walden",
+     "rect": [
+      264,
+      30,
+      760,
+      237
+     ]
+    }
+   ],
+   "on": [
+    {
+     "action": "key",
+     "key": "escape",
+     "goto": "closed"
+    }
+   ]
+  },
+  "closed": {
+   "image": "closed.png",
+   "width": 1280,
+   "height": 800,
+   "app": "Library",
+   "title": "Books",
+   "elements": [
+    {
+     "id": "nav_books",
+     "role": "button",
+     "name": "Books",
+     "rect": [
+      12,
+      57,
+      196,
+      36
+     ]
+    },
+    {
+     "id": "nav_authors",
+     "role": "button",
+     "name": "Authors",
+     "rect": [
+      12,
+      95,
+      196,
+      36
+     ]
+    },
+    {
+     "id": "nav_notes",
+     "role": "button",
+     "name": "Notes",
+     "rect": [
+      12,
+      133,
+      196,
+      36
+     ]
+    },
+    {
+     "id": "book_list",
+     "role": "list",
+     "name": "Books",
+     "rect": [
+      264,
+      105,
+      760,
+      512
+     ]
+    },
+    {
+     "id": "book_9",
+     "role": "row",
+     "name": "A Room of One's Own",
+     "rect": [
+      265,
+      106,
+      758,
+      64
+     ]
+    },
+    {
+     "id": "book_10",
+     "role": "row",
+     "name": "Pedro Paramo",
+     "rect": [
+      265,
+      170,
+      758,
+      64
+     ]
+    },
+    {
+     "id": "book_11",
+     "role": "row",
+     "name": "The Dispossessed",
+     "rect": [
+      265,
+      234,
+      758,
+      64
+     ]
+    },
+    {
+     "id": "book_12",
+     "role": "row",
+     "name": "Stoner",
+     "rect": [
+      265,
+      298,
+      758,
+      64
+     ]
+    },
+    {
+     "id": "book_13",
+     "role": "row",
+     "name": "Walden",
+     "rect": [
+      265,
+      362,
+      758,
+      64
+     ]
+    },
+    {
+     "id": "opened",
+     "role": "text",
+     "name": "Opened",
+     "rect": [
+      934,
+      382,
+      71,
+      22
+     ]
+    },
+    {
+     "id": "book_14",
+     "role": "row",
+     "name": "The Waves",
+     "rect": [
+      265,
+      426,
+      758,
+      64
+     ]
+    },
+    {
+     "id": "book_15",
+     "role": "row",
+     "name": "Austerlitz",
+     "rect": [
+      265,
+      490,
+      758,
+      64
+     ]
+    },
+    {
+     "id": "book_16",
+     "role": "row",
+     "name": "Gilead",
+     "rect": [
+      265,
+      554,
+      758,
+      64
+     ]
+    }
+   ],
+   "on": []
+  }
+ }
+}

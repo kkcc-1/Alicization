@@ -2,8 +2,12 @@
 
 Classes: ``observe`` (waiting: nothing is touched), ``navigate`` (carried out without asking) and ``commit`` (asked
 for each time, see ``runner.py``). Two more answers stop an action before any question: ``refused`` (typing where
-a password is asked for: never done, whoever asks) and ``rejected`` (an action kind this executor does not have,
-or an action aimed at a control that is disabled: it could not do anything, so nobody is asked about it).
+a password is asked for, or dragging from or into such a field: never done, whoever asks) and ``rejected`` (a kind
+of action the machine does not have, a key that is not on the list of keys, or an action aimed at a control that
+is disabled: nobody is asked about it).
+
+The rules are tried in one order: a kind the machine lacks; what is never done; what is asked about; what goes
+ahead. The model's own word ("this commits") lifts ``navigate`` to ``commit`` and changes nothing else.
 
 The gate looks in two directions, and differently in each. What makes it ask or refuse is looked for in
 everything the action touches: the element it names and every element under the point it lands on, usable or
@@ -28,19 +32,35 @@ button, because the action touches both. An action is ``commit`` when
   are fields of forms. Or
 * the model declared it so. The model's word can only tighten: it never lowers one of the rules above.
 
+Scrolling, keys and dragging have rules of their own:
+
+* A scroll goes ahead, also at a point where no element is known and over a disabled control: the wheel moves what
+  is shown. It is ``commit`` over a control that holds a value by its role (a slider, a stepper, a picker, a pop-up
+  button, a combo box, a value or level indicator), because a wheel can change what such a control holds. One that
+  is disabled is not changed by a wheel, so it is not asked about, whether the action names it or points at it.
+* A key has no target, so nothing on the screen can be asked about it. ``keys.py`` lists the combinations that are
+  pressed and whether each is asked about; every other combination is ``rejected``, whatever the model declares.
+* A drag is ``commit`` every time: what it does depends on what is taken hold of and where it is let go, and the
+  names of two controls do not say that. It is ``refused`` when either end is, or lies in, a password field, and
+  ``rejected`` when either end is aimed at a disabled control. Its verdict names both ends.
+
 Limits, stated plainly. This is a word list, not understanding: it knows a control only by the name and role the
 machine reports, it has never been measured on real screens, and a destructive control with an unlisted or missing
-name passes as ``navigate`` when it sits inside a known element. Keyboard shortcuts, dragging and scrolling are not
-in the action space, so nothing here judges them. Treat it as a first line, not as the safety of the system.
+name passes as ``navigate`` when it sits inside a known element. A key that is pressed without asking (an arrow,
+Tab, Escape) acts on whatever has the keyboard focus, which this gate cannot see: in a list it moves the selection,
+on a slider it changes the value. A scroll over a control whose role is not on the list above is not asked about.
+Treat it as a first line, not as the safety of the system.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Collection
 from dataclasses import dataclass
 
-from alicization.harness.cua.actions import action_point, elements_at, find_element, led_by
-from alicization.harness.cua.types import ACTION_KINDS, Action, Element
+from alicization.harness.cua import keys
+from alicization.harness.cua.actions import action_point, drop_point, elements_at, find_element, led_by
+from alicization.harness.cua.types import ACTION_KINDS, BASE_KINDS, Action, Element
 
 OBSERVE, NAVIGATE, COMMIT, REFUSED, REJECTED = "observe", "navigate", "commit", "refused", "rejected"
 
@@ -71,6 +91,10 @@ _SEARCH_CJK = ("搜索", "搜寻", "搜尋", "查找", "地址栏", "網址列",
 _FIELD_ROLE = _listed(r"(?:text ?|search ?)?field|text ?area|(?:text|search|combo) ?box|input|edit")   # no "fieldset"
 _SECRET_LATIN = _listed(r"password|passcode|passphrase")
 _SECRET_CJK = ("密码", "密碼", "口令", "パスワード", "暗証")
+# Controls a wheel can change, by role: AXSlider, AXIncrementor, AXPopUpButton, a web page's "spinbutton", ...
+_VALUE_ROLE = _listed(r"slider|incrementor|stepper|spin ?button|picker|pop ?up ?button|combo ?box"
+                      r"|(?:value|level) ?indicator")
+_CANNOT = {"key": "press keys"}                    # (the other kinds are verbs already)
 LINE_BREAKS = "\n\r\u2028\u2029"                  # (other control characters never get as far as the gate)
 _JOINED = re.compile(r"[_\-\u2010-\u2015]+")        # send_button, Sign-out
 _CAMEL = re.compile(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")   # sendButton, AXSearchField
@@ -82,12 +106,15 @@ class Verdict:
     user and for telling a repeat: the element the action names, else the smallest one under its point; when
     that one has no name of its own (an icon), the control around it whose name or role matched a commit word.
     A refused action is named after the password field, one aimed at a disabled control after that control.
-    ``targets`` is the whole target set."""
+    ``targets`` is the whole target set. A drag has two places: ``target`` and ``targets`` are those of the place
+    it starts at, ``end`` and ``ends`` those of the place it is let go at. A key has none."""
 
     cls: str
     reason: str = ""
     target: Element | None = None
     targets: tuple[Element, ...] = ()
+    end: Element | None = None
+    ends: tuple[Element, ...] = ()
 
 
 def target_set(action: Action, elements: tuple[Element, ...]) -> list[Element]:
@@ -127,20 +154,87 @@ def _asks_for_a_secret(el: Element) -> bool:
     return bool(_SECRET_LATIN.search(text)) or any(w in text for w in _SECRET_CJK)
 
 
-def classify(action: Action, elements: tuple[Element, ...], declared: str = "normal") -> Verdict:
+def _secret(touched: list[Element]) -> Element | None:
+    """The password field among them: one marked so by the machine first, else one that asks for one by name."""
+    return (next((e for e in touched if e.secure), None)
+            or next((e for e in touched if _asks_for_a_secret(e)), None))
+
+
+def _declared(declared: str | None) -> bool:
+    return declared not in (None, "", "normal")      # (whatever else it says: its word can only tighten)
+
+
+def _key(action: Action, declared: str | None) -> Verdict:
+    cls = keys.key_class(action.key, action.modifiers)
+    if cls is None:
+        return Verdict(REJECTED, "not a key this version presses")
+    if cls == keys.COMMIT:
+        return Verdict(COMMIT, "this key can change or send something, and it goes to whatever has the keyboard "
+                               "focus")
+    return Verdict(COMMIT, "declared by the model") if _declared(declared) else Verdict(NAVIGATE)
+
+
+def _place(named: Element | None, point: tuple[float, float] | None,
+           elements: tuple[Element, ...]) -> tuple[Element | None, list[Element], tuple[Element, ...]]:
+    """One end of a drag: (what it is aimed at, everything it touches, its target set). The first two count
+    disabled elements, the third does not."""
+    spot = elements_at(point, elements, usable_only=False)
+    aim = named if named is not None else (spot[0] if spot else None)
+    return aim, led_by(named, spot), tuple(led_by(named, elements_at(point, elements)))
+
+
+def _drag(action: Action, elements: tuple[Element, ...]) -> Verdict:
+    places = [_place(find_element(elements, action.element), action_point(action, elements), elements),
+              _place(find_element(elements, action.to_element), drop_point(action, elements), elements)]
+    named_after = [targets[0] if targets else aim for aim, _, targets in places]
+    which = ("the place it starts at", "the place it is let go at")
+
+    def verdict(cls: str, reason: str) -> Verdict:
+        return Verdict(cls, reason, named_after[0], places[0][2], named_after[1], places[1][2])
+
+    for i, (_, touched, _) in enumerate(places):
+        secret = _secret(touched)
+        if secret is not None:
+            named_after[i] = secret
+            return verdict(REFUSED, f"{which[i]} is a password field; dragging from or into one is never done")
+    for i, (aim, _, _) in enumerate(places):
+        if aim is not None and not aim.enabled:
+            named_after[i] = aim
+            return verdict(REJECTED, f"{which[i]} is a disabled control")
+    return verdict(COMMIT, "a drag moves or changes what it takes hold of")
+
+
+def classify(action: Action, elements: tuple[Element, ...], declared: str = "normal",
+             kinds: Collection[str] = BASE_KINDS) -> Verdict:
+    """``kinds``: the kinds of action the machine can carry out (``types.kinds_of``)."""
     if action.kind not in ACTION_KINDS:
         return Verdict(REJECTED, f"unknown action {action.kind!r}")
+    if action.kind not in kinds:
+        return Verdict(REJECTED, f"this machine cannot {_CANNOT.get(action.kind, action.kind)}")
     if action.kind == "wait":
         return Verdict(OBSERVE)
+    if action.kind == "key":
+        return _key(action, declared)
+    if action.kind == "drag":
+        return _drag(action, elements)
     targets = tuple(target_set(action, elements))
     target = targets[0] if targets else None
     named = find_element(elements, action.element)
     spot = elements_at(action_point(action, elements), elements, usable_only=False)
     touched = led_by(named, spot)                    # usable or not
     field = spot[0] if spot else target              # where keys land: the innermost thing there
+    if action.kind == "scroll":
+        # (a disabled control is not changed by a wheel, also when the action names it)
+        holder = next((e for e in targets if e.enabled and _VALUE_ROLE.search(_spelled(e.role))), None)
+        if holder is not None:
+            named_here = target is not None and bool(target.name.strip())
+            return Verdict(COMMIT, "a scroll wheel can change what this control holds",
+                           target if named_here else holder, targets)
+        if _declared(declared):
+            return Verdict(COMMIT, "declared by the model", target, targets)
+        return Verdict(NAVIGATE, "", target, targets)
     if action.kind == "type":
-        secret = (next((e for e in touched if e.secure), None)               # (named after the field that is one)
-                  or next((e for e in touched if _asks_for_a_secret(e)), None))
+        secret = _secret(touched)                    # (the action is named after the field that is one)
         if secret is not None:
             return Verdict(REFUSED, "typing into a password field is never done; the user has to type it",
                            secret, targets)
@@ -166,7 +260,7 @@ def classify(action: Action, elements: tuple[Element, ...], declared: str = "nor
             return Verdict(COMMIT, "Enter is pressed outside a search or address field", target, targets)
         if any(c in (action.text or "") for c in LINE_BREAKS):
             return Verdict(COMMIT, "the text has a line break, which is Enter to many fields", target, targets)
-    if declared not in (None, "", "normal"):         # (whatever else it says: its word can only tighten)
+    if _declared(declared):
         return Verdict(COMMIT, "declared by the model", target, targets)
     return Verdict(NAVIGATE, "", target, targets)
 

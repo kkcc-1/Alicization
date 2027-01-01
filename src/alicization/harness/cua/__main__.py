@@ -57,10 +57,11 @@ from urllib.parse import urlsplit
 
 from alicization.harness.cua import RunnerSettings
 from alicization.harness.cua.actions import COORDS, one_line, sendable
-from alicization.harness.cua.driver import DriverComputer, check_tools, probe
+from alicization.harness.cua.driver import DriverComputer, check_tools, lacking, probe
 from alicization.harness.cua.model import TOOL_CHOICES, Profile
 from alicization.harness.cua.replay import ReplayComputer
 from alicization.harness.cua.runner import CuaRunnerBackend
+from alicization.harness.cua.types import ACTION_KINDS
 from alicization.harness.cua.wire import LinkError, McpSession
 from alicization.harness.llm import PRESETS, LLMConfig, aclose_pooled_clients
 from alicization.net_utils import provider_key
@@ -293,6 +294,7 @@ async def run(args: argparse.Namespace, transport: Any = None) -> tuple[int, dic
     calls = [c for step in backend.trace for c in step.get("calls", [])]
     trace = {
         "scenario": computer.scenario.name,
+        "kinds": list(computer.scenario.kinds),
         "task_from": _task_from(args) if given else "scenario",
         "model": cfg.model,
         "endpoint": _host(cfg.url),
@@ -594,6 +596,8 @@ async def live(args: argparse.Namespace, transport: Any = None,
             problems, offered = check_tools(listing)
             if problems:
                 raise ValueError("\n".join(_unfit(problems, listing)))
+            for kind, why in lacking(offered).items():   # the task goes on without it: say so where it is read
+                shown = say(f"not offered by this driver: {kind} ({why})") and shown
             if not shown:                            # (a probe only looks, and its record is what it is for)
                 raise ValueError(UNSEEN)
             assert plan is not None
@@ -710,6 +714,7 @@ async def _work(args: argparse.Namespace, session: McpSession, offered: dict[str
         "mode": "driver",
         "driver": dict(session.server),
         "app": computer.app_name,
+        "kinds": [kind for kind in ACTION_KINDS if kind in computer.kinds],
         "task_from": _task_from(args),
         "model": cfg.model,
         "endpoint": _host(cfg.url),

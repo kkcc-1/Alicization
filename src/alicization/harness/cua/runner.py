@@ -11,14 +11,19 @@ One step of a turn:
 1. *Look.* Ask the machine whether the user has taken it over; if so nothing is sent until they are done (or the
    turn fails after ``pause_timeout_s``). Then take a new frame.
 2. *Decide.* One model call, one decision (``actions.py``). An unusable answer is never carried out; two in a row
-   end the turn.
+   end the turn. The machine says which kinds of action it can carry out (``types.kinds_of``); what it says at
+   the start of a step is what the model is offered, what its answer is read against and what the gate allows,
+   in that step.
 3. *Gate.* ``risk.py`` says whether the action may go ahead, needs the user's yes, or is never done.
 4. *Ask* (commit actions only). A request is parked with the permission broker and announced as a
    ``permission_request`` event. Only a one-time approval lets the action through, and only if the screen is still
    the one that was asked about when the answer arrives: the machine is looked at again, and when the window or any
    element has changed (for a bare point: anything in the picture) the approval is dropped and the model decides
    afresh. A denial ends the turn. No answer in time ends it as failed. An action that needed a yes needs a new one
-   every time; a repeat says so in its title.
+   every time; a repeat says so in its title. A drag is asked about with both of its places and goes ahead only
+   when both are what they were. A key has no place: its question names the window and says that the key goes to
+   whatever has the keyboard focus, and the approval holds while the window and its elements are what they were
+   (the picture may differ: what has the focus cannot be seen in it anyway).
 5. *Act*, on the frame the decision (or the approval) was checked against. ``stale_frame`` is answered by looking
    again and trying once more if the target is still there (after an approval: under the same condition as in 4).
 6. *Settle*, then start over.
@@ -75,19 +80,22 @@ import logging
 import secrets
 import time
 from array import array
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from typing import Any
 
 from alicization.harness.backends.types import (BackendCapabilities, BackendEvent, BackendSession, PermissionDetails,
                                                  PermissionOption, PreflightReport, Receipt)
 from alicization.harness.cua import NAME, RunnerSettings
-from alicization.harness.cua.actions import (action_point, element_label, elements_at, find_element, index_elements,
-                                             led_by, one_line, sendable, target_label)
+from alicization.harness.cua.actions import (NAME_CHARS, action_point, drop_point, element_label, elements_at,
+                                             find_element, index_elements, led_by, one_line, place_label, sendable,
+                                             target_label)
+from alicization.harness.cua.keys import spoken
 from alicization.harness.cua.model import CallInfo, CuaModel, ModelError, Profile
 from alicization.harness.cua.risk import COMMIT, REFUSED, REJECTED, Verdict, classify
-from alicization.harness.cua.types import (STALE_FRAME, UNSUPPORTED, USER_BUSY, Action, ActionResult, Computer,
-                                           ComputerError, ComputerStatus, Element, Observation, Rect,
-                                           frame_too_large)
+from alicization.harness.cua.types import (BASE_KINDS, STALE_FRAME, UNSUPPORTED, USER_BUSY, Action, ActionResult,
+                                           Computer, ComputerError, ComputerStatus, Element, Observation, Rect,
+                                           frame_too_large, kinds_of)
 from alicization.harness.llm import LLMConfig
 from alicization.harness.permissions import PermissionBroker, ResolveResult
 
@@ -136,9 +144,16 @@ class _Job:
     announced: set[str] = field(default_factory=set)   # requests whose end has been said
 
 
-def _what(action: Action, target: Element | None) -> str:
-    """What an action does, in words that hold neither pixels nor the text typed."""
+def _what(action: Action, target: Element | None, end: Element | None = None) -> str:
+    """What an action does, in words that do not hold the text typed. ``end``: what a drag is let go at."""
     where = target_label(target, action.point)
+    if action.kind == "scroll":
+        amount = f"{action.amount} {action.unit}" + ("" if action.amount == 1 else "s")
+        return f"scroll {action.direction} {amount} " + (f"over {where}" if target is not None else where)
+    if action.kind == "key":
+        return "press " + (spoken(action.key, action.modifiers) if action.key else "a key")
+    if action.kind == "drag":
+        return f"drag {place_label(target, action.point)} to {place_label(end, action.to_point)}"
     if action.kind == "click":
         verb = "click"
         if action.button == "right":
@@ -151,6 +166,16 @@ def _what(action: Action, target: Element | None) -> str:
     if action.kind == "wait":
         return f"wait {action.seconds:g} s"
     return action.kind
+
+
+def _asked(action: Action, what: str, obs: Observation) -> str:
+    """The words of a question about an action. A key has no place on the screen, so its question says where it
+    goes: to whatever has the keyboard focus, in the window that is named as far as the machine names it."""
+    if action.kind != "key":
+        return what
+    window = f' in the window "{one_line(obs.title, NAME_CHARS)}"' if obs.title else ""
+    app = (" of " if window else " in ") + one_line(obs.app, NAME_CHARS) if obs.app else ""
+    return f"{what}{window}{app}: the key goes to whatever has the keyboard focus there"
 
 
 def _fold(text: str) -> str:
@@ -210,29 +235,51 @@ def _plain(text: str, typed: list[_Typed]) -> str:
     return one_line(_scrub(line, typed), MACHINE_CHARS)
 
 
-def _key(action: Action, target: Element | None) -> tuple[Any, ...]:
-    """What makes two actions "the same": kind, target (by role and name, else by a coarse position), how."""
+def _roughly(spot: tuple[float, float] | None) -> tuple[Any, ...]:
+    return (round(spot[0] / 10), round(spot[1] / 10)) if spot is not None else ()
+
+
+def _place(el: Element | None, point: tuple[float, float] | None) -> tuple[Any, ...]:
+    """One end of a drag, for telling two drags apart: what is there by role and name, and roughly where (the
+    point given, else the middle of the element). Both, because two drags along one slider differ only in where."""
+    spot = point
+    if spot is None and el is not None and el.rect is not None:
+        spot = el.rect.center
+    return (el.role if el is not None else None, el.name if el is not None else None, *_roughly(spot))
+
+
+def _key(action: Action, target: Element | None, end: Element | None = None) -> tuple[Any, ...]:
+    """What makes two actions "the same": kind, target (by role and name, else by a coarse position), how. For a
+    scroll the how is direction, amount and unit; for a key, the key and its modifiers (which are kept in one
+    order); a drag is told by both of its places, in their order."""
     where: tuple[Any, ...]
-    if target is not None and target.name.strip():
+    if action.kind == "drag":
+        where = _place(target, action.point)
+    elif target is not None and target.name.strip():
         where = (target.role, target.name)
     else:                                            # nothing to call it by: its role and roughly where it is
         where = (target.role if target is not None else None,)
-        spot = target.rect.center if target is not None and target.rect is not None else action.point
-        if spot is not None:
-            where += (round(spot[0] / 10), round(spot[1] / 10))
+        where += _roughly(target.rect.center if target is not None and target.rect is not None else action.point)
     text_hash = hashlib.sha1(action.text.encode()).hexdigest() if action.text else None
-    return (action.kind, where, action.button, action.count, action.submit, text_hash)
+    drop = _place(end, action.to_point) if action.kind == "drag" else None
+    return (action.kind, where, action.button, action.count, action.submit, text_hash,
+            action.direction, action.amount, action.unit, action.key, action.modifiers, drop)
+
+
+def _ms(seconds: float) -> float:
+    return round(seconds * 1000, 1)
 
 
 def _call_record(info: CallInfo) -> dict[str, Any]:
     return {"latency_ms": round(info.latency_ms, 1), "usage": info.usage if isinstance(info.usage, dict) else {}}
 
 
-def _names(action: Action, obs: Observation) -> list[tuple[str, str, bool, bool]]:
+def _names(action: Action, obs: Observation, drop: bool = False) -> list[tuple[str, str, bool, bool]]:
     """What an action touches in a frame, by sort: the element it names and everything under its point, the
-    disabled ones too (the gate looks at those as well)."""
-    under = elements_at(action_point(action, obs.elements), obs.elements, usable_only=False)
-    named = find_element(obs.elements, action.element)
+    disabled ones too (the gate looks at those as well). ``drop``: at the place a drag is let go at."""
+    point = drop_point(action, obs.elements) if drop else action_point(action, obs.elements)
+    under = elements_at(point, obs.elements, usable_only=False)
+    named = find_element(obs.elements, action.to_element if drop else action.element)
     return sorted((e.role, e.name, e.secure, e.enabled) for e in led_by(named, under))
 
 
@@ -268,23 +315,32 @@ def _same_target(action: Action, old: Observation, new: Observation) -> Action |
     overlap (``_twin`` picks among look-alikes), and the elements under its centre are the same too. A point is the
     same when the elements under it are, usable or not, and, where none is known, when the screenshot is unchanged.
     Nothing is the same in another window: the application and the window title must be the ones it was aimed in.
-    That is everything the gate looks at; ``_reaim`` asks the gate again all the same."""
+    That is everything the gate looks at; ``_reaim`` asks the gate again all the same.
+
+    A drag has two places, and each has to be the same in this sense. A key has none. What it is aimed at is
+    the window as a whole, so it is the same while the window and every element in it are what and where they
+    were, whether it was asked about or not."""
     if action.kind == "wait":
         return action
     if (old.app, old.title) != (new.app, new.title):
         return None
+    if action.kind == "key":
+        return action if _described(old) == _described(new) else None
     aimed = action
-    if action.element is not None:
-        was = find_element(old.elements, action.element)
-        now = _twin(was, old, new) if was is not None else None
-        if now is None:
+    for end in ("element", "to_element"):            # (only a drag has the second)
+        ref = getattr(action, end)
+        if ref is not None:
+            was = find_element(old.elements, ref)
+            now = _twin(was, old, new) if was is not None else None
+            if now is None:
+                return None
+            aimed = dataclasses.replace(aimed, **{end: now.ref})
+    for drop in (False, True) if action.kind == "drag" else (False,):
+        before = _names(action, old, drop)
+        if before != _names(aimed, new, drop):
             return None
-        aimed = dataclasses.replace(action, element=now.ref)
-    before = _names(action, old)
-    if before != _names(aimed, new):
-        return None
-    if not before and old.image != new.image:
-        return None
+        if not before and old.image != new.image:
+            return None
     return aimed
 
 
@@ -293,7 +349,15 @@ def _described(obs: Observation) -> list[tuple[Any, ...]]:
     return [(e.role, e.name, e.secure, e.enabled, e.rect) for e in obs.elements]
 
 
-def _reaim(action: Action, old: Observation, new: Observation, declared: str, verdict: Verdict) -> Action | None:
+def _by_point(action: Action) -> bool:
+    """Whether a place of the action was given as a point: nothing but the picture says what is there."""
+    if action.kind in ("wait", "key"):
+        return False
+    return action.element is None or (action.kind == "drag" and action.to_element is None)
+
+
+def _reaim(action: Action, old: Observation, new: Observation, declared: str, verdict: Verdict,
+           kinds: Collection[str] = BASE_KINDS) -> Action | None:
     """``_same_target``, and the gate asked again on the new frame: the action goes ahead only when the gate says
     of it what it said before. Whatever was approved, or was about to be retried, was an action the gate let
     through as it then was.
@@ -303,14 +367,16 @@ def _reaim(action: Action, old: Observation, new: Observation, declared: str, ve
     another file, leaves the button's own role, name and box as they were). For a bare point the elements say
     little about what is drawn there, so the screenshot has to be the same too, byte for byte. (A real desktop
     changes all the time, a clock is enough: there this will need to be narrowed to the window or the region
-    around the target, and until then an approval that meets a changed screen is asked for again.)"""
+    around the target, and until then an approval that meets a changed screen is asked for again.) A drag with
+    either place given as a point is held to the picture in the same way. A key is not: it has no place, and the
+    picture does not show what has the keyboard focus, which its question said."""
     aimed = _same_target(action, old, new)
-    if aimed is None or classify(aimed, new.elements, declared).cls != verdict.cls:
+    if aimed is None or classify(aimed, new.elements, declared, kinds).cls != verdict.cls:
         return None
     if verdict.cls == COMMIT:
         if _described(old) != _described(new):
             return None
-        if aimed.element is None and old.image != new.image:
+        if _by_point(aimed) and old.image != new.image:
             return None
     return aimed
 
@@ -319,7 +385,10 @@ class CuaRunnerBackend:
     """See the module docstring. ``computer``: the machine. ``llm``: the model endpoint (an ``LLMConfig`` or what
     ``LLMConfig.from_dict`` takes). ``broker``: the permission broker to park requests with (the registry's shared
     one, so a panel shows them; its own when none is given). ``transport``: an ``httpx`` transport, for tests.
-    ``trace``: set it to a list and every model step appends a record (the development command does)."""
+    ``trace``: set it to a list and every model step appends a record (the development command does). A record
+    also says how long the step's question to the machine, its look at it and its action took (``status_ms``,
+    ``look_ms``, ``act_ms``; ``check_look_ms`` for the look before a claim of completion is checked): durations
+    and nothing else."""
 
     name = NAME
 
@@ -574,11 +643,15 @@ class CuaRunnerBackend:
             raise _End("turn_error", error="the computer is not connected")
         return status
 
-    async def _wait_while_paused(self, job: _Job) -> None:
+    async def _wait_while_paused(self, job: _Job) -> float:
+        """Wait until the user is done with the machine. Returns how long the first question about it took, in
+        seconds (the cost of asking on a step where nobody was in the way)."""
         cfg = self.settings
+        asked = time.monotonic()
         status = await self._status(job)
+        took = time.monotonic() - asked
         if not status.paused:
-            return
+            return took
         self._say_paused(job)
         until = time.monotonic() + cfg.pause_timeout_s
         while status.paused:
@@ -590,6 +663,7 @@ class CuaRunnerBackend:
             status = await self._status(job)
         job.pause_said = False                       # this pause is over: the next one is said again
         job.session.history.append("(paused while the user was using the computer; the screen may have changed)")
+        return took
 
     async def _turn(self, job: _Job) -> None:
         cfg, s = self.settings, job.session
@@ -598,12 +672,15 @@ class CuaRunnerBackend:
         while True:
             if decisions >= cfg.max_steps:
                 raise _End("turn_error", error=f"step budget exhausted ({cfg.max_steps} steps)")
-            await self._wait_while_paused(job)
+            kinds = kinds_of(self.computer)          # one answer for the model, the parser and the gate
+            status_s = await self._wait_while_paused(job)
+            began = time.monotonic()
             obs = await self._look(job)
+            took = {"status_ms": _ms(status_s), "look_ms": _ms(time.monotonic() - began)}
             index = index_elements(obs, self.model.profile.max_elements)
             decisions += 1
             decision, info = await self._bounded(
-                job, self.model.decide(list(s.instructions), list(s.history), obs, index))
+                job, self.model.decide(list(s.instructions), list(s.history), obs, index, kinds))
             call = _call_record(info)
             if decision.dropped:
                 s.history.append(f"({decision.dropped} more function calls in the same answer were ignored: "
@@ -612,17 +689,20 @@ class CuaRunnerBackend:
             if decision.kind == "invalid":
                 invalid_run += 1
                 s.history.append(f"(unusable answer, nothing was done: {said})")
-                self._record(kind="invalid", note=said, calls=[call])
+                self._record(kind="invalid", note=said, calls=[call], **took)
                 if invalid_run >= cfg.invalid_decisions:
                     raise _End("turn_error", error=f"the model gave {invalid_run} unusable answers in a row ({said})")
                 continue
             invalid_run = 0
             if decision.kind == "fail":
-                self._record(kind="fail", note=said, calls=[call])
+                self._record(kind="fail", note=said, calls=[call], **took)
                 raise _End("turn_error", error=said)
             if decision.kind == "done":
-                rec = self._record(kind="done", note=said, verified=False, reason="not checked", calls=[call])
+                rec = self._record(kind="done", note=said, verified=False, reason="not checked", calls=[call],
+                                   **took)
+                began = time.monotonic()
                 fresh = await self._look(job)
+                rec["check_look_ms"] = _ms(time.monotonic() - began)
                 check, vinfo = await self._bounded(
                     job, self.model.verify(list(s.instructions), list(s.history), fresh, decision.text))
                 why = _scrub(check.reason, s.typed)
@@ -640,18 +720,24 @@ class CuaRunnerBackend:
 
             action: Action = decision.action
             self._remember_typed(s, action.text)
-            verdict = classify(action, obs.elements, decision.risk)
-            what = _what(action, verdict.target)
+            verdict = classify(action, obs.elements, decision.risk, kinds)
+            what = _what(action, verdict.target, verdict.end)
             note = _scrub(decision.note, s.typed)
-            key = _key(action, verdict.target)
+            key = _key(action, verdict.target, verdict.end)
             seen = (key, hashlib.sha1(obs.image).hexdigest())
             same = same + 1 if seen == last else 1
             last = seen
             rec = self._record(kind=action.kind,
                                target=element_label(verdict.target) if verdict.target is not None else None,
-                               note=note, risk=verdict.cls, calls=[call], result="unfinished")
+                               note=note, risk=verdict.cls, calls=[call], result="unfinished", **took)
             if action.text:
                 rec["text_len"] = len(action.text)
+            if action.kind == "scroll":
+                rec.update(direction=action.direction, amount=action.amount, unit=action.unit)
+            elif action.kind == "key":
+                rec.update(key=action.key, modifiers=list(action.modifiers))
+            elif action.kind == "drag":
+                rec["end"] = element_label(verdict.end) if verdict.end is not None else None
             if same >= cfg.stuck_fail:
                 rec["result"] = "stuck"
                 raise _End("turn_error", error=f"stuck: the same step was tried {same} times and the screen did "
@@ -662,10 +748,10 @@ class CuaRunnerBackend:
                 continue
             if verdict.cls == COMMIT:
                 rec["result"] = "not_approved"
-                await self._approve(job, what, key, verdict)
+                await self._approve(job, _asked(action, what, obs), key, verdict)
                 rec["result"] = "unfinished"
                 fresh = await self._look(job)
-                aimed = _reaim(action, obs, fresh, decision.risk, verdict)
+                aimed = _reaim(action, obs, fresh, decision.risk, verdict, kinds)
                 if aimed is None:
                     s.history.append(f"(approved, but the screen changed before it was done, so nothing was done: "
                                      f"{what})")
@@ -675,13 +761,17 @@ class CuaRunnerBackend:
             if job.cancelled:
                 raise self._stopped()                # decided, not handed over: dropped
             commit_key = key if verdict.cls == COMMIT else None
+            began = time.monotonic()
             result = await self._dispatch(job, action, obs, note, what, commit_key)
+            rec["act_ms"] = _ms(time.monotonic() - began)
             if result.code == STALE_FRAME and not result.maybe:
                 # The machine has moved on and nothing was done: look again, try once more.
                 fresh = await self._look(job)
-                aimed = _reaim(action, obs, fresh, decision.risk, verdict)
+                aimed = _reaim(action, obs, fresh, decision.risk, verdict, kinds)
                 if aimed is not None and not job.cancelled:
+                    began = time.monotonic()
                     result = await self._dispatch(job, aimed, fresh, note, what, commit_key)
+                    rec["act_ms"] = round(rec["act_ms"] + _ms(time.monotonic() - began), 1)
             s.steps += 1
             outcome = rec["result"] = "ok" if result.ok else result.code or "error"
             seen = _plain(result.message or "", s.typed)
