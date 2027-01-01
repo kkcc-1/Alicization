@@ -1506,6 +1506,37 @@ class HaltTests(MachineCase):
         self.assertEqual((stand.count, computer.carried_out), (1, 1))
 
 
+    async def test_a_halt_that_comes_while_the_driver_answers_keeps_the_next_request_back(self):
+        def halting(tool: str) -> Any:
+            """The stand-in's own answer to ``tool``, given after the adapter was halted."""
+            def answer(request: dict[str, Any]) -> Any:
+                computer.halt("stopped")
+                return stand.answer(tool, request["params"]["arguments"])
+
+            return answer
+
+        # Under the text of an action that is text and then Enter: the text is there, Enter is not pressed.
+        computer, stand, obs = await self.looking()
+        stand.answers["type_text"] = [halting("type_text")]
+        action = Action("type", element=self.named(obs, "Title").ref, text="dear all", submit=True)
+        result = (await self.act(computer, obs.frame_id, action))[0]
+        self.assertEqual((result.ok, result.code, result.message, result.maybe),
+                         (False, "enter_not_pressed", "the text was typed; Enter was not pressed", True))
+        self.assertEqual((stand.typed, stand.keys, computer.carried_out, computer.uncertain),
+                         (["dear all"], [], 1, 0))
+        self.assertEqual(self.lines[-1], 'type 8 characters into text field "Title"; Enter -> halted')
+        # Under a look, which is several requests: the next one is not sent.
+        computer, stand = await self.machine()
+        stand.answers["list_apps"] = [halting("list_apps")]
+        await self.refuses(computer.observe(), "stopped")
+        self.assertEqual([name for name, _ in stand.calls], ["list_apps"])
+        computer, stand = await self.machine()
+        stand.pad = {1280: MAX_IMAGE_BYTES}               # the first picture is too large: a smaller one would follow
+        stand.answers["get_window_state"] = [halting("get_window_state")]
+        await self.refuses(computer.observe(), "stopped")
+        self.assertEqual(len(self.sent(stand, "get_window_state")), 1)
+
+
 class LifeTests(MachineCase):
     async def test_the_lock_state_is_read_and_nothing_is_sent_for_it(self):
         computer, stand = await self.machine()
@@ -1819,6 +1850,40 @@ class LiveTests(CommandCase):
         code, trace, said = await self.work(Script([ADD, DONE], [YES]))
         self.assertEqual((code, trace["error"], self.stand.count), (0, None, 1))
         self.assertIn('click button "Add"', said)
+
+    async def test_a_run_stopped_by_a_signal_asks_nothing_more_of_the_desktop(self):
+        async def as_a_process_of_its_own(*given: Any) -> Any:
+            return await work(*given[:-1], True)          # with the signal handlers of one
+
+        def stopped_while_the_model_answers(decision: Any) -> Any:
+            async def answer() -> Any:
+                # The signal is handled in the turn of the loop in which the model's answer is ready. The run goes
+                # on with that answer before a cancellation that was only scheduled gets its turn.
+                self.assertIsNot(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
+                os.kill(os.getpid(), signal.SIGTERM)
+                while not asked:
+                    await asyncio.sleep(0)
+                return decision
+
+            return answer
+
+        def cancel(backend: Any, *given: Any) -> Any:
+            asked.append(True)                            # the stop has been asked for; nothing of it has run
+            return cancelling(backend, *given)
+
+        work, cancelling, asked = command._work, CuaRunnerBackend.cancel, []
+        send = call("click", element="e6", note="send it")
+        with mock.patch.object(command, "_work", as_a_process_of_its_own), \
+                mock.patch.object(CuaRunnerBackend, "cancel", cancel):
+            code, trace, _ = await self.work(Script([stopped_while_the_model_answers(ADD), DONE], [YES]))
+            self.assertEqual((code, trace["error"], self.sent(self.stand, *INPUT)), (1, "stopped by a signal", []))
+            self.assertEqual((trace["actions_carried_out"], trace["actions_not_confirmed"]), (0, 0))
+            asked.clear()                                 # and a yes is not given, nor said, after it
+            code, trace, said = await self.work(Script([stopped_while_the_model_answers(send), DONE], [YES]),
+                                                "--auto-allow")
+            self.assertEqual((code, trace["error"], self.sent(self.stand, *INPUT)), (1, "stopped by a signal", []))
+            self.assertNotIn("allow", [c["answer"] for c in trace["confirmations"]])
+            self.assertNotIn("-> allow", said)
 
     async def test_the_model_reads_what_could_not_be_verified(self):
         stand = StandIn()

@@ -662,6 +662,7 @@ async def _work(args: argparse.Namespace, session: McpSession, offered: dict[str
             raise ValueError(f"the task was not accepted: {receipt.note}")
 
         def stop(why: str) -> None:
+            computer.halt(why)                       # now. (What follows takes effect when the loop gets to it.)
             if not stopped:
                 stopped.append(why)
                 stopping.append(loop.create_task(backend.cancel(chat)))
@@ -677,7 +678,7 @@ async def _work(args: argparse.Namespace, session: McpSession, offered: dict[str
             loop.add_signal_handler(number, stop, "stopped by a signal")
         async for ev in events:
             if ev.type == "permission_request":
-                answer = "allow" if args.auto_allow else "deny"
+                answer = "allow" if args.auto_allow and computer.halted is None else "deny"
                 tell(f"confirmation: {ev.title} -> {answer}")
                 if computer.halted is not None:      # a yes that could not be shown is a no
                     answer = "deny"

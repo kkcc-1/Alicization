@@ -328,8 +328,7 @@ class DriverComputer:
         parsed: _Parsed | None = None
         for dimension in self._dimensions:
             try:
-                reply = await self._session.call("get_window_state", self._window_request(dimension),
-                                                 timeout=OBSERVE_TIMEOUT_S)
+                reply = await self._read("get_window_state", self._window_request(dimension))
             except LinkError as exc:
                 if exc.kind == TOO_LARGE and dimension != self._dimensions[-1]:
                     continue                          # the picture did not fit the link: ask for a smaller one
@@ -389,6 +388,12 @@ class DriverComputer:
         self._closed = True
 
     # ------------------------------------------------------------------ which window
+    async def _read(self, tool: str, arguments: dict[str, Any]) -> ToolReply:
+        """One request that only looks. A look is several of them, and a halt or a close can come while one is
+        under way: the next is not sent."""
+        self._usable()
+        return await self._session.call(tool, arguments, timeout=OBSERVE_TIMEOUT_S)
+
     def _usable(self) -> None:
         if self._closed or self._session.closed:
             raise ComputerError(LINK_GONE)
@@ -410,7 +415,7 @@ class DriverComputer:
     async def _ask(self, tool: str, arguments: dict[str, Any], doing: str) -> dict[str, Any]:
         """A call that only looks. Its answer, or ``ComputerError`` in words."""
         try:
-            reply = await self._session.call(tool, arguments, timeout=OBSERVE_TIMEOUT_S)
+            reply = await self._read(tool, arguments)
         except LinkError as exc:
             raise self._gone(exc, doing) from None
         self._not_refused(reply, doing)
@@ -721,7 +726,10 @@ class DriverComputer:
         """One call that does something (``doing``: what, for the terminal). Whatever comes of it is an outcome,
         a link that closed under it too: the next look at the machine is what says that the link is gone. Only
         being stopped passes through, and since nothing after this call runs then, the books are closed here:
-        the call was under way, so its effect is not known."""
+        the call was under way, so its effect is not known. After a halt nothing is sent: an action can be two
+        requests (text, then Enter), and the halt can come under the first."""
+        if self.halted is not None:
+            return _Outcome(False, code=HALTED, sure=True)
         try:
             reply = await self._session.call(tool, arguments, timeout=ACTION_TIMEOUT_S)
         except LinkError as exc:
