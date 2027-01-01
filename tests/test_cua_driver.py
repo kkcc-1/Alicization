@@ -52,7 +52,7 @@ from alicization.harness.cua.runner import CuaRunnerBackend  # noqa: E402
 from alicization.harness.cua.types import (MAX_IMAGE_BYTES, NOT_FOUND, STALE_FRAME, UNSUPPORTED,  # noqa: E402
                                            USER_BUSY, Action, ComputerError, Rect)
 from alicization.harness.cua.wire import (CLOSED, PROTOCOL, RPC, TIMEOUT, TOO_LARGE, UNREADABLE,  # noqa: E402
-                                          UNSENDABLE, LinkError, McpSession)
+                                          UNSENDABLE, LinkError, McpSession, tool_reply)
 
 HELLO = {"protocolVersion": PROTOCOL, "capabilities": {"tools": {}}, "serverInfo": {"name": "stand-in", "version": "0"}}
 
@@ -414,6 +414,16 @@ class LinkCase(unittest.IsolatedAsyncioTestCase):
 
 
 class WireTests(LinkCase):
+    def test_a_reply_of_very_many_parts_is_read_in_one_pass(self):
+        parts = [{"type": "text", "text": ""}] * 300_000 + [{"type": "other"}] * 100_000
+        started = time.monotonic()
+        reply = tool_reply({"content": parts + [{"type": "text", "text": "the end"}]})
+        self.assertLess(time.monotonic() - started, 5)                          # (minutes, when it was not)
+        self.assertEqual(reply.text, "the end")
+        reply = tool_reply({"content": [{"type": "text", "text": t} for t in ("a", "", "b" * 1500, "c" * 1500, "d")]})
+        self.assertEqual(reply.text, "a\n" + "b" * 1500 + "\n" + "c" * 497)      # bounded, empty parts left out
+        self.assertEqual(len(reply.text), 2000)
+
     async def test_handshake_listing_and_a_call(self):
         session, peer = await self.linked()
         self.assertEqual(session.server, {"name": "stand-in", "version": "0", "protocol": PROTOCOL})
@@ -805,6 +815,14 @@ class ObserveTests(MachineCase):
         self.assertEqual(to_pixels(Rect(100, 100, 50, 50), Rect(0, 0, 1000, 500), 720, 360), Rect(72, 72, 36, 36))
         self.assertEqual(to_pixels(Rect(10, 10, 5, 5), Rect(0, 0, 800, 600), 800, 300), Rect(5, 5, 3, 3))
         self.assertEqual(to_pixels(Rect(3, 4, 5, 6), Rect(0, 0, 0, 0), 10, 10), Rect(3, 4, 5, 6))
+        for sliver in (Rect(0, 0, 1e-308, 300), Rect(0, 0, 800, 1e-308), Rect(0, 0, 1e-300, 1e-300)):
+            self.assertIsNone(to_pixels(Rect(10, 10, 5, 5), sliver, 800, 600))       # no box, and no error
+        self.assertIsNone(to_pixels(Rect(0, 0, 5, 5), Rect(0, 0, 1e-308, 300), 800, 600))
+        computer, stand = await self.machine()
+        stand.window_extra = {"window_bounds": {"x": 0, "y": 0, "width": 1e-308, "height": 300}}
+        obs = await computer.observe()
+        self.assertIsNone(self.named(obs, "Count: 0").rect)                      # it had to be converted
+        self.assertEqual(self.named(obs, "Add").rect, Rect(40, 40, 120, 40))     # the driver gave this one
         computer, stand = await self.machine(dimensions=(300,))
         stand.native = 1.0
         stand.windows[0]["bounds"].update(x=-900, y=-40)                    # a second screen to the left
@@ -1211,7 +1229,7 @@ class ActTests(MachineCase):
         self.assertEqual((result.code, stand.typed, stand.keys), (STALE_FRAME, [], []))   # nothing went out yet
         for key_answer, code in ((turned_away("stale_element_token"), "enter_not_pressed"),
                                  (fault("operation_failed", effect="unknown"), "enter_uncertain"),
-                                 (rpc_error(-32603), "enter_uncertain")):
+                                 (rpc_error(-32603), "enter_uncertain"), ("close", "enter_uncertain")):
             with self.subTest(code=code):
                 result, stand, computer, obs = await case(None, key_answer)
                 self.assertEqual((result.ok, result.code), (False, code))       # never "look again and retry"
@@ -1270,8 +1288,10 @@ class LifeTests(MachineCase):
     async def test_a_link_that_is_gone(self):
         computer, stand, obs = await self.looking()
         stand.answers["click"] = ["close"]
-        await self.refuses(self.act(computer, obs.frame_id, Action("click", element=obs.elements[0].ref)),
-                           "closed while an action was being carried out")
+        result = await self.act(computer, obs.frame_id, Action("click", element=obs.elements[0].ref))
+        self.assertEqual((result[0].ok, result[0].code, result[0].message), (False, "link_closed", driver.MAYBE))
+        self.assertEqual((computer.carried_out, computer.uncertain), (0, 1))     # it may have been carried out
+        self.assertEqual(self.lines[-1], 'click button "Add" -> link_closed')
         status = await computer.status()
         self.assertEqual((status.connected, status.paused), (False, False))
         await self.refuses(computer.observe(), "the link to the desktop is closed")
@@ -1313,6 +1333,7 @@ class LifeTests(MachineCase):
         with mock.patch.object(driver, "ACTION_TIMEOUT_S", 0.05):
             result = await self.act(computer, obs.frame_id, Action("click", element=add))
         self.assertEqual((result[0].ok, result[0].code, result[0].message), (False, "no_answer", driver.MAYBE))
+        self.assertEqual((computer.carried_out, computer.uncertain), (0, 1))
         again = await self.act(computer, obs.frame_id, Action("click", element=add))
         self.assertEqual(again[0].code, STALE_FRAME)
         self.assertEqual(len(self.sent(stand, "click")), 1)
@@ -1328,7 +1349,25 @@ class LifeTests(MachineCase):
         again = await self.act(computer, obs.frame_id, Action("click", element=self.named(obs, "Add").ref))
         self.assertEqual(again[0].code, STALE_FRAME)
         self.assertEqual(len(self.sent(stand, "click")), 2)
+        self.assertEqual((computer.carried_out, computer.uncertain), (0, 2))     # the stopped one counts too
+        self.assertEqual(self.lines[-1], 'click button "Add" -> stopped while it was under way')
         self.assertEqual((await computer.observe()).frame_id, "frame-3")
+
+    async def test_being_stopped_while_enter_is_under_way_leaves_the_books_right(self):
+        computer, stand, obs = await self.looking()
+        stand.answers["press_key"] = ["hang"]
+        typing = Action("type", element=self.named(obs, "Title").ref, text="dear all", submit=True)
+        task = asyncio.ensure_future(computer.act([typing], obs.frame_id))
+        while not self.sent(stand, "press_key"):
+            await asyncio.sleep(0.005)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertEqual((stand.typed, computer.carried_out, computer.uncertain), (["dear all"], 1, 1))
+        self.assertEqual(self.lines[-1],
+                         'type 8 characters into text field "Title"; Enter -> stopped while it was under way')
+        again = await self.act(computer, obs.frame_id, typing)
+        self.assertEqual((again[0].code, stand.typed), (STALE_FRAME, ["dear all"]))
 
 
 class ExecutorTests(MachineCase):
@@ -1471,6 +1510,11 @@ class LiveTests(CommandCase):
         stand.answers["get_window_state"] = ["close"]                           # or in the middle of a look
         code, trace, said = await self.work(Script([ADD, DONE]), stand=stand)
         self.assertEqual((code, "closed" in trace["error"], trace["actions_carried_out"]), (1, True, 0))
+        stand = StandIn()
+        stand.answers["click"] = ["close"]                                      # or under an action: it is counted
+        code, trace, said = await self.work(Script([ADD, DONE]), stand=stand)
+        self.assertEqual((code, trace["actions_carried_out"], trace["actions_not_confirmed"]), (1, 0, 1))
+        self.assertIn('click button "Add" -> ', said)
 
     async def test_a_driver_that_does_not_offer_what_is_needed_is_not_used(self):
         stand = StandIn()
@@ -1507,6 +1551,9 @@ class LiveTests(CommandCase):
                           "--allow-api-key-billing")
         await refused("--allow-api-key-billing", *task, *model, "--api-key-env", "CUA_TEST_ABSENT_KEY")
         await refused("--base-url and --model", *task)
+        await refused("max_steps is out of range", *task, *model, "--max-steps", "0")
+        await refused("max_seconds is out of range", *task, *model, "--max-seconds", "-1")
+        await refused("max_elements must be", *task, *model, "--max-elements", "-5")
         await refused("the task is empty", "--task", "   ", "--out", self.out, *model)
         await refused("does not exist", "--task", "Do it.", "--out", os.path.join(self.tmp, "none", "t.json"),
                       *model)
@@ -1567,10 +1614,34 @@ class UsageTests(unittest.TestCase):
             self.refused("only looks", "--driver-stdio", "--app", "Notes", "--probe", tmp, "--out", out)
             self.refused("go with --driver-stdio", "--scenario", "x", "--app", "Notes", *model)
             self.refused("go with --driver-stdio", "--scenario", "x", "--probe", tmp, *model)
-            with mock.patch("os.isatty", return_value=True):
-                self.refused("not a terminal", *live_run)
-                self.refused("not a terminal", "--driver-stdio", "--app", "Notes", "--probe", os.path.join(tmp, "p"))
+            with mock.patch.object(command, "_is_link", return_value=False):
+                self.refused("must be a pipe or a socket", *live_run)
+                self.refused("must be a pipe or a socket", "--driver-stdio", "--app", "Notes", "--probe",
+                             os.path.join(tmp, "p"))
             self.assertEqual(os.listdir(tmp), [])
+
+    def test_what_is_a_link(self):
+        reading, writing = os.pipe()
+        near, far = socket.socketpair()
+        with open(os.devnull, "rb") as nothing, tempfile.TemporaryFile() as plain, near, far:
+            found = [command._is_link(fd) for fd in (reading, writing, near.fileno(), nothing.fileno(),
+                                                     plain.fileno())]
+        os.close(reading)
+        os.close(writing)
+        self.assertEqual(found + [command._is_link(reading)], [True, True, True, False, False, False])
+
+    def test_a_fault_of_the_command_itself_is_shown_as_plain_lines(self):
+        async def broken(*_: Any) -> Any:
+            raise RuntimeError("boom\x1b[2J\nsecond line\x07")
+
+        said = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stderr(said), \
+                mock.patch.object(command, "live", broken):
+            code = cli_main(["--driver-stdio", "--app", "Notes", "--probe", os.path.join(tmp, "p")])
+        lines = said.getvalue().splitlines()
+        self.assertEqual((code, lines[0]), (2, "error: the command failed in a way it was not written for:"))
+        self.assertEqual(lines[-2:], ["RuntimeError: boom [2J", "second line"])
+        self.assertTrue(all(line.isprintable() for line in lines), lines)
 
     def test_a_log_record_is_shown_as_plain_lines_too(self):
         said = io.StringIO()
@@ -1710,6 +1781,13 @@ class ProbeTests(CommandCase):
         self.assertIn("no usable screenshot of the window (capture_denied)", record["error"])
         self.assertEqual(record["window_state"]["screenshot"]["frame_valid"], False)
         self.assertEqual(self.sent(stand, *INPUT), [])
+        stand = StandIn()
+        stand.window_extra = {"window_bounds": {"x": 0, "y": 0, "width": 1e-308, "height": 300}}
+        folder = os.path.join(self.tmp, "three")                                # bounds no box can be worked out from
+        code, said, _ = await self.probe(folder, stand)
+        record, _ = self.record(folder)
+        self.assertEqual((code, record["error"], record["window_state"]["conversion"]["compared"]), (0, None, 0))
+        self.assertIsNone(record["window_state"]["rows"][0]["converted"])
 
 
 # ---------------------------------------------------------------- the command as a process of its own
@@ -1833,14 +1911,19 @@ class ProcessTests(LinkCase):
         plain = os.path.join(self.tmp, "plain")
         with open(plain, "w") as fh:
             fh.write("not a driver\n")
-        with open(plain, "rb") as source:
-            done = subprocess.run([*CHILD, "--driver-stdio", "--app", "Notes", "--probe",
-                                   os.path.join(self.tmp, "probe")], stdin=source, capture_output=True, text=True,
-                                  timeout=30, env=child_env())
-        self.assertEqual((done.returncode, done.stdout), (2, ""))
-        self.assertEqual(done.stderr.splitlines(), [
-            "error: with --driver-stdio, standard input and output must be pipes or sockets to the driver (see "
-            "scripts/cua_mac_link.sh)"])
+        folder = os.path.join(self.tmp, "probe")
+        with open(plain, "rb") as source, open(os.devnull, "rb") as nothing, open(os.devnull, "wb") as nowhere:
+            streams = ({"stdin": source, "stdout": subprocess.PIPE}, {"stdin": nothing, "stdout": subprocess.PIPE},
+                       {"stdin": subprocess.PIPE, "stdout": nowhere}, {"stdin": nothing, "stdout": nowhere})
+            for number, given in enumerate(streams):
+                with self.subTest(number):
+                    started = time.monotonic()
+                    done = subprocess.run([*CHILD, "--driver-stdio", "--app", "Notes", "--probe", folder],
+                                          stderr=subprocess.PIPE, text=True, timeout=60, env=child_env(), **given)
+                    self.assertLess(time.monotonic() - started, 15)             # at once: no waiting for a driver
+                    self.assertEqual((done.returncode, done.stdout or ""), (2, ""))
+                    self.assertEqual(done.stderr.splitlines(), [f"error: {command.NOT_A_LINK}"])
+                    self.assertFalse(os.path.exists(folder))                    # and before anything was made
 
     async def test_a_task_over_pipes_and_a_signal_that_stops_one(self):
         out = os.path.join(self.tmp, "trace.json")

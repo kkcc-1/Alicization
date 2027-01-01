@@ -126,15 +126,18 @@ def tool_reply(result: Any) -> ToolReply:
         raise bad("fields of the wrong type")
     images: list[tuple[str, bytes]] = []
     texts: list[str] = []
+    kept = 0                                  # characters of text kept so far
     for part in content:
         if not isinstance(part, dict):
             raise bad("a content part that is not an object")
         kind = part.get("type")
         if kind == "text":
-            if not isinstance(part.get("text"), str):
+            text = part.get("text")
+            if not isinstance(text, str):
                 raise bad("a text part without text")
-            if sum(map(len, texts)) < TEXT_CHARS:
-                texts.append(part["text"][:TEXT_CHARS])
+            if text and kept < TEXT_CHARS:
+                texts.append(text[:TEXT_CHARS - kept])
+                kept += len(texts[-1])
         elif kind == "image":
             data, mime = part.get("data"), part.get("mimeType")
             if not isinstance(data, str) or not isinstance(mime, str):

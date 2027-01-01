@@ -27,9 +27,10 @@ scripted one. So this adapter is narrow on purpose:
   what is there cannot be seen, and it may be a password field.
 * **Reporting.** The driver says how far it can account for an action. Confirmed is ``ok``; sent but not
   verified, partly done and probably without effect are ``ok`` with a note, and nothing further of a batch is
-  carried out; a refusal is a failure with the driver's code. ``stale_frame`` is only answered when nothing can
-  have been sent, because the executor answers it by trying again. Nothing the driver writes for a person
-  (summary, hint, message) is passed on: only codes and the sentences of this module.
+  carried out; a refusal is a failure with the driver's code; a call that does not come back (the link closed
+  under it, or the work was stopped) is one whose effect is not known. ``stale_frame`` is only answered when
+  nothing can have been sent, because the executor answers it by trying again. Nothing the driver writes for a
+  person (summary, hint, message) is passed on: only codes and the sentences of this module.
 
 Nothing here can be tried on the machine the tests run on; it follows the driver's sources and is exercised
 against a scripted stand-in. ``probe`` is what the first connection of a real machine runs: it looks, sends no
@@ -181,17 +182,20 @@ def _nearest(value: float) -> int:
     return int(math.copysign(math.floor(abs(value) + 0.5), value))
 
 
-def to_pixels(frame: Rect, window: Rect, width: int, height: int) -> Rect:
+def to_pixels(frame: Rect, window: Rect, width: int, height: int) -> Rect | None:
     """A box in screen points as a box in the pixels of the window's screenshot, by the driver's own rule: one
-    scale for both axes, taken from the widths unless they are equal, and every component rounded by itself."""
+    scale for both axes, taken from the widths unless they are equal, and every component rounded by itself.
+    None when that gives no box that can be used (a window a fraction of a point wide makes the scale run away)."""
     if window.w > 0 and width / window.w != 1:
         scale = width / window.w
     elif window.h > 0:
         scale = height / window.h
     else:
         scale = 1.0
-    return Rect(_nearest((frame.x - window.x) * scale), _nearest((frame.y - window.y) * scale),
-                _nearest(frame.w * scale), _nearest(frame.h * scale))
+    box = ((frame.x - window.x) * scale, (frame.y - window.y) * scale, frame.w * scale, frame.h * scale)
+    if not all(math.isfinite(value) and abs(value) <= LARGEST for value in box):
+        return None
+    return Rect(*map(_nearest, box))
 
 
 def png_size(data: bytes) -> tuple[int, int] | None:
@@ -616,9 +620,14 @@ class DriverComputer:
         how = {"button": button, "count": count}
         if aim.token is not None and (button, count) == ("left", 1):
             how = {}                                  # the driver's own form of a plain press of a control
-        outcome = await self._send(frame, "click", {**self._where(frame, "click", aim), **how})
-        self._say(f"click {aim.label}" + ("" if outcome.ok else f" -> {outcome.code}"))
-        return self._result(outcome)
+        said = f"click {aim.label}"
+        outcome = await self._send(frame, "click", {**self._where(frame, "click", aim), **how}, said)
+        if not outcome.ok:
+            self._say(f"{said} -> {outcome.code}")
+            return self._failed(outcome)
+        self._say(said)
+        self.carried_out += 1
+        return self._done(outcome.note)
 
     async def _type(self, frame: _Frame, action: Action, aim: _Aim) -> ActionResult:
         text = action.text
@@ -632,26 +641,26 @@ class DriverComputer:
         request = {**self._where(frame, "type_text", aim), "text": text}
         if "literal" in self._offered.get("type_text", ()):
             request["literal"] = True                 # typed as given: the driver trims nothing off the end
-        typed = await self._send(frame, "type_text", request)
         said = f"type {len(text)} characters into {aim.label}"
+        typed = await self._send(frame, "type_text", request, said)
         if not typed.ok:
             self._say(f"{said} -> {typed.code}")
-            return self._result(typed)
+            return self._failed(typed)
+        self.carried_out += 1                         # the text is out, whatever becomes of Enter
         if not action.submit or text.endswith("\n"):
             self._say(said)
-            return self._result(typed)
+            return self._done(typed.note)
         if typed.effect not in ("confirmed", "unverifiable"):
             self._say(f"{said}; Enter not pressed")
-            return self._result(typed, f"{typed.note}; Enter was not pressed")
+            return self._done(f"{typed.note}; Enter was not pressed")
         pressed = await self._send(frame, "press_key", {**self._where(frame, "press_key", _Aim(token=aim.token)),
-                                                        "key": RETURN_KEY})
+                                                        "key": RETURN_KEY}, f"{said}; Enter")
         if pressed.ok:
             self._say(f"{said} and press Enter")
             notes = [n for n in (typed.note, pressed.note and f"Enter: {pressed.note}") if n]
-            return self._result(typed if typed.note else pressed, "; ".join(notes) or None)
+            return self._done("; ".join(notes) or None)
         # The text is there. Whatever happened to Enter, "look again and retry" would type it a second time.
         self._say(f"{said}; Enter -> {pressed.code}")
-        self.carried_out += 1
         self.uncertain += typed.note is not None or not pressed.sure
         return ActionResult(False, "enter_not_pressed" if pressed.sure else "enter_uncertain",
                             "the text was typed; Enter " + ("was not pressed" if pressed.sure
@@ -673,23 +682,25 @@ class DriverComputer:
         """Whether text aimed there could land in a password field: the aim is one, or lies in the box of one."""
         return any(e.secure for e in self._touched(frame, aim))
 
-    async def _send(self, frame: _Frame, tool: str, arguments: dict[str, Any]) -> _Outcome:
-        """One call that does something. A link that has closed ends the work; everything else is an outcome."""
+    async def _send(self, frame: _Frame, tool: str, arguments: dict[str, Any], doing: str) -> _Outcome:
+        """One call that does something (``doing``: what, for the terminal). Whatever comes of it is an outcome,
+        a link that closed under it too: the next look at the machine is what says that the link is gone. Only
+        being stopped passes through, and since nothing after this call runs then, the books are closed here:
+        the call was under way, so its effect is not known."""
         try:
             reply = await self._session.call(tool, arguments, timeout=ACTION_TIMEOUT_S)
         except LinkError as exc:
             if not exc.sent:
-                if exc.kind == CLOSED:
-                    raise ComputerError(LINK_GONE) from None
                 return _Outcome(False, code="not_sent", sure=True)
             if exc.kind == RPC and exc.code in _RPC_BEFORE:
                 return _Outcome(False, code="turned_down", sure=True)
             frame.retired = True
-            if exc.kind == CLOSED:
-                raise ComputerError("the link to the desktop closed while an action was being carried out") from None
-            return _Outcome(False, code={TIMEOUT: "no_answer", RPC: "driver_error"}.get(exc.kind, "unreadable"))
+            code = {CLOSED: "link_closed", TIMEOUT: "no_answer", RPC: "driver_error"}.get(exc.kind, "unreadable")
+            return _Outcome(False, code=code)
         except BaseException:
-            frame.retired = True                      # cancelled with the call under way
+            frame.retired = True
+            self.uncertain += 1
+            self._say(f"{doing} -> stopped while it was under way")
             raise
         outcome = self._outcome(reply)
         if not (outcome.ok and outcome.effect == "confirmed") and not outcome.sure:
@@ -712,12 +723,13 @@ class DriverComputer:
             return _Outcome(True, effect=effect)
         return _Outcome(False, code="unreadable")     # no effect named: never counted as done
 
-    def _result(self, outcome: _Outcome, note: str | None = None) -> ActionResult:
-        if outcome.ok:
-            note = note if note is not None else outcome.note
-            self.carried_out += 1
-            self.uncertain += note is not None
-            return ActionResult(True, None, note)
+    def _done(self, note: str | None) -> ActionResult:
+        """The result of an action that was carried out, with what could not be confirmed about it."""
+        self.uncertain += note is not None
+        return ActionResult(True, None, note)
+
+    def _failed(self, outcome: _Outcome) -> ActionResult:
+        """The result of a call that failed: its code, and whether anything can have been sent."""
         self.uncertain += not outcome.sure
         code = outcome.code or "refused"
         if outcome.sure and code in _LOOK_AGAIN:
@@ -814,6 +826,8 @@ def _facts(answer: dict[str, Any], reply: ToolReply, image: bytes | None) -> dic
         if given is None or at is None or window is None or size is None:
             continue
         mine = to_pixels(at, window, *size)
+        if mine is None:
+            continue
         off = max(abs(mine.x - given.x), abs(mine.y - given.y), abs(mine.w - given.w), abs(mine.h - given.h))
         compared += 1
         differing += off > 1
@@ -823,7 +837,7 @@ def _facts(answer: dict[str, Any], reply: ToolReply, image: bytes | None) -> dic
         if at is None or window is None or size is None:
             return None
         mine = to_pixels(at, window, *size)
-        return [mine.x, mine.y, mine.w, mine.h]
+        return [mine.x, mine.y, mine.w, mine.h] if mine is not None else None
 
     def row_facts(row: dict[str, Any]) -> dict[str, Any]:
         at = _box(row.get("frame"))

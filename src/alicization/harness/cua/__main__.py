@@ -45,6 +45,7 @@ import signal
 import stat
 import sys
 import time
+import traceback
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -65,6 +66,8 @@ LOG_LINES = 30             # lines of one log record (a traceback, say) that are
 OFFERED_SHOWN = 20         # tool names of a driver that are listed when it does not offer what is needed
 PROBE_FILES = ("probe.json", "window.png")
 LEGACY_HINT = "start the driver with: cua-driver mcp --legacy-mcp"
+NOT_A_LINK = ("with --driver-stdio, standard input and output are the driver's stream: each must be a pipe or a "
+              "socket, not a terminal, a file or /dev/null (see scripts/cua_mac_link.sh)")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -172,9 +175,18 @@ def _usage(args: argparse.Namespace, on_stdio: bool) -> None:
             raise ValueError("--driver-stdio needs --out: standard output is the link to the driver")
         if args.task is None and args.task_file is None:
             raise ValueError("--driver-stdio needs a task: --task or --task-file")
-    if on_stdio and (os.isatty(0) or os.isatty(1)):
-        raise ValueError("with --driver-stdio, standard input and output are the driver's stream, not a terminal "
-                         "(see scripts/cua_mac_link.sh)")
+    if on_stdio and not (_is_link(0) and _is_link(1)):
+        raise ValueError(NOT_A_LINK)
+
+
+def _is_link(fd: int) -> bool:
+    """Whether a descriptor is an end of a pipe or of a socket. A terminal is not, and neither is a file or
+    ``/dev/null``: the loop would take the latter two for a stream and then wait for a driver that is not there."""
+    try:
+        mode = os.fstat(fd).st_mode
+    except OSError:
+        return False
+    return stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode)
 
 
 def _task(args: argparse.Namespace) -> str | None:
@@ -191,6 +203,10 @@ def _task(args: argparse.Namespace) -> str | None:
         raise ValueError("--task-file is not UTF-8 text") from None
 
 
+def _task_from(args: argparse.Namespace) -> str:
+    return "file" if args.task_file is not None else "argument"
+
+
 def _profile(args: argparse.Namespace) -> Profile:
     return Profile.from_mapping({"coords": args.coords, "tool_choice": args.tool_choice,
                                  "max_elements": args.max_elements, "show_elements": not args.hide_elements})
@@ -198,8 +214,8 @@ def _profile(args: argparse.Namespace) -> Profile:
 
 async def run(args: argparse.Namespace, transport: Any = None) -> tuple[int, dict[str, Any]]:
     computer = ReplayComputer(args.scenario)
-    given = _task(args)
-    task = given if given is not None else computer.scenario.task.strip()
+    given = _task(args)                              # (one that is given and empty counts as not given)
+    task = given or computer.scenario.task.strip()
     if not task:
         raise ValueError("the scenario has no task of its own: give --task")
     cfg = _llm(args)
@@ -235,7 +251,7 @@ async def run(args: argparse.Namespace, transport: Any = None) -> tuple[int, dic
     calls = [c for step in backend.trace for c in step.get("calls", [])]
     trace = {
         "scenario": computer.scenario.name,
-        "task_from": "argument" if given is not None else "scenario",
+        "task_from": _task_from(args) if given else "scenario",
         "model": cfg.model,
         "endpoint": _host(cfg.url),
         "profile": {"coords": profile.coords, "tool_choice": profile.tool_choice,
@@ -362,9 +378,8 @@ async def _stdio() -> tuple[asyncio.StreamReader, _Outlet]:
         if sink is not None:
             sink.close()
         (reading or source).close()
-        if isinstance(error, ValueError):            # (asyncio's word for a file that is neither)
-            raise ValueError("with --driver-stdio, standard input and output must be pipes or sockets to the driver "
-                             "(see scripts/cua_mac_link.sh)") from None
+        if isinstance(error, ValueError):            # (asyncio's word for what it cannot take as a stream)
+            raise ValueError(NOT_A_LINK) from None
         raise
     outlet.inlet = (reading, inlet.lost)
     return reader, outlet
@@ -412,7 +427,7 @@ async def live(args: argparse.Namespace, transport: Any = None,
     ``ValueError`` and ``OSError`` mean the run could not start."""
     _usage(args, link is None)
     folder: int | None = None
-    plan: tuple[str, LLMConfig] | None = None
+    plan: tuple[str, LLMConfig, Profile, RunnerSettings] | None = None
     if args.probe is not None:
         folder = _private_dir(args.probe)
     else:
@@ -427,8 +442,13 @@ async def live(args: argparse.Namespace, transport: Any = None,
                                  "use: give --allow-api-key-billing to accept that")
             if not provider_key(cfg.api_key_env):
                 raise ValueError(f"the environment variable {cfg.api_key_env} is not set")
-        plan = (task, cfg)
+        settings = RunnerSettings.from_mapping({
+            "max_steps": args.max_steps, "max_seconds": args.max_seconds,
+            "settle_s": LIVE_SETTLE_S if args.settle_s is None else args.settle_s})
+        plan = (task, cfg, _profile(args), settings)
     try:
+        if link is None:                             # (a process of its own: its log goes the way of ``say``)
+            logging.basicConfig(handlers=[_Said()], level=logging.WARNING, force=True)
         reader, writer = link if link is not None else await _stdio()
         session = McpSession(reader, writer)
         try:
@@ -445,7 +465,7 @@ async def live(args: argparse.Namespace, transport: Any = None,
             if problems:
                 raise ValueError("\n".join(_unfit(problems, listing)))
             assert plan is not None
-            return await _work(args, session, offered, plan[0], plan[1], transport, link is None)
+            return await _work(args, session, offered, *plan, transport, link is None)
         finally:
             await session.close()
     finally:
@@ -477,12 +497,9 @@ async def _probe(args: argparse.Namespace, session: McpSession, listing: dict[st
 
 
 async def _work(args: argparse.Namespace, session: McpSession, offered: dict[str, Any], task: str, cfg: LLMConfig,
-                transport: Any, own_process: bool) -> tuple[int, dict[str, Any]]:
+                profile: Profile, settings: RunnerSettings, transport: Any,
+                own_process: bool) -> tuple[int, dict[str, Any]]:
     computer = DriverComputer(session, args.app, offered=offered, say=say)
-    profile = _profile(args)
-    settings = RunnerSettings.from_mapping({
-        "max_steps": args.max_steps, "max_seconds": args.max_seconds,
-        "settle_s": LIVE_SETTLE_S if args.settle_s is None else args.settle_s})
     backend = CuaRunnerBackend(computer, cfg, profile=profile, settings=settings,
                                allow_api_key_billing=args.allow_api_key_billing, transport=transport)
     backend.trace = []
@@ -540,7 +557,7 @@ async def _work(args: argparse.Namespace, session: McpSession, offered: dict[str
         "mode": "driver",
         "driver": dict(session.server),
         "app": computer.app_name,
-        "task_from": "file" if args.task_file is not None else "argument",
+        "task_from": _task_from(args),
         "model": cfg.model,
         "endpoint": _host(cfg.url),
         "profile": {"coords": profile.coords, "tool_choice": profile.tool_choice,
@@ -589,7 +606,6 @@ def main(argv: list[str] | None = None, *, transport: Any = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         if args.driver_stdio:
-            logging.basicConfig(handlers=[_Said()], level=logging.WARNING, force=True)
             code, trace = asyncio.run(live(args, transport))
             if trace is None:
                 return code
@@ -604,6 +620,13 @@ def main(argv: list[str] | None = None, *, transport: Any = None) -> int:
                 say(line if place else f"error: {line}")
         else:
             print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except Exception:                                # a fault of this program
+        if not args.driver_stdio:
+            raise
+        say("error: the command failed in a way it was not written for:")     # shown like everything else on
+        for line in traceback.format_exc().rstrip().split("\n")[-LOG_LINES:]:  # that terminal: plain lines
+            say(line)
         return 2
     text = sendable(json.dumps(trace, ensure_ascii=False, indent=1)) + "\n"
     # On a desktop, standard output is the link to its driver: a trace never goes there.

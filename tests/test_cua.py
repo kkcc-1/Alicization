@@ -1698,6 +1698,26 @@ class CommandTests(unittest.TestCase):
                     raw = fh.read()
         return code, {**json.loads(raw), "_raw": raw}, err.getvalue()
 
+    def test_where_the_task_came_from(self):
+        script = [call("fail", reason="nothing to do")]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "task.txt")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("Say that there is nothing to do.\n")
+            _, trace, _ = self.run_cli("feedback_send", Script(script), "--task-file", path)
+            self.assertEqual(trace["task_from"], "file")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("  \n")                     # given and empty: the scenario's own task is the task
+            model = Script(script)
+            code, trace, said = self.run_cli("feedback_send", model, "--task-file", path)
+            self.assertEqual((trace["task_from"], said), ("scenario", ""))
+            self.assertNotIn("Say that", model.text_of(0))
+        _, trace, _ = self.run_cli("feedback_send", Script(script), "--task", "Say that there is nothing to do.")
+        self.assertEqual(trace["task_from"], "argument")
+        for empty in ("", "   "):
+            _, trace, said = self.run_cli("feedback_send", Script(script), "--task", empty)
+            self.assertEqual((trace["task_from"], said), ("scenario", ""))
+
     def test_a_run_that_reaches_the_goal(self):
         script = Script([call("click", element="e2", note="open Feedback"),
                          call("type_text", element="e4", text="The app is great", note="write The app is great"),
