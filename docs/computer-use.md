@@ -14,6 +14,8 @@ This branch holds two parts of it:
 - a link to a real macOS window through [Cua Driver](https://github.com/trycua/cua/tree/main/libs/cua-driver),
   with a read-only probe for a first connection.
 
+The branch is cut from `codex/alice-desktop-beta`, so it also carries what that branch adds to `main`.
+
 **What it is not yet.** It is a development command, not a feature of the product. No server configuration
 turns it on, the conversation model has no route to it, and voice is not connected to it. The link to a real
 Mac is covered by tests against a stand-in driver that was written from the driver's sources; **it has not been
