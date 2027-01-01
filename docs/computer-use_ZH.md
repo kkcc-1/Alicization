@@ -182,7 +182,7 @@ sh cua_mac_link.sh ssh -T you@server \
 
 ```bash
 PYTHONPATH=src python -m unittest discover -s tests -p 'test_cua.py'          # 执行器，119 项
-PYTHONPATH=src python -m unittest discover -s tests -p 'test_cua_driver.py'   # 链路和适配层，116 项
+PYTHONPATH=src python -m unittest discover -s tests -p 'test_cua_driver.py'   # 链路和适配层，117 项
 ```
 
 测试用的是脚本化的模型接口、脚本化的屏幕和模拟驱动，不需要联网，也不需要 Mac。

@@ -1895,6 +1895,52 @@ class HeldBackTests(MachineCase):
             await self.act(computer, obs.frame_id, Action("key", key="tab"))
         self.assertEqual((computer.carried_out, computer.uncertain), (2, 1))
 
+    async def test_what_came_of_an_action_is_booked_before_anybody_is_told(self):
+        def report(line: str) -> None:                # the terminal is gone: every line about an action fails
+            if not line.startswith("window:"):
+                raise BrokenPipeError
+
+        computer, stand = await self.machine(say=report)
+        unsure = fault("operation_failed", effect="unknown")
+        title = 2                                     # the row of the field "Title"
+
+        async def after(action: Any, **setup: Any) -> tuple[int, int]:
+            """What the books gained by ``action``, whose line could not be said."""
+            obs = await computer.observe()
+            stand.effects.update({tool: [effect] for tool, effect in setup.get("effects", {}).items()})
+            stand.answers.update({tool: [answer] for tool, answer in setup.get("answers", {}).items()})
+            before = (computer.carried_out, computer.uncertain)
+            with self.assertRaises(BrokenPipeError):
+                await self.act(computer, obs.frame_id, action(obs))
+            return computer.carried_out - before[0], computer.uncertain - before[1]
+
+        def click(obs: Any) -> Action:
+            return Action("click", element=obs.elements[0].ref)
+
+        def text(obs: Any, submit: bool = False) -> Action:
+            return Action("type", element=obs.elements[title].ref, text="dear all", submit=submit)
+
+        rows = {
+            "a key that may have been pressed": (lambda obs: Action("key", key="tab"),
+                                                 dict(answers={"press_key": unsure}), (0, 1)),
+            "a scroll the driver refused": (lambda obs: Action("scroll", element=obs.elements[4].ref,
+                                                               direction="down", amount=3),
+                                            dict(answers={"scroll": fault("background_unavailable")}), (0, 0)),
+            "a click": (click, {}, (1, 0)),
+            "a click nobody could confirm": (click, dict(effects={"click": "unverifiable"}), (1, 1)),
+            "a click that may have happened": (click, dict(answers={"click": unsure}), (0, 1)),
+            "text": (text, {}, (1, 0)),
+            "text nobody could confirm": (text, dict(effects={"type_text": "unverifiable"}), (1, 1)),
+            "text that may have been typed": (text, dict(answers={"type_text": unsure}), (0, 1)),
+            "text and Enter": (lambda obs: text(obs, True), {}, (1, 0)),
+            "text, and an Enter that may have been pressed": (lambda obs: text(obs, True),
+                                                              dict(answers={"press_key": unsure}), (1, 1)),
+            "text, and an Enter that was refused": (lambda obs: text(obs, True),
+                                                    dict(answers={"press_key": fault("window_not_key")}), (1, 0)),
+        }
+        for what, (action, setup, gained) in rows.items():
+            self.assertEqual(await after(action, **setup), gained, what)
+
     async def test_what_is_cut_off_for_showing_still_tells_two_looks_apart(self):
         computer, stand = await self.machine()
         stand.window()["title"] = "t" * 80 + "1"
@@ -2818,6 +2864,7 @@ class ProbeTests(CommandCase):
         self.assertEqual((code, os.listdir(folder), stand.calls), (2, ["probe.json"], []))
         self.assertEqual((record["tools_offered"], len(record["missing"])), (["apps", "computer"], 7))
         self.assertFalse(record["arguments"]["click"]["offered"])
+        self.assertEqual(record["kinds"], [])         # a driver that is not fit offers no kind of action
         self.assertIn("probe: it offers: apps, computer", said)
         self.assertIn("cua-driver mcp --legacy-mcp", said)
 

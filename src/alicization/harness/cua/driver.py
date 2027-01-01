@@ -786,12 +786,16 @@ class DriverComputer:
         key, a drag): when it was carried out the frame is used up, whatever the driver could confirm."""
         outcome = await self._send(frame, tool, request, said)
         if not outcome.ok:
-            self._say(f"{said} -> {outcome.code}")
-            return self._failed(outcome)
-        frame.retired = True                          # the books before anybody is told: the telling may fail
+            return self._told(f"{said} -> {outcome.code}", self._failed(outcome))
+        frame.retired = True
         self.carried_out += 1
-        result = self._done(outcome.note)
-        self._say(said)
+        return self._told(said, self._done(outcome.note))
+
+    def _told(self, line: str, result: ActionResult) -> ActionResult:
+        """Say ``line`` about an action and hand back its ``result``. The result is made by the caller before
+        this is called, and the books (``carried_out``, ``uncertain``, a retired frame) with it: the telling may
+        fail, and what was done must be counted all the same."""
+        self._say(line)
         return result
 
     async def _scroll(self, frame: _Frame, action: Action, aim: _Aim) -> ActionResult:
@@ -855,11 +859,9 @@ class DriverComputer:
         said = f"click {aim.label}"
         outcome = await self._send(frame, "click", {**self._where(frame, "click", aim), **how}, said)
         if not outcome.ok:
-            self._say(f"{said} -> {outcome.code}")
-            return self._failed(outcome)
-        self._say(said)
+            return self._told(f"{said} -> {outcome.code}", self._failed(outcome))
         self.carried_out += 1
-        return self._done(outcome.note)
+        return self._told(said, self._done(outcome.note))
 
     async def _type(self, frame: _Frame, action: Action, aim: _Aim) -> ActionResult:
         text = action.text
@@ -876,28 +878,25 @@ class DriverComputer:
         said = f"type {len(text)} characters into {aim.label}"
         typed = await self._send(frame, "type_text", request, said)
         if not typed.ok:
-            self._say(f"{said} -> {typed.code}")
-            return self._failed(typed)
+            return self._told(f"{said} -> {typed.code}", self._failed(typed))
         self.carried_out += 1                         # the text is out, whatever becomes of Enter
         if not action.submit or text.endswith("\n"):
-            self._say(said)
-            return self._done(typed.note)
+            return self._told(said, self._done(typed.note))
         if typed.effect not in ("confirmed", "unverifiable"):
-            self._say(f"{said}; Enter not pressed")
-            return self._done(f"{typed.note}; Enter was not pressed")
+            return self._told(f"{said}; Enter not pressed", self._done(f"{typed.note}; Enter was not pressed"))
         pressed = await self._send(frame, "press_key", {**self._where(frame, "press_key", _Aim(token=aim.token)),
                                                         "key": RETURN_KEY}, f"{said}; Enter")
         if pressed.ok:
-            self._say(f"{said} and press Enter")
             notes = [n for n in (typed.note, pressed.note and f"Enter: {pressed.note}") if n]
-            return self._done("; ".join(notes) or None)
+            return self._told(f"{said} and press Enter", self._done("; ".join(notes) or None))
         # The text went out. Whatever happened to Enter, "look again and retry" would type it a second time.
-        self._say(f"{said}; Enter -> {pressed.code}")
         self.uncertain += typed.note is not None or not pressed.sure
         text_was = "typed" if typed.note is None else typed.note        # (no more than the driver said of it)
-        return ActionResult(False, "enter_not_pressed" if pressed.sure else "enter_uncertain",
-                            f"the text was {text_was}; Enter " + ("was not pressed" if pressed.sure
-                                                                  else "may or may not have been pressed"), maybe=True)
+        result = ActionResult(False, "enter_not_pressed" if pressed.sure else "enter_uncertain",
+                              f"the text was {text_was}; Enter " + ("was not pressed" if pressed.sure
+                                                                    else "may or may not have been pressed"),
+                              maybe=True)
+        return self._told(f"{said}; Enter -> {pressed.code}", result)
 
     @staticmethod
     def _touched(frame: _Frame, aim: _Aim) -> list[Element]:
@@ -1047,7 +1046,7 @@ async def probe(session: McpSession, app: str, listing: Mapping[str, Any]) -> tu
         "optional": {kind: {"tool": tool, "offered": tool in listing,
                             "missing": [n for n in names if n not in offered.get(tool, ())]}
                      for kind, (tool, names) in OPTIONAL.items()},
-        "kinds": list(kinds_offered(offered)),
+        "kinds": [] if problems else list(kinds_offered(offered)),    # (a driver that is not fit offers none)
         "took_ms": timed.took,                        # every call of the probe, in order (filled in as it goes)
         "error": None,
     }

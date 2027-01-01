@@ -260,7 +260,7 @@ Unknown keys and out-of-range values are refused.
 
 ```bash
 PYTHONPATH=src python -m unittest discover -s tests -p 'test_cua.py'          # the executor, 119 tests
-PYTHONPATH=src python -m unittest discover -s tests -p 'test_cua_driver.py'   # the link and the adapter, 116 tests
+PYTHONPATH=src python -m unittest discover -s tests -p 'test_cua_driver.py'   # the link and the adapter, 117 tests
 ```
 
 They use a scripted model endpoint, scripted screens and a stand-in driver, and need no network and no Mac.
