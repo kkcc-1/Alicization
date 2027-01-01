@@ -1737,6 +1737,33 @@ class LiveTests(CommandCase):
         self.assertEqual((code, len(self.sent(self.stand, "click"))), (0, 1))
         self.assertIn("-> allow", said)
 
+    async def test_a_run_whose_lines_can_no_longer_be_shown_is_stopped(self):
+        def until(words: str) -> Any:
+            """Standard error that takes lines up to the one that starts with ``words``, and none after."""
+            def put(text: str) -> bool:
+                gone.extend([text] if gone or text.startswith(words) else [])
+                return not gone
+
+            gone: list[str] = []
+            return mock.patch.multiple(command, _put=put, _unheard=False)
+
+        # The line of an action: that action was done, and it is the last one.
+        with until("click"):
+            code, trace, _ = await self.work(Script([ADD, ADD, ADD, DONE], [YES]))
+        self.assertEqual((code, trace["verified"], trace["error"]), (1, False, command.UNSEEN))
+        self.assertEqual((self.stand.count, trace["actions_carried_out"]), (1, 1))
+        # The line of a confirmation: a yes that could not be shown is a no.
+        send = call("click", element="e6", note="send it")
+        with until("confirmation:"):
+            code, trace, _ = await self.work(Script([send, DONE], [YES]), "--auto-allow")
+        self.assertEqual((code, trace["error"], self.sent(self.stand, *INPUT)), (1, command.UNSEEN, []))
+        self.assertEqual([c["answer"] for c in trace["confirmations"]], ["deny"])
+        # Before the task: it does not start.
+        with until("connected"), self.assertRaisesRegex(ValueError, "nothing is done on a desktop unseen"):
+            await self.work(Script([ADD, DONE], [YES]))
+        self.assertEqual(self.stand.calls, [])
+        self.assertFalse(command._unheard)
+
     async def test_the_model_reads_what_could_not_be_verified(self):
         stand = StandIn()
         stand.effects["click"] = ["unverifiable"]
@@ -1906,6 +1933,50 @@ class UsageTests(unittest.TestCase):
         self.assertEqual(found + [command._is_link(reading)], [True, True, True, False, False, False, False])
         self.assertEqual(one + [command._one_socket(reading, writing)], [True, True, False, False, False, False,
                                                                          False])
+
+    def test_a_line_that_cannot_be_written_is_dropped_and_nothing_fails(self):
+        class Gone(io.StringIO):
+            """Standard error whose far end is closed."""
+
+            def write(self, _: str) -> int:
+                raise BrokenPipeError(32, "Broken pipe")
+
+        shut = io.StringIO()
+        shut.close()
+        own = os.fstat(2)
+        for stream in (Gone(), shut):
+            with self.subTest(stream=type(stream).__name__), mock.patch.object(command, "_unheard", False), \
+                    mock.patch.object(sys, "stderr", stream), tempfile.TemporaryDirectory() as tmp:
+                command.say("window: Notes - Draft")                            # does not raise
+                self.assertTrue(command._unheard)
+                command.say("and once more")
+                # The message about a trace that could not be kept goes the same way on a desktop.
+                self.assertFalse(command._deliver("{}", os.path.join(tmp, "no", "such", "trace.json"), None))
+        with mock.patch.object(command, "_unheard", False), mock.patch.object(sys, "stderr", None), \
+                contextlib.redirect_stdout(io.StringIO()) as link:
+            command.say("window: Notes - Draft")                                # no standard error at all:
+            self.assertEqual((command._unheard, link.getvalue()), (True, ""))   # never on standard output instead
+        self.assertFalse(command._unheard)
+        self.assertTrue(os.path.samestat(own, os.fstat(2)))                      # (not this process's own: it is
+        said = io.StringIO()                                                     # not what was written to)
+        with contextlib.redirect_stderr(said), tempfile.TemporaryDirectory() as tmp:
+            self.assertFalse(command._deliver("{}", os.path.join(tmp, "no", "such", "trace.json"), None))
+        self.assertEqual((len(said.getvalue().splitlines()), said.getvalue()[:49]),
+                         (1, "error: the trace could not be written to --out (["))
+
+    def test_once_a_line_could_not_be_written_standard_error_takes_whatever_comes(self):
+        # Not this command alone writes there: a library may, and the interpreter does as it ends.
+        lines = ("import os, sys", "from alicization.harness.cua import __main__ as command",
+                 "command.say('a line')", "os.write(2, b'from somewhere else')",
+                 "sys.stderr.write('and more' + chr(10))", "sys.stderr.flush()", "raise SystemExit(7)")
+        reads, writes = os.pipe()
+        os.close(reads)
+        try:
+            done = subprocess.run([sys.executable, "-c", "\n".join(lines)], stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=writes, env=child_env(), timeout=60)
+        finally:
+            os.close(writes)
+        self.assertEqual((done.returncode, done.stdout), (7, b""))
 
     def test_a_fault_of_the_command_itself_is_shown_as_plain_lines(self):
         async def broken(*_: Any) -> Any:
@@ -2335,6 +2406,66 @@ class ProcessTests(LinkCase):
                     self.assertEqual((done.returncode, done.stdout or ""), (2, ""))
                     self.assertEqual(done.stderr.splitlines(), [f"error: {command.NOT_A_LINK}"])
                     self.assertFalse(os.path.exists(folder))                    # and before anything was made
+
+    async def unread(self, stand: StandIn, *flags: str, from_call: str | None = None) -> int:
+        """The command with a terminal nobody reads: from the start, or (``from_call``) from the moment the
+        stand-in is asked for that tool. Returns its exit status."""
+        reads, writes = os.pipe()
+        held = [reads]
+
+        def lose() -> None:
+            if held:
+                os.close(held.pop())
+
+        self.addCleanup(lose)
+        proc = await asyncio.create_subprocess_exec(
+            *CHILD, "--driver-stdio", "--app", "Notes", *flags,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=writes, env=child_env())
+        os.close(writes)
+        if from_call is None:
+            lose()
+        else:
+            stand.answers[from_call] = [lambda _: (lose(), stand.answer(from_call, {}))[1]]
+        serving = asyncio.ensure_future(stand.serve(proc.stdout, proc.stdin))
+        code = await asyncio.wait_for(proc.wait(), 60)
+        await asyncio.wait_for(serving, 5)
+        return code
+
+    async def test_a_terminal_that_is_gone_costs_neither_the_record_nor_the_trace(self):
+        # The terminal goes when the link goes. What the command has to say then goes nowhere, and the command
+        # still ends as it would have: with its own status, not with that of a failed write.
+        stand, folder = StandIn(), os.path.join(self.tmp, "probe")
+        self.assertEqual(await self.unread(stand, "--probe", folder), 0)       # a probe only looks: it goes on
+        self.assertEqual(sorted(os.listdir(folder)), ["probe.json", "window.png"])
+
+        out = os.path.join(self.tmp, "trace.json")
+        endpoint = ModelEndpoint([ADD, call("done", summary="Pressed Add.")])
+        url = await endpoint.start()
+        self.addAsyncCleanup(endpoint.stop)
+        flags = ["--task", "Press Add.", "--out", out, "--base-url", url, "--model", LLM["model"], "--settle-s", "0"]
+        # Gone before the task starts: it does not start. Nothing is done on a desktop unseen.
+        stand = StandIn()
+        self.assertEqual(await self.unread(stand, *flags), 2)
+        self.assertEqual((os.path.exists(out), [n for n, _ in stand.calls], endpoint.bodies), (False, [], []))
+        # Gone while the task runs (here: before its first look has been shown): the run is stopped, and its
+        # trace is written and says why.
+        stand = StandIn()
+        self.assertEqual(await self.unread(stand, *flags, from_call="list_apps"), 1)
+        with open(out, encoding="utf-8") as fh:
+            trace = json.load(fh)
+        self.assertEqual((trace["error"], trace["verified"], trace["actions_carried_out"], stand.count),
+                         (command.UNSEEN, False, 0, 0))
+        self.assertEqual({n for n, _ in stand.calls} & set(INPUT), set())
+        # Arguments that are turned down: the status is that of the refusal.
+        self.assertEqual(await self.unread(StandIn(), "--no-such-flag"), 2)
+
+    async def test_without_a_standard_error_nothing_starts_and_nothing_goes_to_the_link(self):
+        folder = os.path.join(self.tmp, "probe")
+        proc = await asyncio.create_subprocess_exec(
+            "sh", "-c", 'exec "$@" 2>&-', "sh", *CHILD, "--driver-stdio", "--app", "Notes", "--probe", folder,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=child_env())
+        on_the_link, _ = await asyncio.wait_for(proc.communicate(), 30)
+        self.assertEqual((proc.returncode, on_the_link, os.path.exists(folder)), (2, b"", False))
 
     def test_a_far_side_that_stops_reading_ends_the_command_at_once(self):
         folder = os.path.join(self.tmp, "probe")

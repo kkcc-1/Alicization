@@ -67,6 +67,7 @@ LOG_LINES = 30             # lines of one log record (a traceback, say) that are
 OFFERED_SHOWN = 20         # tool names of a driver that are listed when it does not offer what is needed
 PROBE_FILES = ("probe.json", "window.png")
 LEGACY_HINT = "start the driver with: cua-driver mcp --legacy-mcp"
+UNSEEN = "the terminal this run is shown on is gone, and nothing is done on a desktop unseen"
 NOT_A_LINK = ("with --driver-stdio, standard input and output are the driver's stream: each must be a pipe or a "
               "stream socket, not a terminal, a file or /dev/null (see scripts/cua_mac_link.sh)")
 
@@ -180,6 +181,8 @@ def _usage(args: argparse.Namespace, on_stdio: bool) -> None:
             raise ValueError("--driver-stdio needs a task: --task or --task-file")
     if on_stdio and not (_is_link(0) and _is_link(1)):
         raise ValueError(NOT_A_LINK)
+    if on_stdio and sys.stderr is None:              # (and its number would go to whatever is opened next)
+        raise ValueError("with --driver-stdio, standard error is where the run is shown: it must be open")
 
 
 def _is_link(fd: int) -> bool:
@@ -301,11 +304,57 @@ async def run(args: argparse.Namespace, transport: Any = None) -> tuple[int, dic
 
 
 # ---------------------------------------------------------------- a window of a real desktop
+_unheard = False                  # a line could not be written to standard error: nobody reads it any more
+
+
 def say(line: str) -> None:
     """One line for the person at the other end of the link. Whatever it quotes from a screen is made harmless
-    for a terminal first."""
+    for a terminal first.
+
+    That terminal goes when the link goes (ssh closes all three streams of a command together), and a run has
+    still to end in order and leave its trace. So a line that cannot be written is dropped, not raised, and
+    standard error is pointed at nothing: what is written there later, by a logger or by the interpreter as it
+    ends, then does not fail either."""
+    global _unheard
     text = "".join(ch if ch.isprintable() else " " for ch in str(line)[:4 * LINE_CHARS])
-    print(one_line(text, LINE_CHARS), file=sys.stderr, flush=True)
+    if not _put(one_line(text, LINE_CHARS)):
+        _unheard = True
+
+
+def _put(text: str) -> bool:
+    """Write a message to standard error. False when it could not be written; it is not raised."""
+    stream = sys.stderr
+    try:
+        if stream is None:                           # closed before the command began. (``print`` would take
+            return False                             # standard output in its place: on a desktop, the link)
+        print(text, file=stream, flush=True)
+        return True
+    except (OSError, ValueError):
+        _hush()
+        return False
+
+
+def _hush() -> None:
+    """Point descriptor 2 at nothing, when that is where standard error writes."""
+    try:
+        if sys.stderr.fileno() != 2:
+            return
+        nothing = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(nothing, 2)
+        finally:
+            os.close(nothing)
+    except (OSError, ValueError, AttributeError):
+        pass
+
+
+def _settle() -> None:
+    """Have nothing left for the interpreter to write to standard error as it ends: a failure there would take
+    the place of the command's exit status."""
+    try:
+        sys.stderr.flush()
+    except (OSError, ValueError, AttributeError):
+        _hush()
 
 
 class _Inlet(asyncio.StreamReaderProtocol):
@@ -531,6 +580,8 @@ async def live(args: argparse.Namespace, transport: Any = None,
             problems, offered = check_tools(listing)
             if problems:
                 raise ValueError("\n".join(_unfit(problems, listing)))
+            if _unheard:                             # (a probe only looks, and its record is what it is for)
+                raise ValueError(UNSEEN)
             assert plan is not None
             return await _work(args, session, offered, *plan, transport, link is None)
         finally:
@@ -566,7 +617,17 @@ async def _probe(args: argparse.Namespace, session: McpSession, listing: dict[st
 async def _work(args: argparse.Namespace, session: McpSession, offered: dict[str, Any], task: str, cfg: LLMConfig,
                 profile: Profile, settings: RunnerSettings, transport: Any,
                 own_process: bool) -> tuple[int, dict[str, Any]]:
-    computer = DriverComputer(session, args.app, offered=offered, say=say)
+    stops: list[Any] = []                            # how to stop the run, once it runs
+
+    def tell(line: str) -> None:
+        """A line of the run, for the person whose desktop it is. When it can no longer be shown, the run is
+        stopped: the lines are how that person follows what is done there."""
+        say(line)
+        if _unheard:
+            for stop_it in stops:
+                stop_it(UNSEEN)
+
+    computer = DriverComputer(session, args.app, offered=offered, say=tell)
     backend = CuaRunnerBackend(computer, cfg, profile=profile, settings=settings,
                                allow_api_key_billing=args.allow_api_key_billing, transport=transport)
     backend.trace = []
@@ -590,6 +651,10 @@ async def _work(args: argparse.Namespace, session: McpSession, offered: dict[str
                 stopped.append(why)
                 stopping.append(loop.create_task(backend.cancel(chat)))
 
+        stops.append(stop)
+        if _unheard:
+            stop(UNSEEN)
+
         async def watch() -> None:                   # a link that closes ends the work at once, not at the
             await session.wait_closed()              # next time the desktop is needed
             stop("the link to the desktop closed")
@@ -600,8 +665,10 @@ async def _work(args: argparse.Namespace, session: McpSession, offered: dict[str
         async for ev in events:
             if ev.type == "permission_request":
                 answer = "allow" if args.auto_allow else "deny"
+                tell(f"confirmation: {ev.title} -> {answer}")
+                if _unheard:                         # a yes that could not be shown is a no
+                    answer = "deny"
                 confirmations.append({"title": ev.title, "answer": answer})
-                say(f"confirmation: {ev.title} -> {answer}")
                 await backend.respond_permission(ev.request_id, answer)
             elif ev.type in ("turn_complete", "turn_error"):
                 last = ev
@@ -662,12 +729,11 @@ def _deliver(text: str, out: str | None, fallback: Any) -> bool:
             fh.write(text)
         return True
     except OSError as exc:                           # the run is done: its trace is not thrown away
-        if fallback is None:
-            print(f"error: the trace could not be written to --out ({exc})", file=sys.stderr)
+        if fallback is None:                         # (on a desktop: shown like every other line there)
+            say(f"error: the trace could not be written to --out ({exc})")
         else:
             fallback.write(text)
-            print(f"error: the trace could not be written to --out ({exc}); it is on standard output",
-                  file=sys.stderr)
+            _put(f"error: the trace could not be written to --out ({exc}); it is on standard output")
         return False
 
 
@@ -689,7 +755,7 @@ def main(argv: list[str] | None = None, *, transport: Any = None) -> int:
             for place, line in enumerate(str(exc).split("\n")):
                 say(line if place else f"error: {line}")
         else:
-            print(f"error: {exc}", file=sys.stderr)
+            _put(f"error: {exc}")
         return 2
     except Exception:                                # a fault of this program
         if not args.driver_stdio:
@@ -704,4 +770,8 @@ def main(argv: list[str] | None = None, *, transport: Any = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        status = main()
+    finally:                                         # (also when the arguments were turned down)
+        _settle()
+    raise SystemExit(status)
