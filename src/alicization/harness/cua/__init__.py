@@ -9,10 +9,14 @@ out, and looks again, until the model says the task is finished and a second loo
 * ``model.py``    the two model calls (decide, verify) and the per-endpoint ``Profile``
 * ``risk.py``     which actions need a confirmation
 * ``runner.py``   ``CuaRunnerBackend``: sessions, the step loop, confirmations, budgets, stopping
-* ``__main__.py`` a development command that runs one task on a replay scenario and writes a trace
+* ``wire.py``     MCP over a pair of byte streams, as far as a tool client needs it
+* ``driver.py``   one window of a real desktop as a ``Computer``, through a desktop driver (Cua Driver on macOS)
+* ``__main__.py`` a development command: one task on a replay scenario or in a real window, or a look at one
+  window that sends nothing, each with a trace or a record
 
-What exists so far runs on scripted screens only. Nothing here reaches a real desktop yet, no server configuration
-enables it, and the conversation model has no route to it.
+The executor runs on scripted screens. The link to a real desktop has been tested against a stand-in driver only,
+never on a real machine. No server configuration enables any of it, and the conversation model has no route to
+it. ``docs/computer-use.md`` says how to try it and what its limits are.
 """
 
 from __future__ import annotations
