@@ -1722,20 +1722,29 @@ class UsageTests(unittest.TestCase):
             self.refused("go with --driver-stdio", "--scenario", "x", "--app", "Notes", *model)
             self.refused("go with --driver-stdio", "--scenario", "x", "--probe", tmp, *model)
             with mock.patch.object(command, "_is_link", return_value=False):
-                self.refused("must be a pipe or a socket", *live_run)
-                self.refused("must be a pipe or a socket", "--driver-stdio", "--app", "Notes", "--probe",
+                self.refused("must be a pipe or a stream socket", *live_run)
+                self.refused("must be a pipe or a stream socket", "--driver-stdio", "--app", "Notes", "--probe",
                              os.path.join(tmp, "p"))
             self.assertEqual(os.listdir(tmp), [])
 
     def test_what_is_a_link(self):
         reading, writing = os.pipe()
         near, far = socket.socketpair()
-        with open(os.devnull, "rb") as nothing, tempfile.TemporaryFile() as plain, near, far:
+        packets, more = socket.socketpair(type=socket.SOCK_DGRAM)
+        with open(os.devnull, "rb") as nothing, tempfile.TemporaryFile() as plain, near, far, packets, more:
             found = [command._is_link(fd) for fd in (reading, writing, near.fileno(), nothing.fileno(),
-                                                     plain.fileno())]
+                                                     plain.fileno(), packets.fileno())]
+            again = os.dup(near.fileno())
+            one = [command._one_socket(near.fileno(), again), command._one_socket(near.fileno(), near.fileno()),
+                   command._one_socket(near.fileno(), far.fileno()), command._one_socket(reading, reading),
+                   command._one_socket(reading, near.fileno()), command._one_socket(near.fileno(), reading)]
+            os.close(again)
+            self.assertEqual(near.getsockopt(socket.SOL_SOCKET, socket.SO_TYPE), socket.SOCK_STREAM)   # still open
         os.close(reading)
         os.close(writing)
-        self.assertEqual(found + [command._is_link(reading)], [True, True, True, False, False, False])
+        self.assertEqual(found + [command._is_link(reading)], [True, True, True, False, False, False, False])
+        self.assertEqual(one + [command._one_socket(reading, writing)], [True, True, False, False, False, False,
+                                                                         False])
 
     def test_a_fault_of_the_command_itself_is_shown_as_plain_lines(self):
         async def broken(*_: Any) -> Any:
@@ -2074,14 +2083,56 @@ class ProcessTests(LinkCase):
         self.assertEqual((code, len(said.splitlines())), (0, 2), said)
         self.assertLess(time.monotonic() - started, usual + 1.5)                # and does not wait for the driver
 
+    async def over(self, stand: StandIn, folder: str, child_reads: Any, child_writes: Any,
+                   here_reads: Any, here_writes: Any) -> tuple[int, str]:
+        """A probe by a command whose standard input and output are the two given sockets (which may be one),
+        served by the stand-in over their other ends."""
+        proc = await asyncio.create_subprocess_exec(
+            *CHILD, "--driver-stdio", "--app", "Notes", "--probe", folder,
+            stdin=child_reads, stdout=child_writes, stderr=subprocess.PIPE, env=child_env())
+        child_reads.close()
+        child_writes.close()
+        reader, closes_with = await asyncio.open_connection(sock=here_reads)
+        writer = closes_with
+        if here_writes is not here_reads:
+            _, writer = await asyncio.open_connection(sock=here_writes)
+        try:
+            return await self.finish(proc, asyncio.ensure_future(stand.serve(reader, writer)))
+        finally:
+            for end in {closes_with, writer}:
+                end.close()
+                await end.wait_closed()
+
+    async def test_a_probe_over_sockets(self):
+        lines = ["connected to stand-in 0", "probe: looked at one window of Notes and sent no input; the record is in "]
+        asked = ["list_apps", "list_windows", "get_window_state", "screen_lock"]
+        # One socket that goes both ways, as some ssh servers start a command: the driver's first answer arrives
+        # on the descriptor the command writes to, and is an answer, not the far side hanging up.
+        stand, folder = StandIn(), os.path.join(self.tmp, "one")
+        near, far = socket.socketpair()
+        code, said = await self.over(stand, folder, far, far, near, near)
+        self.assertEqual((code, sorted(os.listdir(folder)), [name for name, _ in stand.calls]),
+                         (0, ["probe.json", "window.png"], asked), said)
+        self.assertEqual(said.splitlines(), [lines[0], lines[1] + folder])      # and nothing left open
+        # Two sockets, one for each direction.
+        stand, folder = StandIn(), os.path.join(self.tmp, "two")
+        (to_child, child_reads), (from_child, child_writes) = socket.socketpair(), socket.socketpair()
+        code, said = await self.over(stand, folder, child_reads, child_writes, from_child, to_child)
+        self.assertEqual((code, sorted(os.listdir(folder)), [name for name, _ in stand.calls]),
+                         (0, ["probe.json", "window.png"], asked), said)
+        self.assertEqual(said.splitlines(), [lines[0], lines[1] + folder])
+
     def test_standard_streams_that_are_not_a_link_are_refused_and_nothing_is_left_open(self):
         plain = os.path.join(self.tmp, "plain")
         with open(plain, "w") as fh:
             fh.write("not a driver\n")
         folder = os.path.join(self.tmp, "probe")
-        with open(plain, "rb") as source, open(os.devnull, "rb") as nothing, open(os.devnull, "wb") as nowhere:
+        packets, more = socket.socketpair(type=socket.SOCK_DGRAM)
+        with open(plain, "rb") as source, open(os.devnull, "rb") as nothing, open(os.devnull, "wb") as nowhere, \
+                packets, more:
             streams = ({"stdin": source, "stdout": subprocess.PIPE}, {"stdin": nothing, "stdout": subprocess.PIPE},
-                       {"stdin": subprocess.PIPE, "stdout": nowhere}, {"stdin": nothing, "stdout": nowhere})
+                       {"stdin": subprocess.PIPE, "stdout": nowhere}, {"stdin": nothing, "stdout": nowhere},
+                       {"stdin": packets, "stdout": packets}, {"stdin": subprocess.PIPE, "stdout": packets})
             for number, given in enumerate(streams):
                 with self.subTest(number):
                     started = time.monotonic()

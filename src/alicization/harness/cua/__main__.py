@@ -42,6 +42,7 @@ import logging
 import math
 import os
 import signal
+import socket
 import stat
 import sys
 import time
@@ -67,7 +68,7 @@ OFFERED_SHOWN = 20         # tool names of a driver that are listed when it does
 PROBE_FILES = ("probe.json", "window.png")
 LEGACY_HINT = "start the driver with: cua-driver mcp --legacy-mcp"
 NOT_A_LINK = ("with --driver-stdio, standard input and output are the driver's stream: each must be a pipe or a "
-              "socket, not a terminal, a file or /dev/null (see scripts/cua_mac_link.sh)")
+              "stream socket, not a terminal, a file or /dev/null (see scripts/cua_mac_link.sh)")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -182,13 +183,36 @@ def _usage(args: argparse.Namespace, on_stdio: bool) -> None:
 
 
 def _is_link(fd: int) -> bool:
-    """Whether a descriptor is an end of a pipe or of a socket. A terminal is not, and neither is a file or
-    ``/dev/null``: the loop would take the latter two for a stream and then wait for a driver that is not there."""
+    """Whether a descriptor is an end of a pipe or a stream socket. A terminal is not, and neither is a file or
+    ``/dev/null``: the loop would take the latter two for a stream and then wait for a driver that is not there.
+    Nor is a socket of another kind, which carries messages and not a stream."""
     try:
         mode = os.fstat(fd).st_mode
+        if not stat.S_ISSOCK(mode):
+            return stat.S_ISFIFO(mode)
+        with _socket_of(fd) as found:
+            return found.type == socket.SOCK_STREAM
     except OSError:
         return False
-    return stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode)
+
+
+def _socket_of(fd: int) -> socket.socket:
+    """A socket object of its own (on a copy of the descriptor) for the socket a descriptor names."""
+    copy = os.dup(fd)
+    try:
+        return socket.socket(fileno=copy)
+    except BaseException:
+        os.close(copy)
+        raise
+
+
+def _one_socket(a: int, b: int) -> bool:
+    """Whether two descriptors name one and the same socket: one link that goes both ways, not two pipes."""
+    try:
+        first, second = os.fstat(a), os.fstat(b)
+    except OSError:
+        return False
+    return stat.S_ISSOCK(first.st_mode) and os.path.samestat(first, second)
 
 
 def _task(args: argparse.Namespace) -> str | None:
@@ -369,21 +393,41 @@ class _Said(logging.Handler):
             self.handleError(record)
 
 
-async def _stdio() -> tuple[asyncio.StreamReader, _Outlet]:
-    """This process's standard input and output as the two directions of the link. From here on nothing else
-    can write to the link: descriptor 1 is pointed at standard error, and descriptor 0 at nothing."""
+def _step_aside() -> None:
+    """Point descriptor 1 at standard error and descriptor 0 at nothing, so that nothing else in this process
+    writes to the link or reads from it. What is to be the link has been copied before."""
+    sys.stdout.flush()
+    os.dup2(2, 1)
+    sys.stdout = sys.stderr
+    nothing = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(nothing, 0)
+    os.close(nothing)
+
+
+async def _stdio() -> tuple[asyncio.StreamReader, Any]:
+    """This process's standard input and output as the two directions of the link: the reader, and a writer
+    (write, drain, close, wait_closed). From here on nothing else can write to the link: descriptor 1 is pointed
+    at standard error, and descriptor 0 at nothing."""
     loop = asyncio.get_running_loop()
+    if _one_socket(0, 1):
+        # One socket that goes both ways (some ssh servers start a command like this). It is taken as what it
+        # is and not as two pipes: the transport of a writing pipe watches its descriptor for something to
+        # read, which on a pipe means that the far side is gone, and here would be the driver's first answer.
+        both = _socket_of(0)
+        try:
+            _step_aside()
+            return await asyncio.open_connection(sock=both)
+        except BaseException as error:
+            both.close()
+            if isinstance(error, ValueError):        # (asyncio's word for what it cannot take as a stream)
+                raise ValueError(NOT_A_LINK) from None
+            raise
     source = os.fdopen(os.dup(0), "rb", buffering=0)
     sink: Any = None
     reading: Any = None                              # the transport, once it has taken ``source`` over
     try:
         sink = os.fdopen(os.dup(1), "wb", buffering=0)
-        sys.stdout.flush()
-        os.dup2(2, 1)
-        sys.stdout = sys.stderr
-        nothing = os.open(os.devnull, os.O_RDONLY)
-        os.dup2(nothing, 0)
-        os.close(nothing)
+        _step_aside()
         reader = asyncio.StreamReader()
         reading, inlet = await loop.connect_read_pipe(lambda: _Inlet(reader), source)
         _, outlet = await loop.connect_write_pipe(_Outlet, sink)
