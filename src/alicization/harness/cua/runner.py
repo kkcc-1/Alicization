@@ -259,8 +259,8 @@ def _key(action: Action, target: Element | None, end: Element | None = None) -> 
     elif target is not None and target.name.strip():
         where = (target.role, target.name)
     else:                                            # nothing to call it by: its role and roughly where it is
-        where = (target.role if target is not None else None,)
-        where += _roughly(target.rect.center if target is not None and target.rect is not None else action.point)
+        spot = target.rect.center if target is not None and target.rect is not None else action.point
+        where = (target.role if target is not None else None, *_roughly(spot))
     text_hash = hashlib.sha1(action.text.encode()).hexdigest() if action.text else None
     drop = _place(end, action.to_point) if action.kind == "drag" else None
     return (action.kind, where, action.button, action.count, action.submit, text_hash,

@@ -407,12 +407,11 @@ def parse_decision(tool_calls: list[Any], obs: Observation, index: dict[str, Ele
         return invalid(wrong)
     if name == "scroll":
         direction, by = args.get("direction"), _given(args, "by", "line")
-        amount = _given(args, "amount", DEFAULT_SCROLL)
         if direction not in SCROLL_DIRECTIONS:
             return invalid("direction must be one of " + ", ".join(SCROLL_DIRECTIONS))
         if by not in SCROLL_UNITS:
             return invalid("by must be line or page")
-        turns = number(amount)
+        turns = number(_given(args, "amount", DEFAULT_SCROLL))
         if turns is None or turns != int(turns) or not (1 <= turns <= MAX_SCROLL):
             return invalid(f"amount must be a whole number from 1 to {MAX_SCROLL}")
         action = Action("scroll", element=ref, point=point, direction=direction, amount=int(turns), unit=by)

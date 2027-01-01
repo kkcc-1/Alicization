@@ -402,7 +402,12 @@ class DriverComputer:
         """What comes of a request that was kept back: nothing was sent, because of a halt (an action names the
         halt also when the machine was closed as well), because the machine was closed, or because the window
         has been looked at again since the action was aimed."""
-        code = HALTED if self.halted is not None else LINK_CLOSED if self._closed else STALE_FRAME
+        if self.halted is not None:
+            code = HALTED
+        elif self._closed:
+            code = LINK_CLOSED
+        else:
+            code = STALE_FRAME
         return _Outcome(False, code=code, sure=True)
 
     # ------------------------------------------------------------------ the four verbs
