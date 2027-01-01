@@ -11,9 +11,13 @@
   <a href="README_ZH.md"><img src="docs/assets/readme/navigation/language.svg" alt="Chinese"></a>
 </p>
 
-> **2027-01-01 · Preview · Live Canvas · branch [`feat/alice-live-canvas`](https://github.com/kkcc-1/Alicization/tree/feat/alice-live-canvas)**
+> **2027-01-01 · Development preview · Computer use (`cua_runner`) · branch [`feat/alice-skydive`](https://github.com/kkcc-1/Alicization/tree/feat/alice-skydive)**
+> ALICE's own computer-use executor looks at one window, asks a vision model for one step at a time, asks you before anything that sends, pays or deletes, and checks the screen again before it calls a task done. It runs on scripted screens today. The link to a real macOS window through Cua Driver is written and tested against a stand-in, and has not been run on a real Mac. It is a development command: not in `main`, and not yet connected to voice or the conversation model.
+> 👉 **[What is there, how to try it and known limits →](https://github.com/kkcc-1/Alicization/blob/feat/alice-skydive/docs/computer-use.md)**
+
+> **2027-01-01 · Preview · Live Canvas · branch [`feat/alice-canvas`](https://github.com/kkcc-1/Alicization/tree/feat/alice-canvas)**
 > Ask for slides, a diagram or a comparison table and ALICE puts the pages next to her character one at a time while you keep talking. Turn pages, stop her or ask for changes by voice. It is off by default, not yet in `main`, and has only been run in short live sessions.
-> 👉 **[Setup, design and known limits →](https://github.com/kkcc-1/Alicization/blob/feat/alice-live-canvas/docs/live-canvas.md)**
+> 👉 **[Setup, design and known limits →](https://github.com/kkcc-1/Alicization/blob/feat/alice-canvas/docs/live-canvas.md)**
 
 > **2026-12-23 · Windows and macOS desktop beta · [Download 0.3.7 Beta 1](https://github.com/kkcc-1/Alicization/releases/tag/v0.3.7-beta.1) · [Getting started](https://github.com/kkcc-1/Alicization/blob/codex/alice-desktop-beta/desktop/docs/windows-beta.md)**
 > With Live and desktop control enabled, ALICE asks for confirmation before handing a task to Codex. Windows x64 is unsigned and requires a 24 GB NVIDIA GPU and about 45 GB of storage for Live. The Apple Silicon build requires macOS 15 or later and is not notarized. DeepSeek receives conversation text through your own API key, and desktop control may share screen content with the model. The [preset voices](https://github.com/kkcc-1/Alicization/blob/e4492ba0600de2e85f9f21678b88cdd3fba3c3d5/voices/test_voice/README.md) are for research and non-commercial testing only, and the source does not document speaker consent.

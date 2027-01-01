@@ -11,9 +11,13 @@
   <a href="README.md"><img src="docs/assets/readme/navigation/language-zh.svg" alt="English"></a>
 </p>
 
-> **2027-01-01 · 预览 · 实时画布（Live Canvas）· 分支 [`feat/alice-live-canvas`](https://github.com/kkcc-1/Alicization/tree/feat/alice-live-canvas)**
+> **2027-01-01 · 开发预览 · 电脑操作（`cua_runner`）· 分支 [`feat/alice-skydive`](https://github.com/kkcc-1/Alicization/tree/feat/alice-skydive)**
+> ALICE 自己的电脑操作执行器：盯着一个窗口，每次让视觉模型给出一步操作，遇到发送、支付、删除这类动作先问你，模型说做完以后再看一次屏幕核对。目前能在脚本化的屏幕上运行。通过 Cua Driver 连接真实 macOS 窗口的链路已经写好，只在模拟驱动上测过，还没有在真实的 Mac 上跑过。它现在是一条开发用命令，尚未合入 `main`，也还没有接上语音和对话模型。
+> 👉 **[查看现有内容、试用方法与已知局限 →](https://github.com/kkcc-1/Alicization/blob/feat/alice-skydive/docs/computer-use_ZH.md)**
+
+> **2027-01-01 · 预览 · 实时画布（Live Canvas）· 分支 [`feat/alice-canvas`](https://github.com/kkcc-1/Alicization/tree/feat/alice-canvas)**
 > 说一句「做几页幻灯片讲讲光合作用」，ALICE 会继续陪你聊，同时把页面一页页放到角色旁边。翻页、叫停、改内容都可以直接开口说。该功能默认关闭，尚未合入 `main`，目前只在短时真机会话里跑过。
-> 👉 **[查看开启方法、设计与已知局限 →](https://github.com/kkcc-1/Alicization/blob/feat/alice-live-canvas/docs/live-canvas_ZH.md)**
+> 👉 **[查看开启方法、设计与已知局限 →](https://github.com/kkcc-1/Alicization/blob/feat/alice-canvas/docs/live-canvas_ZH.md)**
 
 > **2026-12-23 · Windows 和 macOS 桌面版公开测试 · [下载 0.3.7 Beta 1](https://github.com/kkcc-1/Alicization/releases/tag/v0.3.7-beta.1) · [上手指南](https://github.com/kkcc-1/Alicization/blob/codex/alice-desktop-beta/desktop/README.md)**
 > 开启本机 Live 和 Codex 电脑操作后，ALICE 会先让你确认任务，再交给 Codex 执行。Windows x64 安装包未签名，Live 需要 24 GB 级 NVIDIA 显卡和约 45 GB 可用空间。Mac 版适用于 Apple 芯片和 macOS 15 及以上，未经 Apple 公证。请自备 DeepSeek API 密钥，对话文字会发给 DeepSeek，电脑操作授权后可能将屏幕内容发给模型。[预设音色](https://github.com/kkcc-1/Alicization/blob/e4492ba0600de2e85f9f21678b88cdd3fba3c3d5/voices/test_voice/README.md)仅供研究与非商业测试，源目录未列出说话人授权。
