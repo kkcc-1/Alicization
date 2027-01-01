@@ -11,16 +11,15 @@
   <a href="README_ZH.md"><img src="docs/assets/readme/navigation/language.svg" alt="Chinese"></a>
 </p>
 
-> **2026-12-23 · Windows and macOS desktop beta · [Download 0.3.7 Beta 1](https://github.com/kkcc-1/Alicization/releases/tag/v0.3.7-beta.1) · [Getting started](https://github.com/kkcc-1/Alicization/blob/codex/alice-desktop-beta/desktop/docs/windows-beta.md)**
-> “Open Calculator, multiply seven by eight and read the result.” With Live and desktop control enabled, ALICE asks for confirmation before handing the task to Codex. You can interrupt her mid-sentence or ask her to switch languages.
->
-> Open the Live microphone panel to see three green presets for Chinese, English and Japanese. Choose **Start with preset voices** to download and verify the [original reference voices](https://github.com/kkcc-1/Alicization/blob/e4492ba0600de2e85f9f21678b88cdd3fba3c3d5/voices/test_voice/README.md) on first use. The preset follows the reply language. For research and non-commercial testing only. The source does not document speaker consent.
->
-> Windows x64 is unsigned and requires a 24 GB NVIDIA GPU and about 45 GB of storage for Live. The Apple Silicon build requires macOS 15 or later and is ad hoc signed and not notarized. The two platforms use different local speech engines. Bring your own DeepSeek API key. DeepSeek receives conversation text. Desktop control requires a separate Codex login and may share screen content with the model.
+> **2027-01-01 · Preview · Live Canvas · branch [`feat/alice-live-canvas`](https://github.com/kkcc-1/Alicization/tree/feat/alice-live-canvas)**
+> Ask for slides, a diagram or a comparison table and ALICE puts the pages next to her character one at a time while you keep talking. Turn pages, stop her or ask for changes by voice. It is off by default, not yet in `main`, and has only been run in short live sessions.
+> 👉 **[Setup, design and known limits →](https://github.com/kkcc-1/Alicization/blob/feat/alice-live-canvas/docs/live-canvas.md)**
 
-> **2026-12-17 · What's New · Training-Free Think-While-Speaking (TWS)**
-> ALICE supports **training-free Think-While-Speaking** on local open-source engines: one model, zero extra VRAM and a shared KV prefix cache, with no fine-tuning or custom engine patches. It works on both the **Native Audio LLM** (`fishaudio/realtime1-mini-thinker` on `vLLM-Omni`) and the **ASR + Text LLM Cascade** (`Qwen3-ASR-1.7B` → `Qwen3.8-27B` on `vLLM`). TWS is **off by default**. `START_TWS=1 bash scripts/deploy_rtx5090.sh start` turns it on with two tiers: **Speak-First 120** (the default TWS tier) and **Think-First 240**.
-> In the controlled evaluation (6,908 offline audio items, 1,225 live Full-Duplex-Bench v1.0/v1.5 clips and 100 Full-Duplex-Bench v3.0 tool-calling scenarios), Think-First 240 cut offline p90 onset by 28–61%. On the Qwen3.8 cascade it raised live interruption response from 67.5% to 87.0% (onset 2.40 s → 0.86 s) but lowered backchannel resumption. Speak-First 120 starts speaking at a 0.364–0.380 s median and gives up accuracy and instruction formatting. On tool calling, Think-First 240 matched Serial-Think, and Speak-First 240 finished tasks later.
+> **2026-12-23 · Windows and macOS desktop beta · [Download 0.3.7 Beta 1](https://github.com/kkcc-1/Alicization/releases/tag/v0.3.7-beta.1) · [Getting started](https://github.com/kkcc-1/Alicization/blob/codex/alice-desktop-beta/desktop/docs/windows-beta.md)**
+> With Live and desktop control enabled, ALICE asks for confirmation before handing a task to Codex. Windows x64 is unsigned and requires a 24 GB NVIDIA GPU and about 45 GB of storage for Live. The Apple Silicon build requires macOS 15 or later and is not notarized. DeepSeek receives conversation text through your own API key, and desktop control may share screen content with the model. The [preset voices](https://github.com/kkcc-1/Alicization/blob/e4492ba0600de2e85f9f21678b88cdd3fba3c3d5/voices/test_voice/README.md) are for research and non-commercial testing only, and the source does not document speaker consent.
+
+> **2026-12-17 · Training-Free Think-While-Speaking (TWS)**
+> ALICE thinks while she speaks on local open-source engines with one model, zero extra VRAM and no fine-tuning. TWS is off by default, and `START_TWS=1 bash scripts/deploy_rtx5090.sh start` turns it on. On the Qwen3.8 cascade, Think-First 240 raised live interruption response from 67.5% to 87.0% but lowered backchannel resumption. Speak-First 120 starts speaking at a 0.364–0.380 s median and gives up accuracy and instruction formatting.
 > 👉 **[Design, full results and trade-offs →](docs/THINK_WHILE_SPEAKING.md)**
 
 ## <a name="full-duplex-voice-system"></a><picture><img src="docs/assets/readme/navigation/section-voice.svg" width="36" align="top" alt=""></picture>Full-Duplex Voice
