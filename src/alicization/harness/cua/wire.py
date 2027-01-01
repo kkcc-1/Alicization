@@ -41,6 +41,7 @@ NAME_CHARS = 80                   # a tool or server name
 TEXT_CHARS = 2000                 # the text parts of one tool result, kept for diagnosis only
 ERROR_CHARS = 200                 # a message the peer sent with an error
 _CHUNK = 65536
+_LINK_CLOSED = "the link to the driver is closed"
 
 # What went wrong, for callers that branch on it.
 CLOSED = "closed"                 # the stream has ended
@@ -303,7 +304,7 @@ class McpSession:
         closed whatever becomes of this call, and a call that is itself stopped while it waits says so. What the
         far side has not taken by then is given a moment (``CLOSE_GRACE_S``) and then dropped; when this call is
         stopped, at once."""
-        self._fail("the link to the driver is closed")
+        self._fail(_LINK_CLOSED)
         task, self._task = self._task, None
         writer, self._writer = self._writer, None
         me = asyncio.current_task()
@@ -381,13 +382,13 @@ class McpSession:
         async with self._write_lock:
             writer = self._writer
             if self._down is not None or writer is None:
-                raise LinkError(self._down or "the link to the driver is closed", CLOSED, sent=False)
+                raise LinkError(self._down or _LINK_CLOSED, CLOSED, sent=False)
             try:
                 writer.write(data)
                 await writer.drain()
             except (OSError, RuntimeError):
-                self._fail("the link to the driver is closed")
-                raise LinkError(self._down or "the link to the driver is closed", CLOSED) from None
+                self._fail(_LINK_CLOSED)
+                raise LinkError(self._down or _LINK_CLOSED, CLOSED) from None
 
     # ------------------------------------------------------------------ reading
     def _fail(self, reason: str) -> None:
@@ -410,7 +411,7 @@ class McpSession:
             future.set_result(result)
 
     async def _read(self) -> None:
-        reason = "the link to the driver is closed"
+        reason = _LINK_CLOSED
         try:
             while True:
                 line = await self._lines.next()

@@ -215,13 +215,10 @@ class StandIn:
                     break
                 if isinstance(result, bytes):
                     writer.write(result)
-                elif result is None:
-                    writer.write(json.dumps({"jsonrpc": "2.0", "id": request["id"],
-                                             "error": {"code": -32601, "message": "Method not found"}}).encode()
-                                 + b"\n")
                 else:
-                    writer.write(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}).encode()
-                                 + b"\n")
+                    answer = ({"error": {"code": -32601, "message": "Method not found"}} if result is None
+                              else {"result": result})
+                    writer.write(json.dumps({"jsonrpc": "2.0", "id": request["id"], **answer}).encode() + b"\n")
                 await writer.drain()
         except (ConnectionError, asyncio.CancelledError):
             pass
@@ -251,7 +248,8 @@ class StandIn:
             return self.window_state(arguments)
         if self.lock.get("screen_locked") is True:
             return fault("screen_locked")
-        effect = (self.effects.get(name) or ["confirmed"]).pop(0) if self.effects.get(name) else "confirmed"
+        effects = self.effects.get(name)
+        effect = effects.pop(0) if effects else "confirmed"
         row = self.aimed(arguments)
         if isinstance(row, dict) and "content" in row:
             return row
@@ -395,6 +393,10 @@ class LinkCase(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0)
         self.assertEqual(self.unseen, [])
 
+    @staticmethod
+    def sent(stand: StandIn, *tools: str) -> list[dict[str, Any]]:
+        return [arguments for name, arguments in stand.calls if name in tools]
+
     async def linked(self, **limits: Any) -> tuple[McpSession, Peer]:
         """A started session and its peer."""
         near, far = await pipe()
@@ -450,7 +452,7 @@ class WireTests(LinkCase):
                 return b""
 
         class Writer:
-            closed = 0
+            closed = aborted = 0
 
             def write(self, _: bytes) -> None:
                 pass
@@ -467,7 +469,6 @@ class WireTests(LinkCase):
             async def wait_closed(self) -> None:
                 pass
 
-        Writer.aborted = 0
         session = McpSession(SlowToStop(), Writer())
         await self.fails(session.start(timeout=0.01), TIMEOUT)                   # (the reader is running)
         closing = asyncio.ensure_future(session.close())
@@ -814,10 +815,6 @@ class MachineCase(LinkCase):
         self.lines: list[str] = []
         self.session = session
         return DriverComputer(session, app, offered=offered, **{"say": self.lines.append, **kw}), stand
-
-    @staticmethod
-    def sent(stand: StandIn, *tools: str) -> list[dict[str, Any]]:
-        return [arguments for name, arguments in stand.calls if name in tools]
 
     @staticmethod
     def named(obs: Any, name: str) -> Any:
@@ -1505,7 +1502,6 @@ class HaltTests(MachineCase):
         self.assertEqual([(r.ok, r.code) for r in results], [(True, None), (False, driver.HALTED)])
         self.assertEqual((stand.count, computer.carried_out), (1, 1))
 
-
     async def test_a_halt_that_comes_while_the_driver_answers_keeps_the_next_request_back(self):
         def halting(tool: str) -> Any:
             """The stand-in's own answer to ``tool``, given after the adapter was halted."""
@@ -1762,10 +1758,6 @@ class CommandCase(LinkCase):
     async def work(self, script: Script, *flags: str, stand: StandIn | None = None) -> tuple[int, Any, str]:
         return await self.live(["--task", "Do it.", "--out", self.out, "--base-url", LLM["base_url"], "--model",
                                 LLM["model"], "--settle-s", "0", *flags], script, stand)
-
-    @staticmethod
-    def sent(stand: StandIn, *tools: str) -> list[dict[str, Any]]:
-        return [arguments for name, arguments in stand.calls if name in tools]
 
 
 class LiveTests(CommandCase):
@@ -2653,10 +2645,8 @@ class ProcessTests(LinkCase):
         del endpoint.bodies[:]
         stand = StandIn()
         proc, serving = await self.start(stand, *flags)
-        for _ in range(2000):
-            if len(endpoint.bodies) == 2:             # the second decision has been asked for and will not come
-                break
-            await asyncio.sleep(0.01)
+        # the second decision has been asked for and will not come
+        await self.until(lambda: len(endpoint.bodies) == 2, 20)
         proc.send_signal(signal.SIGTERM)
         code, said = await self.finish(proc, serving)
         with open(out, encoding="utf-8") as fh:

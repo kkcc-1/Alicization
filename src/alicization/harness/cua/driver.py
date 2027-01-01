@@ -786,7 +786,7 @@ class DriverComputer:
 def _stacking(window: dict[str, Any]) -> int | None:
     """How near the front a window is, when the driver can tell."""
     rank = window.get("z_index")
-    return rank if isinstance(rank, int) and not isinstance(rank, bool) else None
+    return rank if _is_int(rank) else None
 
 
 def _window_facts(window: dict[str, Any]) -> dict[str, Any]:
@@ -851,16 +851,15 @@ def _facts(answer: dict[str, Any], reply: ToolReply, image: bytes | None) -> dic
     def plain(value: Any) -> Any:
         return value if isinstance(value, (bool, int)) or value is None else number(value)
 
-    def place(value: Any) -> list[float] | None:
-        box = _box(value)
+    def dicts(value: Any) -> list[dict[str, Any]]:
+        return [r for r in value if isinstance(r, dict)] if isinstance(value, list) else []
+
+    def sides(box: Rect | None) -> list[float] | None:
         return [box.x, box.y, box.w, box.h] if box is not None else None
 
     size = png_size(image) if image is not None else None
     window = _bounds(answer.get("window_bounds"))
-    rows = [r for r in (answer.get("elements") or []) if isinstance(r, dict)] if isinstance(
-        answer.get("elements"), list) else []
-    notes = [r for r in (answer.get("observations") or []) if isinstance(r, dict)] if isinstance(
-        answer.get("observations"), list) else []
+    rows, notes = dicts(answer.get("elements")), dicts(answer.get("observations"))
     compared = differing = 0
     worst = 0.0
     for row in rows[:MAX_ROWS]:
@@ -878,8 +877,7 @@ def _facts(answer: dict[str, Any], reply: ToolReply, image: bytes | None) -> dic
     def converted(at: Rect | None) -> list[float] | None:
         if at is None or window is None or size is None:
             return None
-        mine = to_pixels(at, window, *size)
-        return [mine.x, mine.y, mine.w, mine.h] if mine is not None else None
+        return sides(to_pixels(at, window, *size))
 
     def row_facts(row: dict[str, Any]) -> dict[str, Any]:
         at = _box(row.get("frame"))
@@ -889,14 +887,14 @@ def _facts(answer: dict[str, Any], reply: ToolReply, image: bytes | None) -> dic
                 "has_token": isinstance(row.get("element_token"), str),
                 "label_is_value": isinstance(row.get("label"), str) and row.get("label") == row.get("value"),
                 "name_chars": len(row["label"]) if isinstance(row.get("label"), str) else 0,
-                "frame": place(row.get("frame")), "screenshot_frame": place(row.get("screenshot_frame")),
+                "frame": sides(at), "screenshot_frame": sides(_box(row.get("screenshot_frame"))),
                 "converted": converted(at)}
 
     return {
         "keys": sorted(_shown(k, ROLE_CHARS) for k in answer if isinstance(k, str))[:120],
         "is_error": reply.is_error,
         "code": _code(answer),
-        "window_bounds": place({"x": window.x, "y": window.y, "w": window.w, "h": window.h}) if window else None,
+        "window_bounds": sides(window),
         "coordinate_frame": _shown(answer.get("coordinate_frame"), 20),
         "screenshot": {"declared": [plain(answer.get("screenshot_width")), plain(answer.get("screenshot_height"))],
                        "png": list(size) if size else None, "bytes": len(image) if image is not None else 0,

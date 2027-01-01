@@ -698,7 +698,12 @@ async def _work(args: argparse.Namespace, session: McpSession, offered: dict[str
         if transport is None:
             await aclose_pooled_clients()
     done = last is not None and last.type == "turn_complete"
-    error = None if done else (stopped[0] if stopped else (last.error if last is not None else "no terminal event"))
+    if done:
+        error = None
+    elif stopped:
+        error = stopped[0]
+    else:
+        error = last.error if last is not None else "no terminal event"
     detail = getattr(last, "detail", None) if not done else None
     calls = [c for step in backend.trace for c in step.get("calls", [])]
     trace = {
