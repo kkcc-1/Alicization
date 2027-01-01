@@ -8,6 +8,11 @@ scripted endpoint of ``test_cua.py``.
 
 Run without GPU or network:
     PYTHONPATH=src python3 -m unittest discover -s tests -p 'test_cua_driver.py' -v
+
+To try the command against the stand-in by hand, let the helper script join them. (Two named pipes opened by
+hand deadlock when each side opens its input first; the script opens them in an order that cannot.)
+    CUA_LINK_DRIVER="python3 tests/test_cua_driver.py --stand-in" PYTHONPATH=src sh scripts/cua_mac_link.sh \\
+        python3 -m alicization.harness.cua --driver-stdio --app Notes --probe SOME_NEW_DIRECTORY
 """
 
 from __future__ import annotations
@@ -21,6 +26,7 @@ import json
 import logging
 import os
 import re
+import select
 import shutil
 import signal
 import socket
@@ -411,6 +417,13 @@ class LinkCase(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(awaitable, 5)
         self.assertEqual(caught.exception.kind, kind, str(caught.exception))
         return caught.exception
+
+    async def until(self, happened: Any, within: float = 5.0) -> None:
+        """Wait for something another task does, and fail when it does not come: a test never waits for good."""
+        deadline = time.monotonic() + within
+        while not happened():
+            self.assertLess(time.monotonic(), deadline, "what the test waited for did not happen")
+            await asyncio.sleep(0.005)
 
 
 class WireTests(LinkCase):
@@ -1341,8 +1354,7 @@ class LifeTests(MachineCase):
         stand.answers["click"] = ["hang"]
         task = asyncio.ensure_future(computer.act([Action("click", element=self.named(obs, "Add").ref)],
                                                   obs.frame_id))
-        while len(self.sent(stand, "click")) < 2:
-            await asyncio.sleep(0.005)
+        await self.until(lambda: len(self.sent(stand, "click")) == 2)
         task.cancel()
         with self.assertRaises(asyncio.CancelledError):
             await task
@@ -1358,8 +1370,7 @@ class LifeTests(MachineCase):
         stand.answers["press_key"] = ["hang"]
         typing = Action("type", element=self.named(obs, "Title").ref, text="dear all", submit=True)
         task = asyncio.ensure_future(computer.act([typing], obs.frame_id))
-        while not self.sent(stand, "press_key"):
-            await asyncio.sleep(0.005)
+        await self.until(lambda: self.sent(stand, "press_key"))
         task.cancel()
         with self.assertRaises(asyncio.CancelledError):
             await task
@@ -2040,11 +2051,26 @@ class LinkScriptTests(unittest.TestCase):
         self.assertEqual(os.listdir(self.scratch), [])
 
 
+STAND_IN_IDLE_S = 120.0       # a stand-in process that hears nothing for this long ends
+
+
 class _Blocking:
-    """Standard input and output as the stream pair ``StandIn.serve`` takes, for a process that does nothing else."""
+    """Standard input and output as the stream pair ``StandIn.serve`` takes, for a process that does nothing else.
+    Silence is taken for the end of the stream after a while, so that a stand-in whose test run was cut short
+    does not stay behind."""
+
+    def __init__(self) -> None:
+        self._read = b""
 
     async def readline(self) -> bytes:
-        return sys.stdin.buffer.readline()
+        while b"\n" not in self._read:
+            ready, _, _ = select.select([0], [], [], STAND_IN_IDLE_S)
+            chunk = os.read(0, 65536) if ready else b""
+            if not chunk:
+                return b""
+            self._read += chunk
+        line, _, self._read = self._read.partition(b"\n")
+        return line + b"\n"
 
     def write(self, data: bytes) -> None:
         sys.stdout.buffer.write(data)
