@@ -15,6 +15,9 @@ scripted one. So this adapter is narrow on purpose:
   back to a field's content when it has no label, and such a label is dropped.
 * **Secure fields.** macOS marks them by role or subrole; any positive sign makes the element ``secure``, and
   typing into one is refused here as well as by the gate.
+* **Long names.** Names and roles are kept up to a bound. The gate decides on what it is given, so an element
+  whose name or role had to be cut is shown, and not acted on: the part that was cut off might be the word
+  that matters.
 * **Incomplete frames.** When the driver says it did not see the whole window, or a row cannot be read, an action
   that is delivered to a point is refused (nobody knows what is there): a bare point, and a row that can only
   be acted on by its place. One aimed at a control the driver addresses is still carried out.
@@ -126,25 +129,34 @@ def _dig(value: Any, *path: str) -> Any:
     return value
 
 
+def _is_int(value: Any) -> bool:
+    """A whole number: ``True`` equals 1 in Python and is not one."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def _whole(value: Any, limit: int) -> int | None:
     """A whole number from 1 to ``limit``, or None."""
-    return value if isinstance(value, int) and not isinstance(value, bool) and 0 < value <= limit else None
+    return value if _is_int(value) and 0 < value <= limit else None
 
 
-def _words(value: Any) -> str:
-    """A role as words: ``AXSecureTextField`` -> ``secure text field``."""
+def _spelled(value: Any) -> str:
+    """A role as lower-case words, whole: ``AXSecureTextField`` -> ``secure text field``. What a control is gets
+    decided on this, not on the shortened form that is shown."""
     if not isinstance(value, str):
         return ""
-    text = value[:4 * ROLE_CHARS]
-    text = _CAMEL.sub(" ", text[2:] if text.startswith("AX") else text)
-    return one_line("".join(ch if ch.isprintable() else " " for ch in text).lower(), ROLE_CHARS)
+    return _CAMEL.sub(" ", value[2:] if value.startswith("AX") else value).lower()
+
+
+def _line(value: Any) -> str:
+    """Text from the screen as one printable line, whole."""
+    if not isinstance(value, str):
+        return ""
+    return " ".join("".join(ch if ch.isprintable() else " " for ch in value).split())
 
 
 def _shown(value: Any, limit: int) -> str:
-    """Text from the screen as one printable line."""
-    if not isinstance(value, str):
-        return ""
-    return one_line("".join(ch if ch.isprintable() else " " for ch in value[:4 * limit]), limit)
+    """Text from the screen as one printable line of at most ``limit`` characters."""
+    return one_line(_line(value), limit)
 
 
 def _box(value: Any) -> Rect | None:
@@ -221,6 +233,7 @@ class _Frame:
     elements: dict[str, Element]
     tokens: dict[str, str]                 # ref -> the driver's token, for the rows it can address
     complete: bool                         # the driver saw the whole window and every row could be read
+    unread: frozenset[str]                 # refs of the elements whose name or role is longer than what is kept
     capture_id: str | None = None          # binds one action at a point to exactly this screenshot
     retired: bool = False                  # something may have been done that this frame does not show
 
@@ -407,17 +420,21 @@ class DriverComputer:
         if not windows:
             raise ComputerError(f"{self.app_name} has no window on the screen")
         if len(windows) > 1:
-            if any(_stacking(w) is None for w in windows):
+            known = all(_stacking(w) is not None for w in windows)
+            if known:
+                windows.sort(key=_stacking, reverse=True)
+            if not known or _stacking(windows[0]) == _stacking(windows[1]):     # not known, or a tie in front
                 raise ComputerError(f"{self.app_name} has {len(windows)} windows and the driver cannot tell which "
                                     f"is in front; leave one open")
-            windows.sort(key=_stacking, reverse=True)
         self._pid, self._window = pid, windows[0]["window_id"]
         self.app_name = _shown(found[0].get("name"), LABEL_CHARS) or self.app_name
 
     @staticmethod
     def _candidate(window: Any, pid: int) -> bool:
         """An ordinary window of the process that is on the screen now."""
-        if not isinstance(window, dict) or window.get("pid") != pid or window.get("is_on_screen") is not True:
+        if not isinstance(window, dict) or not _is_int(window.get("pid")) or window["pid"] != pid:
+            return False
+        if window.get("is_on_screen") is not True:
             return False
         if not _whole(window.get("window_id"), 2**32 - 1) or window.get("kind") is not None:
             return False                              # (a kind marks popups and indicators)
@@ -439,7 +456,8 @@ class DriverComputer:
     def _read_window(self, reply: ToolReply) -> _Parsed:
         self._not_refused(reply, "reading the window")
         answer = reply.structured
-        if answer.get("pid") != self._pid or answer.get("window_id") != self._window:
+        named = (answer.get("pid"), answer.get("window_id"))
+        if not all(map(_is_int, named)) or named != (self._pid, self._window):
             raise ComputerError("the driver answered for another window")
         if answer.get("screenshot_frame_valid") is False or not reply.images:
             why = _slug(_dig(answer, "screenshot_error", "code")) or "no reason given"
@@ -449,7 +467,7 @@ class DriverComputer:
         if mime != "image/png" or size is None:
             raise ComputerError("the driver sent a screenshot that is not a PNG")
         declared = (answer.get("screenshot_width"), answer.get("screenshot_height"))
-        if size != declared:
+        if not all(map(_is_int, declared)) or size != declared:
             raise ComputerError("the screenshot is not the size the driver says it is")
         width, height = size
         if max(width, height) > MAX_SIDE or width * height > MAX_PIXELS:
@@ -459,14 +477,15 @@ class DriverComputer:
         complete = not (answer.get("truncated") is True or answer.get("degraded") is True
                         or answer.get("elements_complete") is False or answer.get("observations_truncated") is True)
         total, returned = answer.get("total_element_count"), answer.get("returned_element_count")
-        if (isinstance(total, int) and isinstance(returned, int) and not isinstance(total, bool)
-                and not isinstance(returned, bool) and returned < total):
+        if _is_int(total) and _is_int(returned) and returned < total:
             complete = False                          # the driver held rows back
-        rows = answer.get("elements") or []
-        notes = answer.get("observations") or []
-        if not isinstance(rows, list) or not isinstance(notes, list):
-            rows, notes, complete = (rows if isinstance(rows, list) else []), (notes if isinstance(notes, list)
-                                                                               else []), False
+        rows, notes = answer.get("elements"), answer.get("observations")
+        if not isinstance(rows, list):                # no list of controls at all: nothing is known of the window
+            rows, complete = [], False
+        if notes is None:
+            notes = []
+        elif not isinstance(notes, list):
+            notes, complete = [], False
         if len(rows) > MAX_ROWS or len(notes) > MAX_ROWS:
             rows, notes, complete = rows[:MAX_ROWS], notes[:MAX_ROWS], False
 
@@ -475,19 +494,21 @@ class DriverComputer:
         twice = {token for token, rows_with_it in carried.items() if rows_with_it > 1}
         elements: dict[str, Element] = {}
         tokens: dict[str, str] = {}
-        facts = {"addressable": 0, "shown_only": 0, "secure": 0, "unnamed_text_entry": 0, "unreadable": 0}
+        unread: set[str] = set()
+        facts = {"addressable": 0, "shown_only": 0, "secure": 0, "unnamed_text_entry": 0, "unreadable": 0,
+                 "cut_short": 0}
         local = 0
         for row, addressable in [(r, True) for r in rows] + [(r, False) for r in notes]:
             if not isinstance(row, dict) or not isinstance(row.get("role"), str):
                 complete = False
                 facts["unreadable"] += 1
                 continue
-            role = _words(row.get("role"))
-            sub = _words(row.get("subrole")) if addressable else ""
+            whole = f"{_spelled(row.get('role'))} | {_spelled(row.get('subrole'))}"     # (nothing cut off)
+            secure = row.get("is_password") is True or bool(_SECURE.search(whole))
+            entry = bool(_TEXT_ENTRY.search(whole))
+            role, sub = _line(_spelled(row.get("role"))), _line(_spelled(row.get("subrole")))
             if sub and sub != role:
-                role = one_line(f"{role} ({sub})", ROLE_CHARS)
-            secure = row.get("is_password") is True or bool(_SECURE.search(role))
-            entry = bool(_TEXT_ENTRY.search(role))
+                role = f"{role} ({sub})"
             label, value = row.get("label"), row.get("value")
             named_by_app = {v for v in (row.get(k) for k in ("title", "description", "placeholder"))
                             if isinstance(v, str)}
@@ -511,13 +532,17 @@ class DriverComputer:
                 ref = tokens[token] = token
                 facts["addressable"] += 1
             facts["secure"] += secure
-            elements[ref] = Element(ref, role or "element", _shown(label, NAME_CHARS), rect,
+            name = _line(label)
+            if len(name) > NAME_CHARS or len(role) > ROLE_CHARS:
+                unread.add(ref)
+                facts["cut_short"] += 1
+            elements[ref] = Element(ref, one_line(role, ROLE_CHARS) or "element", one_line(name, NAME_CHARS), rect,
                                     enabled=row.get("enabled") is not False, secure=secure)
 
         self._frames += 1
         self.window_title = _shown(answer.get("window_title"), LABEL_CHARS)
         capture = answer.get("capture_id")
-        frame = _Frame(f"frame-{self._frames}", width, height, elements, tokens, complete,
+        frame = _Frame(f"frame-{self._frames}", width, height, elements, tokens, complete, frozenset(unread),
                        capture if isinstance(capture, str) and 0 < len(capture) <= NAME_CHARS else None)
         observation = Observation(frame.frame_id, image, "image/png", width, height, tuple(elements.values()),
                                   self.app_name or None, self.window_title or None)
@@ -534,6 +559,9 @@ class DriverComputer:
         aim = self._aim(frame, action)
         if aim.refused is not None:
             return aim.refused
+        if any(e.ref in frame.unread for e in self._touched(frame, aim)):
+            return ActionResult(False, UNSUPPORTED, "the name of what is there is too long to be read in full, so "
+                                                    "nothing is done to it")
         if action.kind == "click":
             return await self._click(frame, action, aim)
         return await self._type(frame, action, aim)
@@ -630,12 +658,20 @@ class DriverComputer:
                                                             else "may or may not have been pressed"))
 
     @staticmethod
-    def _secure_at(frame: _Frame, aim: _Aim) -> bool:
-        if aim.element is not None and aim.element.secure:
-            return True
-        if aim.point is None:
-            return False
-        return any(e.secure and e.rect is not None and e.rect.contains(*aim.point) for e in frame.elements.values())
+    def _touched(frame: _Frame, aim: _Aim) -> list[Element]:
+        """What an aim touches: the element it names, and every element whose box holds the place it goes to (a
+        control is taken by the centre of its box, as the gate takes it)."""
+        point = aim.point
+        if point is None and aim.element is not None and aim.element.rect is not None:
+            point = aim.element.rect.center
+        named = [aim.element] if aim.element is not None else []
+        if point is None:
+            return named
+        return named + [e for e in frame.elements.values() if e.rect is not None and e.rect.contains(*point)]
+
+    def _secure_at(self, frame: _Frame, aim: _Aim) -> bool:
+        """Whether text aimed there could land in a password field: the aim is one, or lies in the box of one."""
+        return any(e.secure for e in self._touched(frame, aim))
 
     async def _send(self, frame: _Frame, tool: str, arguments: dict[str, Any]) -> _Outcome:
         """One call that does something. A link that has closed ends the work; everything else is an outcome."""

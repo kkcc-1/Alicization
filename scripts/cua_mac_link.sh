@@ -84,4 +84,5 @@ watch_pid=$!
 
 wait "$remote_pid"
 status=$?
+remote_pid=
 exit "$status"

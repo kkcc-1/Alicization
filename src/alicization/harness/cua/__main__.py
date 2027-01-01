@@ -266,14 +266,32 @@ def say(line: str) -> None:
     print(one_line(text, LINE_CHARS), file=sys.stderr, flush=True)
 
 
+class _Inlet(asyncio.StreamReaderProtocol):
+    """The reading end of a pipe, which also says when it has been closed."""
+
+    def __init__(self, reader: asyncio.StreamReader) -> None:
+        super().__init__(reader)
+        self.lost: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+
+    def connection_lost(self, exc: Exception | None) -> None:
+        super().connection_lost(exc)
+        if not self.lost.done():
+            self.lost.set_result(None)
+
+
 class _Outlet(asyncio.BaseProtocol):
-    """The writing end of a pipe, with what a session asks of a writer: write, drain, close, wait_closed."""
+    """The writing end of a pipe, with what a session asks of a writer: write, drain, close, wait_closed.
+
+    A session closes its writer last, when nothing reads any more. So the reading end of the same link is handed
+    to this object (``inlet``) and closed with it: both ends are then shut, and known to be, before the loop
+    ends."""
 
     def __init__(self) -> None:
         self._transport: Any = None
         self._room = asyncio.Event()                 # cleared while the pipe takes no more
         self._room.set()
         self._lost = asyncio.get_running_loop().create_future()
+        self.inlet: tuple[Any, asyncio.Future[None]] | None = None      # the reading end: transport, closed
 
     def connection_made(self, transport: Any) -> None:
         self._transport = transport
@@ -302,9 +320,13 @@ class _Outlet(asyncio.BaseProtocol):
     def close(self) -> None:
         if self._transport is not None:
             self._transport.close()
+        if self.inlet is not None:
+            self.inlet[0].close()
 
     async def wait_closed(self) -> None:
         await asyncio.shield(self._lost)
+        if self.inlet is not None:
+            await asyncio.shield(self.inlet[1])
 
 
 class _Said(logging.Handler):
@@ -323,16 +345,28 @@ async def _stdio() -> tuple[asyncio.StreamReader, _Outlet]:
     can write to the link: descriptor 1 is pointed at standard error, and descriptor 0 at nothing."""
     loop = asyncio.get_running_loop()
     source = os.fdopen(os.dup(0), "rb", buffering=0)
-    sink = os.fdopen(os.dup(1), "wb", buffering=0)
-    sys.stdout.flush()
-    os.dup2(2, 1)
-    sys.stdout = sys.stderr
-    nothing = os.open(os.devnull, os.O_RDONLY)
-    os.dup2(nothing, 0)
-    os.close(nothing)
-    reader = asyncio.StreamReader()
-    await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), source)
-    _, outlet = await loop.connect_write_pipe(_Outlet, sink)
+    sink: Any = None
+    reading: Any = None                              # the transport, once it has taken ``source`` over
+    try:
+        sink = os.fdopen(os.dup(1), "wb", buffering=0)
+        sys.stdout.flush()
+        os.dup2(2, 1)
+        sys.stdout = sys.stderr
+        nothing = os.open(os.devnull, os.O_RDONLY)
+        os.dup2(nothing, 0)
+        os.close(nothing)
+        reader = asyncio.StreamReader()
+        reading, inlet = await loop.connect_read_pipe(lambda: _Inlet(reader), source)
+        _, outlet = await loop.connect_write_pipe(_Outlet, sink)
+    except BaseException as error:
+        if sink is not None:
+            sink.close()
+        (reading or source).close()
+        if isinstance(error, ValueError):            # (asyncio's word for a file that is neither)
+            raise ValueError("with --driver-stdio, standard input and output must be pipes or sockets to the driver "
+                             "(see scripts/cua_mac_link.sh)") from None
+        raise
+    outlet.inlet = (reading, inlet.lost)
     return reader, outlet
 
 

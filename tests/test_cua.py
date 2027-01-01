@@ -32,7 +32,7 @@ from alicization.harness.cua.actions import index_elements, parse_decision, tool
 from alicization.harness.cua.model import CuaModel, ModelError, Profile
 from alicization.harness.cua.replay import ReplayComputer, load_scenario
 from alicization.harness.cua.risk import COMMIT, NAVIGATE, OBSERVE, REFUSED, REJECTED, classify
-from alicization.harness.cua.runner import CuaRunnerBackend, _same_target
+from alicization.harness.cua.runner import CuaRunnerBackend, _plain, _same_target, _Typed
 from alicization.harness.cua.types import (NOT_FOUND, STALE_FRAME, UNSUPPORTED, USER_BUSY, Action, ActionResult,
                                            Computer, ComputerError, ComputerStatus, Element, Observation, Rect)
 from alicization.harness.llm import ChatClient
@@ -1466,7 +1466,7 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         class Unsure(ReplayComputer):
             async def act(self, actions: Any, frame_id: str) -> Any:
                 results = await super().act(actions, frame_id)
-                typed = next((a.text for a in actions if a.kind == "type"), "")
+                typed = next((a.text for a in actions if a.kind == "type"), "").replace(" ", "\r\n")
                 note = f"sent, effect\nnot verified {typed} " + "y" * 500
                 return [ActionResult(True, None, note) if r.ok else r for r in results]
 
@@ -1483,6 +1483,17 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(effects), 2)
         self.assertTrue(all(e.startswith("sent, effect not verified") and len(e) <= 200 for e in effects), effects)
         self.assertNotIn("hello world", json.dumps(backend.trace))
+        self.assertNotIn("world", "".join(effects) + script.text_of(2).split("Screen now")[0].split("Steps so far")[1])
+
+    def test_typed_text_is_taken_out_of_what_a_machine_says_however_it_is_spaced(self):
+        typed = [_Typed.of("hello world"), _Typed.of("pass\u200dword 12")]
+        for said in ("hello world", "hello\r\nworld", "hello  world", "hello\n\nworld", "hello\tworld",
+                     "HELLO\x1bWORLD", "hello\x00world", "hello\u2028world", "pass\u200dword 12",
+                     "pass\u200dword\r\n12"):
+            with self.subTest(said=repr(said)):
+                self.assertEqual(_plain(f"failed: {said} (ok)", typed), "failed: [text] (ok)")
+        self.assertEqual(_plain("the window\r\nis  gone\x1b[2J", typed), "the window is gone [2J")
+        self.assertEqual(len(_plain("x" * 5000, typed)), 200)
 
     async def test_every_pause_is_said_once(self):
         machine = ReplayComputer(scenario())

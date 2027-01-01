@@ -201,9 +201,13 @@ def _scrub(text: str, typed: list[_Typed]) -> str:
 
 def _plain(text: str, typed: list[_Typed]) -> str:
     """What a machine said, fit to be shown and kept: one printable line of at most ``MACHINE_CHARS`` characters,
-    without what was typed."""
-    text = "".join(ch if ch.isprintable() else " " for ch in text[:4 * MACHINE_CHARS])
-    return one_line(_scrub(text, typed), MACHINE_CHARS)
+    without what was typed. That is looked for twice. First in the machine's words on one line, which is how a
+    typed text is remembered (it may hold characters that are not printable: the joiner inside an emoji). Then in
+    the line as it is shown, because making it printable and closing up its spaces can put a typed text back
+    together (a line break or an escape character where the text had a space)."""
+    line = _scrub(" ".join(text[:4 * MACHINE_CHARS].split()), typed)
+    line = " ".join("".join(ch if ch.isprintable() else " " for ch in line).split())
+    return one_line(_scrub(line, typed), MACHINE_CHARS)
 
 
 def _key(action: Action, target: Element | None) -> tuple[Any, ...]:
