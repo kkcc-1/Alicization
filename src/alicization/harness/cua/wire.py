@@ -33,6 +33,7 @@ PROTOCOL = "2025-06-18"
 CLIENT_NAME = "alice-cua"
 MAX_REQUEST_BYTES = 1_000_000     # the driver reads at most 1 MiB per record
 MAX_REPLY_BYTES = 8_000_000       # a screenshot within the frame bounds of types.py as base64, with room to spare
+CLOSE_GRACE_S = 2.0               # how long a closing writer is given to hand over what it still holds
 CALL_TIMEOUT_S = 30.0
 MAX_TOOLS = 500                   # tools kept from a listing
 MAX_PAGES = 20                    # pages of a listing followed
@@ -184,9 +185,43 @@ class _Lines:
             self._buf += chunk
 
 
+def _abort(writer: Any) -> None:
+    """Have a writer that was asked to close closed at once, with what the far side has not taken: by its own
+    ``abort()`` when it has one, else by its transport's. A writer with neither is left to close as it will."""
+    abort = getattr(writer, "abort", None) or getattr(getattr(writer, "transport", None), "abort", None)
+    if abort is not None:
+        try:
+            abort()
+        except (OSError, RuntimeError):
+            pass
+
+
+def _seen(task: asyncio.Future[Any]) -> None:
+    """Look at how a task ended, so that a failure nobody awaited is not reported."""
+    if not task.cancelled():
+        task.exception()
+
+
+async def _closed(writer: Any) -> None:
+    """Wait until a writer that was asked to close has closed. It closes once the far side has taken what was
+    still unsent. A far side that takes no more would keep it open for good, so after a moment, or when this
+    wait is itself stopped, the unsent part is dropped."""
+    waiting = asyncio.ensure_future(writer.wait_closed())
+    waiting.add_done_callback(_seen)
+    try:
+        await asyncio.wait({waiting}, timeout=CLOSE_GRACE_S)      # (a wait that is given up cancels nothing)
+    finally:
+        if not waiting.done():
+            _abort(writer)
+    await asyncio.wait({waiting}, timeout=CLOSE_GRACE_S)
+    waiting.cancel()
+
+
 class McpSession:
     """See the module docstring. ``reader`` and ``writer`` are the two directions of the stream; the session owns
-    them from ``start()`` on and ``close()`` closes the writer, which is how the peer learns the link is over."""
+    them from ``start()`` on and ``close()`` closes the writer, which is how the peer learns the link is over.
+    The writer has ``write``, ``drain``, ``close`` and ``wait_closed``, and to be closed for certain also
+    ``abort`` or a ``transport`` that has it."""
 
     def __init__(self, reader: asyncio.StreamReader, writer: Any, *, max_reply_bytes: int = MAX_REPLY_BYTES,
                  max_request_bytes: int = MAX_REQUEST_BYTES):
@@ -257,12 +292,15 @@ class McpSession:
 
     async def close(self) -> None:
         """End the session: stop reading, fail what waits, close the writer. Safe to call again. The writer is
-        closed whatever becomes of this call, and a call that is itself stopped while it waits says so."""
+        closed whatever becomes of this call, and a call that is itself stopped while it waits says so. What the
+        far side has not taken by then is given a moment (``CLOSE_GRACE_S``) and then dropped; when this call is
+        stopped, at once."""
         self._fail("the link to the driver is closed")
         task, self._task = self._task, None
         writer, self._writer = self._writer, None
         me = asyncio.current_task()
         asked = me.cancelling() if me is not None else 0
+        stopped = True
         try:
             if task is not None and task is not me:
                 task.cancel()
@@ -274,17 +312,17 @@ class McpSession:
                     # close() in the cleanup of a task that was stopped before is not stopped again by that).
                     if not task.cancelled() or (me is not None and me.cancelling() > asked):
                         raise
+            stopped = False
         finally:
             if writer is not None:
                 try:
                     writer.close()
                 except (OSError, RuntimeError):
                     pass
+                if stopped:
+                    _abort(writer)
         if writer is not None:
-            try:
-                await asyncio.wait_for(writer.wait_closed(), 2.0)
-            except (OSError, asyncio.TimeoutError, RuntimeError):
-                pass
+            await _closed(writer)
 
     # ------------------------------------------------------------------ one request
     async def _request(self, method: str, params: dict[str, Any], timeout: float) -> dict[str, Any]:

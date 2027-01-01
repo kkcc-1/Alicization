@@ -50,7 +50,7 @@ from test_cua import DONE, LLM, YES, Script, asks, call, turn  # noqa: E402
 
 from alicization.harness.cua import RunnerSettings  # noqa: E402
 from alicization.harness.cua import __main__ as command  # noqa: E402
-from alicization.harness.cua import driver  # noqa: E402
+from alicization.harness.cua import driver, wire  # noqa: E402
 from alicization.harness.cua.__main__ import build_parser, live  # noqa: E402
 from alicization.harness.cua.__main__ import main as cli_main  # noqa: E402
 from alicization.harness.cua.driver import NOT_DONE, DriverComputer, check_tools, png_size, to_pixels  # noqa: E402
@@ -461,9 +461,13 @@ class WireTests(LinkCase):
             def close(self) -> None:
                 Writer.closed += 1
 
+            def abort(self) -> None:
+                Writer.aborted += 1
+
             async def wait_closed(self) -> None:
                 pass
 
+        Writer.aborted = 0
         session = McpSession(SlowToStop(), Writer())
         await self.fails(session.start(timeout=0.01), TIMEOUT)                   # (the reader is running)
         closing = asyncio.ensure_future(session.close())
@@ -473,11 +477,12 @@ class WireTests(LinkCase):
         with self.assertRaises(asyncio.CancelledError):
             await asyncio.wait_for(closing, 5)
         self.assertEqual((closing.cancelled(), Writer.closed, session.closed), (True, 1, True))
+        self.assertEqual(Writer.aborted, 1)                                      # stopped: closed without waiting
         await session.close()                                                    # and again: nothing more to do
-        self.assertEqual(Writer.closed, 1)
+        self.assertEqual((Writer.closed, Writer.aborted), (1, 1))
 
         # A close() in the cleanup of a task that was stopped before is not stopped by that: it finishes.
-        Writer.closed = 0
+        Writer.closed = Writer.aborted = 0
         session, finished = McpSession(SlowToStop(), Writer()), []
         await self.fails(session.start(timeout=0.01), TIMEOUT)
 
@@ -493,7 +498,40 @@ class WireTests(LinkCase):
         working.cancel()
         with self.assertRaises(asyncio.CancelledError):
             await asyncio.wait_for(working, 5)
-        self.assertEqual(finished, [1])
+        self.assertEqual((finished, Writer.aborted), ([1], 0))                   # closed in the ordinary way
+
+    async def test_a_far_side_that_takes_no_more_does_not_keep_a_closed_session_open(self):
+        async def stalled() -> tuple[McpSession, asyncio.StreamWriter]:
+            """A session whose far side is there and reads nothing, with more written than it will ever take."""
+            (reader, writer), far = await pipe()
+            self.addCleanup(far[1].close)
+            writer.write(b"x" * 8_000_000)
+            self.assertGreater(writer.transport.get_write_buffer_size(), 0)
+            return McpSession(reader, writer), writer
+
+        def shut(writer: asyncio.StreamWriter) -> bool:
+            return writer.transport.get_extra_info("socket").fileno() == -1
+
+        # What is unsent is given a moment, then dropped: the stream is closed, and known to be.
+        session, writer = await stalled()
+        with mock.patch.object(wire, "CLOSE_GRACE_S", 0.05):
+            started = time.monotonic()
+            await session.close()
+        self.assertLess(time.monotonic() - started, 2)
+        await asyncio.wait_for(writer.wait_closed(), 1)
+        self.assertTrue(shut(writer))
+
+        # A close() that is stopped while it gives that moment drops it at once.
+        session, writer = await stalled()
+        with mock.patch.object(wire, "CLOSE_GRACE_S", 30):
+            closing = asyncio.ensure_future(session.close())
+            await asyncio.sleep(0.05)
+            self.assertFalse(closing.done())
+            closing.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await asyncio.wait_for(closing, 5)
+        await asyncio.wait_for(writer.wait_closed(), 1)
+        self.assertTrue(shut(writer))
 
     async def test_handshake_listing_and_a_call(self):
         session, peer = await self.linked()
@@ -2027,6 +2065,31 @@ class OutletTests(LinkCase):
         self.assertLess(time.monotonic() - started, 5)
         self.assertIn(b'"initialize"', arrived[0])
         await asyncio.wait_for(outlet.wait_closed(), 5)
+
+    async def test_a_far_side_that_takes_no_more_does_not_keep_the_pipes_open(self):
+        session, outlet, _ = await self.joined()
+        outlet.write(b"x" * 300_000)                                             # more than the pipe takes
+        with mock.patch.object(wire, "CLOSE_GRACE_S", 0.05):
+            started = time.monotonic()
+            await session.close()
+        self.assertLess(time.monotonic() - started, 2)
+        await asyncio.wait_for(outlet.wait_closed(), 1)                          # both ends, and known to be
+        outlet.abort()                                                           # (and again: nothing more to do)
+
+    async def test_the_writing_end_is_closed_once_however_it_is_told(self):
+        # Asked to close while it holds nothing, then told to do so at once: the closing under way is left alone.
+        _, outlet, _ = await self.joined()
+        outlet.close()
+        outlet.abort()
+        await asyncio.wait_for(outlet.wait_closed(), 1)
+        outlet.abort()
+        # Told to close at once without having been asked before: that closes it, both ends.
+        _, outlet, _ = await self.joined()
+        outlet.abort()
+        await asyncio.wait_for(outlet.wait_closed(), 1)
+        with self.assertRaises(ConnectionResetError):
+            outlet.write(b"{}\n")
+        await asyncio.sleep(0.01)                                                # (anything that failed unseen shows)
 
     async def test_a_writing_end_that_is_closing_takes_nothing_more(self):
         _, outlet, far_reading = await self.joined()

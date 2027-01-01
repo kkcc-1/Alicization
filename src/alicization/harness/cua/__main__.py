@@ -376,6 +376,16 @@ class _Outlet(asyncio.BaseProtocol):
         if self.inlet is not None:
             self.inlet[0].close()
 
+    def abort(self) -> None:
+        """Close at once, without what the far side has not taken: a pipe that was asked to close stays open
+        for as long as it still holds something. (One that holds nothing is closing already, or closed, and is
+        left alone: its transport does not stand being closed twice.)"""
+        pipe = self._transport
+        if pipe is not None and not self._lost.done() and (pipe.get_write_buffer_size() or not pipe.is_closing()):
+            pipe.abort()
+        if self.inlet is not None:
+            self.inlet[0].close()
+
     async def wait_closed(self) -> None:
         await asyncio.shield(self._lost)
         if self.inlet is not None:
