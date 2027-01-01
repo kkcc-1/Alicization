@@ -300,10 +300,10 @@ class McpSession:
         """Call one tool. The reply may itself report a failure (``is_error``); that is the tool's answer, not a
         :class:`LinkError`.
 
-        Calls go out one at a time, so a call may wait for the one before it. ``unless`` is asked at the moment
-        this call would be written, with nothing in between: when it says yes, the call is not sent
-        (``LinkError`` of kind ``WITHHELD``, ``sent`` false). That is how a caller that was told to stop while
-        its call waited keeps it back."""
+        Calls go out one at a time, and records are written one at a time, so a call may wait twice before it
+        is written. ``unless`` is asked after both waits, directly before the bytes go, with nothing in between:
+        when it says yes, the call is not sent (``LinkError`` of kind ``WITHHELD``, ``sent`` false). That is how
+        a caller that was told to stop while its call waited keeps it back."""
         return tool_reply(await self._request("tools/call", {"name": tool, "arguments": arguments or {}}, timeout,
                                               unless))
 
@@ -345,21 +345,23 @@ class McpSession:
     async def _request(self, method: str, params: dict[str, Any], timeout: float,
                        unless: Callable[[], object] | None = None) -> dict[str, Any]:
         sent = False
+
+        def going() -> None:                          # the first byte is about to be written, not before
+            nonlocal sent
+            sent = True
+
         try:
             async with asyncio.timeout(timeout):
                 async with self._call_lock:
                     if self._down is not None:
                         raise LinkError(self._down, CLOSED, sent=False)
-                    if unless is not None and unless():
-                        raise LinkError("the call was withheld by its caller", WITHHELD, sent=False)
                     self._next_id += 1
                     rid = self._next_id
                     data = self._encode({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
                     future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
                     self._waiting = (rid, future)
                     try:
-                        sent = True
-                        await self._write(data)
+                        await self._write(data, unless, going)
                         result = await future
                     finally:
                         self._waiting = None
@@ -389,11 +391,18 @@ class McpSession:
             raise LinkError(f"the request is larger than {self._max_request} bytes", TOO_LARGE, sent=False)
         return data + b"\n"
 
-    async def _write(self, data: bytes) -> None:
+    async def _write(self, data: bytes, unless: Callable[[], object] | None = None,
+                     going: Callable[[], None] | None = None) -> None:
+        """Write one record. The wait for the wire is the last wait before the bytes go, so this is where
+        ``unless`` is asked (a yes keeps the record back) and where ``going`` is told that they go now."""
         async with self._write_lock:
             writer = self._writer
             if self._down is not None or writer is None:
                 raise LinkError(self._down or _LINK_CLOSED, CLOSED, sent=False)
+            if unless is not None and unless():
+                raise LinkError("the call was withheld by its caller", WITHHELD, sent=False)
+            if going is not None:
+                going()
             try:
                 writer.write(data)
                 await writer.drain()

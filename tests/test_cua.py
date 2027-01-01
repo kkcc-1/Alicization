@@ -32,7 +32,8 @@ from alicization.harness.cua.actions import index_elements, offered, parse_decis
 from alicization.harness.cua.model import COORD_RULES, RULES, CuaModel, ModelError, Profile, rules
 from alicization.harness.cua.replay import ReplayComputer, load_scenario
 from alicization.harness.cua.risk import COMMIT, NAVIGATE, OBSERVE, REFUSED, REJECTED, classify
-from alicization.harness.cua.runner import CuaRunnerBackend, _key, _plain, _reaim, _same_target, _Typed
+from alicization.harness.cua.runner import (CuaRunnerBackend, _asked, _key, _plain, _reaim, _same_target,
+                                            _Typed)
 from alicization.harness.cua.types import (ACTION_KINDS, BASE_KINDS, NOT_FOUND, STALE_FRAME, UNSUPPORTED, USER_BUSY,
                                            Action, ActionResult, Computer, ComputerError, ComputerStatus, Element,
                                            Observation, Rect, kinds_of)
@@ -2004,6 +2005,11 @@ class HandsLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ask.title, 'Press Cmd+S in the window "Board" of Desk: the key goes to whatever has the '
                                     'keyboard focus there')
         self.assertEqual((ask.details.tool_name, machine.state), ("key", "desk"))
+        save_key, seen = Action("key", key="s", modifiers=("cmd",)), await machine.observe()
+        for title, app, words in (("  ", "Desk", "Press Cmd+S in Desk: "), ("Board", " ", 'in the window "Board": '),
+                                  (None, None, "Press Cmd+S: "), (" \n", "\t", "Press Cmd+S: ")):
+            named = dataclasses.replace(seen, title=title, app=app)          # (a name of blanks names nothing)
+            self.assertIn(words, _asked(save_key, "Press Cmd+S", named), (title, app))
         scroll, corner, tab, save = backend.trace
         self.assertEqual((scroll["kind"], scroll["target"], scroll["direction"], scroll["amount"], scroll["unit"]),
                          ("scroll", '"Inbox"', "up", 3, "line"))
@@ -2065,6 +2071,44 @@ class HandsLoopTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([e["kind"] for e in machine.executed], ["key"] if carried_out else [], change)
             await backend.close()
 
+    @staticmethod
+    def with_a_disabled_thumb() -> dict[str, Any]:
+        """The board with a disabled thumb inside its slider, and two states in which the disabled button "Off"
+        is no longer what it was: "usable" (it can be pressed) and "shifted" (it lies elsewhere)."""
+        data = board()
+        desk = data["states"]["desk"]
+        window = {k: v for k, v in desk.items() if k not in ("elements", "on")}
+        els = [*desk["elements"], {"id": "thumb", "role": "image", "name": "thumb", "rect": [700, 500, 20, 20],
+                                   "enabled": False}]
+
+        def state(**changed: Any) -> dict[str, Any]:
+            return {**window, "elements": [dict(e, **changed.get(e["id"], {})) for e in els], "on": desk["on"]}
+
+        data["states"].update(desk=state(), repainted=state(), usable=state(off={"enabled": True}),
+                              shifted=state(off={"rect": [100, 750, 100, 40]}))
+        return data
+
+    async def test_a_yes_to_a_scroll_over_a_disabled_control_holds_while_the_control_is_what_it_was(self):
+        over_off = call("scroll", element=OFF, direction="down", risk="commit", note="look further")
+        over_thumb = call("scroll", element="e8", direction="down", note="turn it down")   # inside the slider
+        rows = [(over_off, None, True), (over_off, "repainted", True), (over_off, "usable", False),
+                (over_off, "shifted", False), (over_thumb, None, True), (over_thumb, "repainted", True)]
+        for step, change, carried_out in rows:
+            script, backend, machine = self.start([step], machine=ReplayComputer(self.with_a_disabled_thumb()))
+
+            def yes(ev: Any, machine: ReplayComputer = machine, change: str | None = change) -> str:
+                if change:
+                    machine.goto(change)
+                return "allow"
+
+            _, events = await turn(backend, answer=yes)
+            self.assertEqual(sum(asks(e) for e in events), 1, (step, change))
+            self.assertEqual([e["kind"] for e in machine.executed], ["scroll"] if carried_out else [], (step, change))
+            self.assertEqual((backend.trace[0]["risk"], backend.trace[0]["result"]),
+                             ("commit", "ok" if carried_out else "approval_stale"), (step, change))
+            self.assertEqual("approved, but the screen changed" in script.text_of(1), not carried_out, change)
+            await backend.close()
+
     async def test_a_frame_that_went_stale_is_tried_once_more_under_the_same_conditions(self):
         class Shifting(ReplayComputer):
             """The screen changes between the look after the yes and the action."""
@@ -2077,9 +2121,12 @@ class HandsLoopTests(unittest.IsolatedAsyncioTestCase):
                     self.change = None
                 return await super().act(actions, frame_id)
 
+        over_off = call("scroll", element=OFF, direction="down", note="look further")    # a disabled control
         for step, change, kinds in ((DRAG, "repainted", ["drag"]), (DRAG, "gone", []), (DRAG, "renamed", []),
-                                    (SAVE, "repainted", ["key"]), (SAVE, "retitled", [])):
-            machine = Shifting(board())
+                                    (SAVE, "repainted", ["key"]), (SAVE, "retitled", []),
+                                    (over_off, "repainted", ["scroll"]), (over_off, "usable", []),
+                                    (over_off, "shifted", [])):
+            machine = Shifting(self.with_a_disabled_thumb() if step is over_off else board())
             machine.change = change
             script, backend, _ = self.start([step], machine=machine)
             await turn(backend, answer="allow")

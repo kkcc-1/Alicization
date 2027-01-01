@@ -1735,6 +1735,90 @@ class HeldBackTests(MachineCase):
         self.assertEqual([name for name, _ in stand.calls].count("press_key"), 0)
         await self.refuses(computer.observe(), "stop")           # and a look that waits is kept back the same way
 
+    async def test_a_key_that_waited_for_the_wire_is_not_written_after_a_halt(self):
+        computer, stand, obs = await self.looking()
+        await self.session._write_lock.acquire()      # another record is being written (an answer to the peer)
+        try:
+            acting = asyncio.ensure_future(computer.act([Action("key", key="tab")], obs.frame_id))
+            for _ in range(5):
+                await asyncio.sleep(0)                # the key has its turn and waits for the wire
+            computer.halt("stop")
+        finally:
+            self.session._write_lock.release()
+        results = await asyncio.wait_for(acting, 5)
+        await asyncio.sleep(0.05)                     # (whatever was written would have arrived by now)
+        self.assertEqual((stand.keys, results[0].ok, results[0].code, results[0].maybe),
+                         ([], False, driver.HALTED, False))
+        self.assertNotIn("press_key", [name for name, _ in stand.calls])
+
+    async def test_a_click_that_waited_for_the_wire_is_not_written_once_the_window_is_looked_at_again(self):
+        computer, stand, obs = await self.looking()
+        await self.session._write_lock.acquire()
+        try:
+            acting = asyncio.ensure_future(computer.act([Action("click", point=(50.0, 50.0))], obs.frame_id))
+            for _ in range(5):
+                await asyncio.sleep(0)                # the click has its turn and waits for the wire
+            looking = asyncio.ensure_future(computer.observe())      # ... and its frame becomes history
+            await asyncio.sleep(0)
+        finally:
+            self.session._write_lock.release()
+        results = await asyncio.wait_for(acting, 5)
+        fresh = await asyncio.wait_for(looking, 5)
+        self.assertEqual((results[0].ok, results[0].code, results[0].maybe, stand.count),
+                         (False, STALE_FRAME, False, 0))
+        self.assertNotIn("click", [name for name, _ in stand.calls])
+        again = await self.act(computer, fresh.frame_id, Action("click", point=(50.0, 50.0)))    # on the new frame
+        self.assertEqual((again[0].ok, [name for name, _ in stand.calls].count("click")), (True, 1))
+
+    async def test_a_call_that_never_reached_the_wire_says_that_nothing_was_sent(self):
+        computer, stand, obs = await self.looking()
+        await self.session._write_lock.acquire()
+        try:
+            with self.assertRaises(LinkError) as caught:
+                await self.session.call("press_key", {"key": "tab"}, timeout=0.05)
+        finally:
+            self.session._write_lock.release()
+        self.assertEqual((caught.exception.kind, caught.exception.sent, stand.keys), (TIMEOUT, False, []))
+
+    async def test_a_key_after_a_wait_is_not_sent_once_the_machine_was_closed(self):
+        computer, stand, obs = await self.looking()
+        batch = asyncio.ensure_future(computer.act([Action("wait", seconds=0.05), Action("key", key="tab")],
+                                                   obs.frame_id))
+        await asyncio.sleep(0)
+        await computer.close()                        # while the batch waits
+        results = await asyncio.wait_for(batch, 5)
+        self.assertEqual((stand.keys, results[1].ok, results[1].code, results[1].maybe),
+                         ([], False, "link_closed", False))
+        self.assertIn("nothing was sent", results[1].message)
+
+    async def test_enter_is_not_pressed_once_the_machine_was_closed_under_the_text(self):
+        computer, stand, obs = await self.looking()
+
+        def answered_after_the_close(request: dict[str, Any]) -> Any:
+            asyncio.ensure_future(computer.close())   # runs before the answer is read
+            return stand.answer("type_text", request["params"]["arguments"])
+
+        stand.answers["type_text"] = [answered_after_the_close]
+        results = await self.act(computer, obs.frame_id,
+                                 Action("type", element=self.named(obs, "Title").ref, text="dear all", submit=True))
+        self.assertEqual((stand.typed, stand.keys, results[0].code, results[0].maybe),
+                         (["dear all"], [], "enter_not_pressed", True))
+
+    async def test_a_key_behind_a_status_call_is_not_sent_once_the_machine_was_closed(self):
+        computer, stand, obs = await self.looking()
+
+        def answered_after_the_close(request: dict[str, Any]) -> Any:
+            asyncio.ensure_future(computer.close())
+            return stand.answer("screen_lock", {})
+
+        stand.answers["screen_lock"] = [answered_after_the_close]
+        _, results = await asyncio.wait_for(asyncio.gather(
+            computer.status(), computer.act([Action("key", key="tab")], obs.frame_id)), 5)
+        self.assertEqual((stand.keys, results[0].ok, results[0].code, results[0].maybe),
+                         ([], False, "link_closed", False))
+        self.assertEqual((await computer.status()).connected, False)
+        await self.refuses(computer.observe(), "the link to the desktop is closed")
+
     async def test_an_action_waits_for_the_batch_before_it_and_meets_the_frame_as_that_left_it(self):
         computer, stand, old = await self.looking()
         drag = Action("drag", element=old.elements[0].ref, to_point=(400, 300))
@@ -1804,6 +1888,12 @@ class HeldBackTests(MachineCase):
             await self.act(computer, obs.frame_id, Action("key", key="tab"))
         results = await self.act(computer, obs.frame_id, Action("key", key="escape"))
         self.assertEqual(([k["key"] for k in stand.keys], results[0].code), (["tab"], STALE_FRAME))
+        self.assertEqual((computer.carried_out, computer.uncertain), (1, 0))
+        obs = await computer.observe()                # ... and what the driver could not confirm is counted too
+        stand.effects["press_key"] = ["unverifiable"]
+        with self.assertRaises(BrokenPipeError):
+            await self.act(computer, obs.frame_id, Action("key", key="tab"))
+        self.assertEqual((computer.carried_out, computer.uncertain), (2, 1))
 
     async def test_what_is_cut_off_for_showing_still_tells_two_looks_apart(self):
         computer, stand = await self.machine()

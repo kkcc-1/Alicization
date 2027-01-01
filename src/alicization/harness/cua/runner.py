@@ -173,8 +173,9 @@ def _asked(action: Action, what: str, obs: Observation) -> str:
     goes: to whatever has the keyboard focus, in the window that is named as far as the machine names it."""
     if action.kind != "key":
         return what
-    window = f' in the window "{one_line(obs.title, NAME_CHARS)}"' if obs.title else ""
-    app = (" of " if window else " in ") + one_line(obs.app, NAME_CHARS) if obs.app else ""
+    title, app = (one_line(name, NAME_CHARS) if name else "" for name in (obs.title, obs.app))
+    window = f' in the window "{title}"' if title else ""          # (a title of blanks names nothing)
+    app = (" of " if window else " in ") + app if app else ""
     return f"{what}{window}{app}: the key goes to whatever has the keyboard focus there"
 
 
@@ -283,7 +284,7 @@ def _names(action: Action, obs: Observation, drop: bool = False) -> list[tuple[s
     return sorted((e.role, e.name, e.secure, e.enabled) for e in led_by(named, under))
 
 
-def _twin(was: Element, old: Observation, new: Observation) -> Element | None:
+def _twin(was: Element, old: Observation, new: Observation, usable: bool = True) -> Element | None:
     """The element of ``new`` that ``was`` (an element of ``old``) is now, or None when there is none that can be
     used. Elements of one sort (same role, name and password flag: two "Delete" buttons, an icon in front of a
     picture, a node and its parent) cannot be told apart by their boxes: a list that moved, or gained an item,
@@ -291,7 +292,10 @@ def _twin(was: Element, old: Observation, new: Observation) -> Element | None:
     of them as before, and the one at the same place in their order is it, if it is still where the old one was
     (its box overlaps the old one; where the old one had none, it has none either). In every other case there
     is no telling, and no telling is answered with None, never with a guess such as the nearest, the only one
-    that overlaps, or the one that overlaps most."""
+    that overlaps, or the one that overlaps most.
+
+    ``usable`` is false for a scroll, the one action that may be aimed at a disabled control. Its twin has to be
+    what the old one was in that as well: disabled still, or usable still."""
     def alike(e: Element) -> bool:
         return (e.role, e.name, e.secure) == (was.role, was.name, was.secure)
 
@@ -306,14 +310,17 @@ def _twin(was: Element, old: Observation, new: Observation) -> Element | None:
     place = next((i for i, e in enumerate(before) if e is was), None)
     if place is None or len(now) != len(before) or not still_there(now[place]):
         return None
-    return now[place] if now[place].enabled else None    # (never the next best: that is another control)
+    found = now[place]                               # (never the next best: that is another control)
+    fits = found.enabled if usable else found.enabled == was.enabled
+    return found if fits else None
 
 
 def _same_target(action: Action, old: Observation, new: Observation) -> Action | None:
     """The action re-aimed at ``new`` when that frame still shows what it was aimed at in ``old``, else None.
-    An element is the same when role, name and being a password field are, it can still be used, and the boxes
-    overlap (``_twin`` picks among look-alikes), and the elements under its centre are the same too. A point is the
-    same when the elements under it are, usable or not, and, where none is known, when the screenshot is unchanged.
+    An element is the same when role, name and being a password field are, it can still be used (under a scroll:
+    it is usable or disabled as it was), and the boxes overlap (``_twin`` picks among look-alikes), and the
+    elements under its centre are the same too. A point is the same when the elements under it are, usable or not,
+    and, where none is known, when the screenshot is unchanged.
     Nothing is the same in another window: the application and the window title must be the ones it was aimed in.
     That is everything the gate looks at; ``_reaim`` asks the gate again all the same.
 
@@ -331,7 +338,7 @@ def _same_target(action: Action, old: Observation, new: Observation) -> Action |
         ref = getattr(action, end)
         if ref is not None:
             was = find_element(old.elements, ref)
-            now = _twin(was, old, new) if was is not None else None
+            now = _twin(was, old, new, usable=action.kind != "scroll") if was is not None else None
             if now is None:
                 return None
             aimed = dataclasses.replace(aimed, **{end: now.ref})

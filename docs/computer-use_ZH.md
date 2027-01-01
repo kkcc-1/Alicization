@@ -118,7 +118,7 @@ sh cua_mac_link.sh ssh -T you@server \
 
 **预算。** 每一轮有步数上限和一个总的截止时间。模型调用和核对的时间算在里面，等待确认和暂停的时间也算。在没有变化的屏幕上重复同一个操作，第三次会提醒模型，第五次结束本轮。
 
-**只操作一个窗口。** 在真实桌面上，应用由发起连接的人指定。它的进程和最前面的窗口在第一次观察时固定下来，之后不会更换。窗口没了，工作就结束。输入以后台方式投递给这个窗口，后台做不到的不会改成前台去做。文字不会打到“键盘焦点碰巧所在的地方”。按键是唯一会送到焦点处的操作，所以能按的键很少，而且多数要先问你。按驱动的源码，Electron 应用和 Chromium 内核的浏览器不在最前面时不接受后台滚动，执行器会如实报告为被拒绝。滚动、按键或拖拽之后，执行器一定先重新看屏幕，再做别的。
+**只操作一个窗口。** 在真实桌面上，应用由发起连接的人指定。它的进程和最前面的窗口在第一次观察时固定下来，之后不会更换。窗口没了，工作就结束。输入以后台方式投递给这个窗口，后台做不到的不会改成前台去做。文字不会打到“键盘焦点碰巧所在的地方”。按键是唯一会送到焦点处的操作，所以能按的键很少，而且多数要先问你。按驱动的源码，Electron 应用和 Chromium 内核的浏览器不在最前面时不接受后台滚动，执行器会如实报告为被拒绝。同样按它的源码，应用的“Welcome to...”或“Tip of the Day”窗口占着键盘时，驱动可能先按一次 Esc 把它关掉，再投递按键。这一次 Esc 不是执行器要求的。滚动、按键或拖拽之后，执行器一定先重新看屏幕，再做别的。
 
 ## 哪些操作要你点头
 
@@ -181,8 +181,8 @@ sh cua_mac_link.sh ssh -T you@server \
 ## 测试
 
 ```bash
-PYTHONPATH=src python -m unittest discover -s tests -p 'test_cua.py'          # 执行器，118 项
-PYTHONPATH=src python -m unittest discover -s tests -p 'test_cua_driver.py'   # 链路和适配层，110 项
+PYTHONPATH=src python -m unittest discover -s tests -p 'test_cua.py'          # 执行器，119 项
+PYTHONPATH=src python -m unittest discover -s tests -p 'test_cua_driver.py'   # 链路和适配层，116 项
 ```
 
 测试用的是脚本化的模型接口、脚本化的屏幕和模拟驱动，不需要联网，也不需要 Mac。

@@ -173,7 +173,9 @@ are fixed at the first look and never replaced: a window that is gone ends the w
 background to that window, and there is no falling back to the foreground. Text is never typed "to wherever the
 keyboard is". A key press is the one thing that does go there, which is why so few keys are pressed and why
 most of them are asked about. By the driver's sources, an Electron app or a Chromium browser that is not in
-front refuses scrolling in the background; the executor reports that as refused. After a scroll, a key or a
+front refuses scrolling in the background; the executor reports that as refused. Also by its sources, when a
+"Welcome to..." or "Tip of the Day" window of the app has the keyboard, the driver may dismiss it with Escape
+before it delivers a key: an Escape the executor did not ask for. After a scroll, a key or a
 drag the executor always looks again before it does anything else.
 
 ## What needs a yes
@@ -257,8 +259,8 @@ Unknown keys and out-of-range values are refused.
 ## Tests
 
 ```bash
-PYTHONPATH=src python -m unittest discover -s tests -p 'test_cua.py'          # the executor, 118 tests
-PYTHONPATH=src python -m unittest discover -s tests -p 'test_cua_driver.py'   # the link and the adapter, 110 tests
+PYTHONPATH=src python -m unittest discover -s tests -p 'test_cua.py'          # the executor, 119 tests
+PYTHONPATH=src python -m unittest discover -s tests -p 'test_cua_driver.py'   # the link and the adapter, 116 tests
 ```
 
 They use a scripted model endpoint, scripted screens and a stand-in driver, and need no network and no Mac.

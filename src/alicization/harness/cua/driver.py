@@ -141,6 +141,7 @@ _RPC_BEFORE = frozenset({-32700, -32600, -32601, -32602, -32022, -32000})
 
 NOT_DONE = "not_carried_out"      # ActionResult.code of an action that was skipped after an unconfirmed one
 HALTED = "halted"                 # ... and of one that came after ``halt``: it was not sent
+LINK_CLOSED = "link_closed"       # ... and of one that met a closed link, or a machine that was closed
 NOTES = {"unverifiable": "sent, effect not verified", "partial": "only partly done",
          "suspected_noop": "sent, but it probably had no effect"}
 NOTHING_SENT = "nothing was sent"
@@ -386,8 +387,23 @@ class DriverComputer:
         if self.halted is None:
             self.halted = why
 
+    def _stopped(self) -> bool:
+        """Whether nothing more may be asked of the desktop: after ``halt``, and after ``close``. Asked before
+        every request, and once more by the session at the moment the request would be written."""
+        return self.halted is not None or self._closed
+
     def _unasked(self) -> ActionResult:
-        return ActionResult(False, HALTED, f"{NOTHING_SENT}: {self.halted}")
+        """The answer to an action that is not sent for that reason."""
+        if self.halted is not None:
+            return ActionResult(False, HALTED, f"{NOTHING_SENT}: {self.halted}")
+        return ActionResult(False, LINK_CLOSED, f"{NOTHING_SENT}: {LINK_GONE}")
+
+    def _withheld(self) -> _Outcome:
+        """What comes of a request that was kept back: nothing was sent, because of a halt (an action names the
+        halt also when the machine was closed as well), because the machine was closed, or because the window
+        has been looked at again since the action was aimed."""
+        code = HALTED if self.halted is not None else LINK_CLOSED if self._closed else STALE_FRAME
+        return _Outcome(False, code=code, sure=True)
 
     # ------------------------------------------------------------------ the four verbs
     async def observe(self) -> Observation:
@@ -433,7 +449,7 @@ class DriverComputer:
         results: list[ActionResult] = []
         skip: str | None = None
         for action in actions:
-            if self.halted is not None:               # (while the action before this one was being told)
+            if self._stopped():                       # (halted or closed while the action before it ran)
                 results.append(self._unasked())
                 continue
             if skip:
@@ -456,9 +472,9 @@ class DriverComputer:
         if self.halted is not None:
             raise ComputerError(self.halted)
         try:
-            reply = await self._session.call("screen_lock", {}, timeout=STATUS_TIMEOUT_S, unless=self._is_halted)
+            reply = await self._session.call("screen_lock", {}, timeout=STATUS_TIMEOUT_S, unless=self._stopped)
         except LinkError as exc:
-            if exc.kind == CLOSED:
+            if exc.kind == CLOSED or (exc.kind == WITHHELD and self._closed):
                 return ComputerStatus(connected=False, reason=LINK_GONE)
             if exc.kind == WITHHELD:
                 raise ComputerError(self.halted or LINK_GONE) from None
@@ -469,6 +485,8 @@ class DriverComputer:
         return ComputerStatus()
 
     async def close(self) -> None:
+        """The machine is done with. The session is not ours to close, so what is still under way here (a batch
+        of actions, a look) is kept from sending anything more, the way ``halt`` keeps it."""
         self._closed = True
 
     # ------------------------------------------------------------------ which window
@@ -477,14 +495,11 @@ class DriverComputer:
         under way: the next is not sent."""
         self._usable()
         try:
-            return await self._session.call(tool, arguments, timeout=OBSERVE_TIMEOUT_S, unless=self._is_halted)
+            return await self._session.call(tool, arguments, timeout=OBSERVE_TIMEOUT_S, unless=self._stopped)
         except LinkError as exc:
-            if exc.kind == WITHHELD:                  # halted while this request waited for the one before it
-                raise ComputerError(self.halted or LINK_GONE) from None
+            if exc.kind == WITHHELD:                  # halted or closed while this request waited its turn
+                raise ComputerError(LINK_GONE if self._closed else self.halted or LINK_GONE) from None
             raise
-
-    def _is_halted(self) -> bool:
-        return self.halted is not None
 
     def _usable(self) -> None:
         if self._closed or self._session.closed:
@@ -773,10 +788,11 @@ class DriverComputer:
         if not outcome.ok:
             self._say(f"{said} -> {outcome.code}")
             return self._failed(outcome)
-        frame.retired = True                          # before anybody is told: the telling may fail
+        frame.retired = True                          # the books before anybody is told: the telling may fail
         self.carried_out += 1
+        result = self._done(outcome.note)
         self._say(said)
-        return self._done(outcome.note)
+        return result
 
     async def _scroll(self, frame: _Frame, action: Action, aim: _Aim) -> ActionResult:
         direction, unit, amount = action.direction, action.unit, _whole(action.amount, MAX_SCROLL)
@@ -904,21 +920,25 @@ class DriverComputer:
         a link that closed under it too: the next look at the machine is what says that the link is gone. Only
         being stopped passes through, and since nothing after this call runs then, the books are closed here:
         the call was under way, so its effect is not known. After a halt nothing is sent: an action can be two
-        requests (text, then Enter), and the halt can come under the first."""
-        if self.halted is not None:
-            return _Outcome(False, code=HALTED, sure=True)
+        requests (text, then Enter), and the halt can come under the first. The same after a close."""
+        def kept_back() -> bool:
+            """Asked here, and again by the session at the moment the request would be written: it may have
+            waited for other requests meanwhile, and a look among them makes this frame history."""
+            return self._stopped() or self._frame is not frame
+
+        if kept_back():
+            return self._withheld()
         try:
-            # (asked once more when the request is written: it may have waited for another one meanwhile)
-            reply = await self._session.call(tool, arguments, timeout=ACTION_TIMEOUT_S, unless=self._is_halted)
+            reply = await self._session.call(tool, arguments, timeout=ACTION_TIMEOUT_S, unless=kept_back)
         except LinkError as exc:
             if exc.kind == WITHHELD:
-                return _Outcome(False, code=HALTED, sure=True)
+                return self._withheld()
             if not exc.sent:
                 return _Outcome(False, code="not_sent", sure=True)
             if exc.kind == RPC and exc.code in _RPC_BEFORE:
                 return _Outcome(False, code="turned_down", sure=True)
             frame.retired = True
-            code = {CLOSED: "link_closed", TIMEOUT: "no_answer", RPC: "driver_error"}.get(exc.kind, "unreadable")
+            code = {CLOSED: LINK_CLOSED, TIMEOUT: "no_answer", RPC: "driver_error"}.get(exc.kind, "unreadable")
             return _Outcome(False, code=code)
         except BaseException:
             frame.retired = True
@@ -1129,5 +1149,5 @@ def _facts(answer: dict[str, Any], reply: ToolReply, image: bytes | None) -> dic
     }
 
 
-__all__ = ["DIMENSIONS", "DriverComputer", "NEEDED", "NOT_DONE", "WANTED", "check_tools", "png_size", "probe",
-           "to_pixels"]
+__all__ = ["DIMENSIONS", "DriverComputer", "NEEDED", "NOT_DONE", "OPTIONAL", "WANTED", "check_tools",
+           "kinds_offered", "lacking", "png_size", "probe", "to_pixels"]
