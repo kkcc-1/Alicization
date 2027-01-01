@@ -185,15 +185,18 @@ class _Lines:
             self._buf += chunk
 
 
-def _abort(writer: Any) -> None:
+def _abort(writer: Any) -> bool:
     """Have a writer that was asked to close closed at once, with what the far side has not taken: by its own
-    ``abort()`` when it has one, else by its transport's. A writer with neither is left to close as it will."""
+    ``abort()`` when it has one, else by its transport's. False when it has neither: nothing was done, and it
+    closes as it will."""
     abort = getattr(writer, "abort", None) or getattr(getattr(writer, "transport", None), "abort", None)
-    if abort is not None:
-        try:
-            abort()
-        except (OSError, RuntimeError):
-            pass
+    if abort is None:
+        return False
+    try:
+        abort()
+    except (OSError, RuntimeError):
+        pass
+    return True
 
 
 def _seen(task: asyncio.Future[Any]) -> None:
@@ -208,13 +211,18 @@ async def _closed(writer: Any) -> None:
     wait is itself stopped, the unsent part is dropped."""
     waiting = asyncio.ensure_future(writer.wait_closed())
     waiting.add_done_callback(_seen)
+    dropped = False
     try:
         await asyncio.wait({waiting}, timeout=CLOSE_GRACE_S)      # (a wait that is given up cancels nothing)
-    finally:
         if not waiting.done():
-            _abort(writer)
-    await asyncio.wait({waiting}, timeout=CLOSE_GRACE_S)
-    waiting.cancel()
+            dropped = True
+            if _abort(writer):                                    # it closes now: a moment for that to be known
+                await asyncio.wait({waiting}, timeout=CLOSE_GRACE_S)
+    finally:
+        if not waiting.done():                                    # stopped, or there is nothing more to wait for
+            if not dropped:
+                _abort(writer)
+            waiting.cancel()
 
 
 class McpSession:

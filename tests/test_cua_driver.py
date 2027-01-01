@@ -530,8 +530,54 @@ class WireTests(LinkCase):
             closing.cancel()
             with self.assertRaises(asyncio.CancelledError):
                 await asyncio.wait_for(closing, 5)
-        await asyncio.wait_for(writer.wait_closed(), 1)
-        self.assertTrue(shut(writer))
+        await self.until(lambda: shut(writer), 1)
+
+    async def test_a_writer_that_cannot_be_closed_at_once_is_not_waited_for_twice_and_no_task_is_left(self):
+        ended: list[str] = []
+
+        class Plain:
+            """A writer with no more than a session asks for, which never says that it has closed."""
+
+            def write(self, _: bytes) -> None:
+                pass
+
+            async def drain(self) -> None:
+                pass
+
+            def close(self) -> None:
+                pass
+
+            async def wait_closed(self) -> None:
+                try:
+                    await asyncio.sleep(3600)
+                finally:
+                    ended.append("the wait for the writer")
+
+        class Quiet:
+            async def read(self, _: int) -> bytes:
+                await asyncio.sleep(3600)
+                return b""
+
+        # Left alone: one wait, which is given up, and the task that waited is ended.
+        session = McpSession(Quiet(), Plain())
+        with mock.patch.object(wire, "CLOSE_GRACE_S", 0.05), \
+                mock.patch.object(asyncio, "wait", wraps=asyncio.wait) as waits:
+            await session.close()
+        await asyncio.sleep(0)
+        self.assertEqual((waits.call_count, ended), (1, ["the wait for the writer"]))
+
+        # Stopped while it waits: the same task is ended too.
+        del ended[:]
+        session = McpSession(Quiet(), Plain())
+        with mock.patch.object(wire, "CLOSE_GRACE_S", 30):
+            closing = asyncio.ensure_future(session.close())
+            await asyncio.sleep(0.05)
+            self.assertEqual((closing.done(), ended), (False, []))
+            closing.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await asyncio.wait_for(closing, 5)
+        await asyncio.sleep(0)
+        self.assertEqual(ended, ["the wait for the writer"])
 
     async def test_handshake_listing_and_a_call(self):
         session, peer = await self.linked()
@@ -1178,6 +1224,13 @@ class ActTests(MachineCase):
             (done("refused", error={"code": "point_outside_window", "hint": "free text"}),
              "point_outside_window", sent),
             (turned_away("stale_element_token"), STALE_FRAME, sent),
+            # refused without an error flag: the code is read wherever it is put, not under "error" only
+            ({"structuredContent": {"effect": "refused", "code": "stale_element_token"}}, STALE_FRAME, sent),
+            ({"structuredContent": {"effect": "refused", "refusal": {"code": "user_busy", "message": "free text"}}},
+             USER_BUSY, sent),
+            ({"structuredContent": {"effect": "refused", "error": {"code": "screen_locked"}}}, USER_BUSY, sent),
+            ({"structuredContent": {"effect": "refused", "code": "element_disabled", "error": {"code": "other"}}},
+             "element_disabled", sent),
             (flat("screenshot_context_missing", effect="refused", reason="window_never_read"), STALE_FRAME, sent),
             (flat("capture_expired", effect="refused"), STALE_FRAME, sent),
             (fault("user_busy"), USER_BUSY, sent),
@@ -1935,6 +1988,13 @@ class ProbeTests(CommandCase):
         self.assertIn("no usable screenshot of the window (capture_denied)", record["error"])
         self.assertEqual(record["window_state"]["screenshot"]["frame_valid"], False)
         self.assertEqual(self.sent(stand, *INPUT), [])
+        stand = StandIn()                                                       # a look that is refused, with its
+        stand.answers["get_window_state"] = [done("refused", error={"code": "permissions_pending"})]    # code
+        folder = os.path.join(self.tmp, "four")                                 # under "error"
+        code, said, _ = await self.probe(folder, stand)
+        record, _ = self.record(folder)
+        self.assertEqual((code, record["window_state"]["code"]), (2, "permissions_pending"))
+        self.assertIn("Accessibility and Screen Recording", record["error"])
         stand = StandIn()
         stand.window_extra = {"window_bounds": {"x": 0, "y": 0, "width": 1e-308, "height": 300}}
         folder = os.path.join(self.tmp, "three")                                # bounds no box can be worked out from

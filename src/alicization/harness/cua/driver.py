@@ -125,6 +125,12 @@ def _slug(value: Any) -> str | None:
     return value if isinstance(value, str) and _CODE.match(value) else None
 
 
+def _code(answer: dict[str, Any]) -> str | None:
+    """The code an answer gives for a refusal or a failure, wherever the driver puts it: at the top, under
+    ``refusal`` or under ``error``. Every reading of a code goes through here."""
+    return _slug(answer.get("code")) or _slug(_dig(answer, "refusal", "code")) or _slug(_dig(answer, "error", "code"))
+
+
 def _dig(value: Any, *path: str) -> Any:
     for key in path:
         value = value.get(key) if isinstance(value, dict) else None
@@ -387,8 +393,7 @@ class DriverComputer:
 
     def _not_refused(self, reply: ToolReply, doing: str) -> None:
         answer = reply.structured
-        code = _slug(answer.get("code")) or _slug(_dig(answer, "refusal", "code")) or _slug(_dig(answer, "error",
-                                                                                                 "code"))
+        code = _code(answer)
         if not reply.is_error and answer.get("effect") != "refused" and answer.get("status") != "refused":
             return
         if code in ("window_not_found", "window_pid_mismatch"):
@@ -713,13 +718,12 @@ class DriverComputer:
         answer = reply.structured
         effect = answer.get("effect") if isinstance(answer.get("effect"), str) else None
         if reply.is_error or answer.get("status") in ("refused", "failed"):
-            code = (_slug(answer.get("code")) or _slug(_dig(answer, "refusal", "code"))
-                    or _slug(_dig(answer, "error", "code")) or "refused")
+            code = _code(answer) or "refused"
             sure = (effect == "refused" or (effect is None and answer.get("status") == "refused")
                     or (effect is None and code in _BEFORE_DELIVERY))
             return _Outcome(False, code=code, sure=sure)
         if effect == "refused":
-            return _Outcome(False, code=_slug(_dig(answer, "error", "code")) or "refused", sure=True)
+            return _Outcome(False, code=_code(answer) or "refused", sure=True)
         if effect == "confirmed" or effect in NOTES:
             return _Outcome(True, effect=effect)
         return _Outcome(False, code="unreadable")     # no effect named: never counted as done
@@ -854,7 +858,7 @@ def _facts(answer: dict[str, Any], reply: ToolReply, image: bytes | None) -> dic
     return {
         "keys": sorted(_shown(k, ROLE_CHARS) for k in answer if isinstance(k, str))[:120],
         "is_error": reply.is_error,
-        "code": _slug(answer.get("code")) or _slug(_dig(answer, "refusal", "code")),
+        "code": _code(answer),
         "window_bounds": place({"x": window.x, "y": window.y, "w": window.w, "h": window.h}) if window else None,
         "coordinate_frame": _shown(answer.get("coordinate_frame"), 20),
         "screenshot": {"declared": [plain(answer.get("screenshot_width")), plain(answer.get("screenshot_height"))],
