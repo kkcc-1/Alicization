@@ -11,9 +11,9 @@
   <a href="README.md"><img src="docs/assets/readme/navigation/language-zh.svg" alt="English"></a>
 </p>
 
-> **2027-01-01 · 开发预览 · 电脑操作（`cua_runner`）· 分支 [`feat/alice-cua`](https://github.com/kkcc-1/Alicization/tree/feat/alice-cua)**
+> **2027-01-01 · 开发预览 · 电脑操作（`cua_runner`）· 分支 [`feat/alice-skydive`](https://github.com/kkcc-1/Alicization/tree/feat/alice-skydive)**
 > ALICE 自己的电脑操作执行器：盯着一个窗口，每次让视觉模型给出一步操作，遇到发送、支付、删除这类动作先问你，模型说做完以后再看一次屏幕核对。目前能在脚本化的屏幕上运行。通过 Cua Driver 连接真实 macOS 窗口的链路已经写好，只在模拟驱动上测过，还没有在真实的 Mac 上跑过。它现在是一条开发用命令，尚未合入 `main`，也还没有接上语音和对话模型。
-> 👉 **[查看现有内容、试用方法与已知局限 →](https://github.com/kkcc-1/Alicization/blob/feat/alice-cua/docs/computer-use_ZH.md)**
+> 👉 **[查看现有内容、试用方法与已知局限 →](https://github.com/kkcc-1/Alicization/blob/feat/alice-skydive/docs/computer-use_ZH.md)**
 
 > **2027-01-01 · 预览 · 实时画布（Live Canvas）· 分支 [`feat/alice-live-canvas`](https://github.com/kkcc-1/Alicization/tree/feat/alice-live-canvas)**
 > 说一句「做几页幻灯片讲讲光合作用」，ALICE 会继续陪你聊，同时把页面一页页放到角色旁边。翻页、叫停、改内容都可以直接开口说。该功能默认关闭，尚未合入 `main`，目前只在短时真机会话里跑过。
