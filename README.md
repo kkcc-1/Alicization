@@ -11,6 +11,10 @@
   <a href="README_ZH.md"><img src="docs/assets/readme/navigation/language.svg" alt="Chinese"></a>
 </p>
 
+> **2027-01-01 · Development preview · Computer use (`cua_runner`) · branch [`feat/voice-cua-m1`](https://github.com/kkcc-1/Alicization/tree/feat/voice-cua-m1)**
+> ALICE's own computer-use executor looks at one window, asks a vision model for one step at a time, asks you before anything that sends, pays or deletes, and checks the screen again before it calls a task done. It runs on scripted screens today. The link to a real macOS window through Cua Driver is written and tested against a stand-in, and has not been run on a real Mac. It is a development command: not in `main`, and not yet connected to voice or the conversation model.
+> 👉 **[What is there, how to try it and known limits →](https://github.com/kkcc-1/Alicization/blob/feat/voice-cua-m1/docs/computer-use.md)**
+
 > **2027-01-01 · Preview · Live Canvas · branch [`feat/alice-live-canvas`](https://github.com/kkcc-1/Alicization/tree/feat/alice-live-canvas)**
 > Ask for slides, a diagram or a comparison table and ALICE puts the pages next to her character one at a time while you keep talking. Turn pages, stop her or ask for changes by voice. It is off by default, not yet in `main`, and has only been run in short live sessions.
 > 👉 **[Setup, design and known limits →](https://github.com/kkcc-1/Alicization/blob/feat/alice-live-canvas/docs/live-canvas.md)**
