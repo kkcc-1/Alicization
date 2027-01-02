@@ -1,12 +1,40 @@
-"""A window of a real desktop as a ``Computer``: what stands between the executor and a desktop driver (Cua
-Driver on macOS) that is reached over an ``McpSession``.
+"""The windows of one app on a real desktop as a ``Computer``: what stands between the executor and a desktop
+driver (Cua Driver on macOS) that is reached over an ``McpSession``.
 
 The executor's gate and its approvals are only as good as the frame they are shown, and a real desktop is not a
 scripted one. So this adapter is narrow on purpose:
 
-* **One window.** The app is named by the person who starts the link (exact bundle id, or exact name without
-  regard to case). Its process and its front window are fixed at the first observation and never replaced: a
-  window that is gone ends the work, it is not swapped for the next one.
+* **One app.** The app is named by the person who starts the link (exact bundle id, or exact name without
+  regard to case). Its process is fixed at the first observation and never replaced. Every window of that
+  process that is on the screen is within reach of a run, and nothing of any other process is.
+* **Which window a frame shows.** Every look lists the app's windows first, and one rule says which of them the
+  frame is of. The first look is of the front window. After that the look stays where it is, with two
+  exceptions. A window that is new since the last frame and lies in front of the one shown takes the look (a
+  dialog, a sheet, a second document); of several, the front one. And when the window shown is gone, the look
+  goes back to the window it had come from when it followed a new one (the latest of them that is still
+  there), else to the front one of those that remain. A change of stacking alone never moves the look: the
+  person may click around in the app while it is driven. ``switch_window`` sets the window shown, forgets
+  where the look had come from, and touches nothing on the desktop. Nothing is ever chosen by the order of the
+  driver's list. Where the driver gives no stacking order (an index is missing, or two windows share one), a
+  new window does not take the look (the frame marks it as new), and a lost one is replaced by the window the
+  look came from or by the only one left; otherwise the look fails and says how many windows are open. What a
+  listing made of a look counts once a frame came of it: a window that opened and was gone again before it
+  could be read moves nothing and is not spoken of.
+* **Which windows count.** Those of the process that are on the screen and on the current Space, have an area,
+  carry no auxiliary ``kind``, and lie on the layer of ordinary windows (``window``; sheets are among them, the
+  driver does not tell them apart) or on the layer of modal panels (``dialog``). Menus live on a layer of their
+  own and are never windows here. A window is named by a ref that is unique for the run: a window that was
+  missing from a listing and whose id the system hands out again is another window, with another ref. An id
+  that a listing holds twice is an error, like an order that cannot be told at the first look.
+* **The menu bar.** The driver lists the titles of the app's menu bar with an ordinary window. They are taken
+  out of the frame's elements (a click on one would pull a menu down in an app that is in the background, which
+  the driver's guide warns against) and become the frame's ``menus``, without the Apple menu. A command is
+  chosen by its path in one request (``invoke_menu``), in the background only; closed menus are never opened to
+  look into them. When a label of the path is not there, the driver's refusal names what is there: that one
+  sentence of the driver is read, when it has exactly the form the driver's sources give it, and only the
+  quoted titles are taken from it, which are the app's own text like the name of every element. Anything else
+  the driver says about it gives the code alone. What the driver will not choose while the app is in the
+  background is a failure that says so.
 * **What a frame holds.** The window's screenshot (a PNG whose size is read from the PNG itself and must be the
   size the driver declares), the controls the driver can address (their ``ref`` is the driver's one-frame token),
   and after them the rows it can only show (static text: a dialog's question lives there). The latter get a ref
@@ -25,7 +53,9 @@ scripted one. So this adapter is narrow on purpose:
   be acted on by its place. One aimed at a control the driver addresses is still carried out.
 * **Sending.** Background delivery only. One ``click`` or one addressed ``type_text`` per action; Return, when
   asked for, is a second call and is only sent once the text is known or likely to be there. Refs and points are
-  checked against the latest frame before anything is sent. Text is never typed "to wherever the keyboard is":
+  checked against the latest frame before anything is sent, and whatever is not aimed at a control the driver
+  addresses names the window of the frame it was decided on; when the driver says that window is gone and
+  nothing can have been sent, the answer is ``stale_frame``. Text is never typed "to wherever the keyboard is":
   what is there cannot be seen, and it may be a password field.
 * **Scrolling, keys, dragging.** Each is there when the driver offers what it takes (``OPTIONAL``), and the
   machine's ``kinds`` say which are; a driver without one of them still clicks and types. A scroll goes to a
@@ -51,6 +81,12 @@ scripted one. So this adapter is narrow on purpose:
   refuses the look in every case in which it reports a lock has not been seen on a real machine, so the promise
   is not made unless it is asked for; without it, a look that is refused for that reason ends the work.
 
+What is not handled: a context menu or the menu of a pop-up button (the driver lists the rows of one that is
+open with the window it belongs to, so they may turn up as elements; nothing here depends on it); open and save
+panels that the system runs in another process (they may not be among the app's windows at all); a window that
+opens between the last look and the delivery of an action (what the driver then does has not been seen); more
+than one app.
+
 Nothing here can be tried on the machine the tests run on; it follows the driver's sources and is exercised
 against a scripted stand-in. ``probe`` is what the first connection of a real machine runs: it looks, sends no
 input, and records what is needed to check these assumptions.
@@ -71,11 +107,13 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from alicization.harness.cua import keys
-from alicization.harness.cua.actions import TEXT_CHARS, number, one_line
-from alicization.harness.cua.types import (BASE_KINDS, MAX_IMAGE_BYTES, MAX_SCROLL, NOT_FOUND, SCROLL_DIRECTIONS,
+from alicization.harness.cua.actions import (TEXT_CHARS, not_there, number, one_line, path_words, pick_title,
+                                             sendable, title_key, window_label)
+from alicization.harness.cua.types import (ALL_KINDS, BASE_KINDS, MAX_IMAGE_BYTES, MAX_MENU_PATH, MAX_MENUS,
+                                           MAX_SCROLL, MAX_WINDOWS, MENU_LABEL_CHARS, NOT_FOUND, SCROLL_DIRECTIONS,
                                            SCROLL_UNITS, STALE_FRAME, UNSUPPORTED, USER_BUSY, Action, ActionResult,
                                            ComputerError, ComputerPaused, ComputerStatus, Element, Observation,
-                                           Rect)
+                                           Rect, Window)
 from alicization.harness.cua.wire import (CLOSED, RPC, TIMEOUT, TOO_LARGE, WITHHELD, LinkError, McpSession,
                                           ToolReply)
 
@@ -94,6 +132,8 @@ NAME_CHARS = 200
 ROLE_CHARS = 60
 LABEL_CHARS = 80                  # an app name or window title as it is shown
 LARGEST = 1_000_000               # a coordinate beyond this is not one
+WINDOW_LAYER, DIALOG_LAYER = 0, 8  # the layers of ordinary windows (and sheets) and of modal panels
+SAID_CHARS = 8000                 # the driver's sentence about a menu label that is not there: read up to here
 
 # The tools used, with the argument names that must be on offer for each. The driver's schemas are closed: an
 # argument it does not list is refused, so the names are checked when the link starts.
@@ -112,6 +152,7 @@ WANTED: dict[str, tuple[str, ...]] = {
     "get_window_state": ("timeout_ms",),
     "click": ("capture_id",),
     "type_text": ("capture_id", "literal"),
+    "invoke_menu": ("delivery_mode",),
 }
 # The kinds of action a driver may or may not have: the tool each takes, and the argument names that must be
 # on offer for it. (``press_key`` is needed anyway, for Return after typing; a key press of its own also takes
@@ -120,6 +161,7 @@ OPTIONAL: dict[str, tuple[str, tuple[str, ...]]] = {
     "scroll": ("scroll", ("direction", "by", "amount", "target", "delivery_mode", "element_token", "x", "y")),
     "key": ("press_key", ("key", "target", "delivery_mode", "modifiers")),
     "drag": ("drag", ("from_x", "from_y", "to_x", "to_y", "target", "delivery_mode")),
+    "menu": ("invoke_menu", ("pid", "window_id", "path")),
 }
 RETURN_KEY = "return"
 BACKGROUND = "background"
@@ -132,6 +174,12 @@ _CODE = re.compile(r"[a-z][a-z0-9_]{0,47}\Z")
 _CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 _TEXT_ENTRY = re.compile(r"\b(?:text field|text area|combo box|search field)\b")
 _SECURE = re.compile(r"\bsecure\b")
+_APPLE_MENU = ("apple", "\uf8ff")
+# The one sentence of the driver that is read: what it says of a menu label that is not there. The form is the
+# one its sources write, whole; a title with a double quote in it breaks the form, and then nothing is read.
+_MISSED = re.compile(r'(?:menu_path_unavailable: )?"(?P<label>[^"\n]+)" was not found '
+                     r'(?:in the menu bar|under "(?P<under>[^"\n]+)")\. Items there: '
+                     r'(?P<items>"[^"\n]*"(?:, "[^"\n]*")*)(?:,? and [0-9]{1,6} more)?\.?(?: Nothing was done\.)?\Z')
 
 # Codes with which the driver turns a call away before anything is delivered.
 _BEFORE_DELIVERY = frozenset({
@@ -141,7 +189,8 @@ _BEFORE_DELIVERY = frozenset({
     "capture_coordinate_invalid", "capture_frame_mismatch", "permissions_pending", "invalid_arguments"})
 # Of those, the ones that mean "what you looked at is no longer what is there": looking again helps.
 _LOOK_AGAIN = frozenset({"stale_element_token", "stale_revision", "screenshot_context_missing", "capture_not_found",
-                         "capture_expired", "capture_generation_mismatch", "capture_frame_mismatch"})
+                         "capture_expired", "capture_generation_mismatch", "capture_frame_mismatch",
+                         "window_not_found"})       # (the window of the frame is gone: another one is shown now)
 _USER_FIRST = frozenset({"user_busy", "screen_locked", "display_asleep"})
 # JSON-RPC errors that are answered before a request is carried out.
 _RPC_BEFORE = frozenset({-32700, -32600, -32601, -32602, -32022, -32000})
@@ -308,9 +357,11 @@ def lacking(offered: Mapping[str, Any]) -> dict[str, str]:
 
 
 def kinds_offered(offered: Mapping[str, Any]) -> tuple[str, ...]:
-    """The kinds of action a machine on this driver has: click, type and wait, and what is not ``lacking``."""
+    """The kinds of action a machine on this driver has: click, type and wait, looking at another window of the
+    app (which asks nothing of the driver that a look does not), and what is not ``lacking``."""
     missing = lacking(offered)
-    return (*BASE_KINDS, *(kind for kind in OPTIONAL if kind not in missing))
+    have = {*BASE_KINDS, "window", *(kind for kind in OPTIONAL if kind not in missing)}
+    return tuple(kind for kind in ALL_KINDS if kind in have)
 
 
 # ---------------------------------------------------------------- one frame, as the adapter remembers it
@@ -325,6 +376,39 @@ class _Frame:
     unread: frozenset[str]                 # refs of the elements whose name or role is longer than what is kept
     capture_id: str | None = None          # binds one action at a point to exactly this screenshot
     retired: bool = False                  # something may have been done that this frame does not show
+    window_id: int = 0                     # the driver's id of the window this frame shows
+    windows: dict[str, "_Listed"] = field(default_factory=dict)     # ref -> every window of the app at this look
+    menus: tuple[str, ...] = ()            # the titles of the menu bar, whole
+
+
+@dataclass(frozen=True)
+class _Listed:
+    """One window of the app, as a listing gave it."""
+
+    ref: str                               # ours: one window for as long as it is listed without a gap
+    window_id: int
+    title: str
+    kind: str                              # "window" or "dialog"
+    rank: int | None                       # how near the front, when the driver says
+    new: bool                              # not among the windows of the frame before this one
+
+    @property
+    def label(self) -> str:
+        return (f'"{self.title}"' if self.title else "a window without a title") + (
+            " (a dialog)" if self.kind == "dialog" else "")
+
+
+@dataclass
+class _Listing:
+    """What one listing of the app's windows makes of a look. None of it counts before a frame came of it."""
+
+    rows: dict[str, _Listed]               # the app's windows by ref, in the order they turned up
+    pick: _Listed                          # the one this look is of
+    came_from: list[str]                   # the windows the look followed a new one from, the oldest first
+
+
+class _WindowGone(ComputerError):
+    """The driver no longer knows the window a look asked for."""
 
 
 @dataclass
@@ -336,6 +420,7 @@ class _Outcome:
     code: str | None = None
     sure: bool = False
     reason: str | None = None              # the driver's own code for why it refused, when it gave one
+    said: str | None = None                # its sentence about a menu label that is not there (read by ``_missed``)
 
     @property
     def note(self) -> str | None:
@@ -362,8 +447,9 @@ class _Parsed:
 class DriverComputer:
     """See the module docstring. ``session`` is lent: ``close()`` leaves it open. ``offered`` is the second
     result of ``check_tools`` (without it, only the argument names every driver must have are sent, and the
-    machine clicks, types and waits). ``say`` receives one line for a person about each thing that is done.
-    ``pause_in_look``: the promise that a look says when the screen is locked (see "A locked screen")."""
+    machine clicks, types, waits and looks at the app's other windows). ``say`` receives one line for a person
+    about each thing that is done. ``pause_in_look``: the promise that a look says when the screen is locked (see
+    "A locked screen")."""
 
     def __init__(self, session: McpSession, app: str, *, offered: Mapping[str, Any] | None = None,
                  say: Callable[[str], object] | None = None, dimensions: tuple[int, ...] = DIMENSIONS,
@@ -378,10 +464,14 @@ class DriverComputer:
         self._say = say or (lambda line: None)
         self._dimensions = dimensions
         self._pid: int | None = None
-        self._window: int | None = None
+        self._window: int | None = None   # the driver's id of the window shown
+        self._shown: str | None = None    # ... and its ref; None until a frame was read
+        self._listed: dict[str, _Listed] = {}     # the app's windows at the last frame, by ref
+        self._came_from: list[str] = []   # the windows the look followed a new one from, the oldest first
+        self._refs: dict[int, str] = {}   # window id -> ref, for the windows of the last listing (whatever
+        self._windows_seen = 0            # came of the look it was for); refs are numbered as windows turn up
         self._frame: _Frame | None = None
         self._frames = 0
-        self._announced = False
         self._closed = False
         self.app_name = _shown(app, LABEL_CHARS)
         self.window_title = ""
@@ -429,24 +519,44 @@ class DriverComputer:
         if self._pid is None:
             await self._pin()
         parsed: _Parsed | None = None
+        listing: _Listing | None = None
+        for again in (False, True):
+            listing = await self._follow()            # the listing belongs to the look: every one, this one too
+            try:
+                parsed = await self._look(listing)
+                break
+            except _WindowGone:
+                # Gone between the listing and the reading: list once more and let the rule say where to look.
+                if again:
+                    raise ComputerError("the window went away while it was being looked at, twice in a row") from None
+        if parsed is None or listing is None:
+            raise ComputerError("no screenshot size is set to ask the driver for")
+        # A frame was read: only now is the look where the listing put it, and only now is it spoken of.
+        first, moved = self._shown is None, listing.pick.ref != self._shown
+        self._listed, self._came_from = listing.rows, listing.came_from
+        self._shown, self._window = listing.pick.ref, listing.pick.window_id
+        if first:
+            self._say(f"window: {self.app_name} - {self.window_title or '(no title)'}")
+        elif moved:
+            self._say(f"now looking at {listing.pick.label}")
+        self._usable()                                # halted meanwhile (by whoever was told): nothing is handed on
+        self._frame = parsed.frame
+        return parsed.observation
+
+    async def _look(self, listing: _Listing) -> _Parsed | None:
+        """Read the window a listing picked, at the largest size whose picture fits."""
+        parsed: _Parsed | None = None
         for dimension in self._dimensions:
             try:
-                reply = await self._read("get_window_state", self._window_request(dimension))
+                reply = await self._read("get_window_state", self._window_request(dimension, listing.pick.window_id))
             except LinkError as exc:
                 if exc.kind == TOO_LARGE and dimension != self._dimensions[-1]:
                     continue                          # the picture did not fit the link: ask for a smaller one
                 raise self._gone(exc, "reading the window") from None
-            parsed = self._read_window(reply)
+            parsed = self._read_window(reply, listing)
             if len(parsed.observation.image) <= MAX_IMAGE_BYTES:
                 break
-        if parsed is None:
-            raise ComputerError("no screenshot size is set to ask the driver for")
-        if not self._announced:
-            self._announced = True
-            self._say(f"window: {self.app_name} - {self.window_title or '(no title)'}")
-        self._usable()                                # halted meanwhile (by whoever was told): nothing is handed on
-        self._frame = parsed.frame
-        return parsed.observation
+        return parsed
 
     async def act(self, actions: list[Action], frame_id: str) -> list[ActionResult]:
         """Carry out ``actions`` on the frame ``frame_id``, one batch at a time: a second batch waits for the
@@ -479,7 +589,8 @@ class DriverComputer:
             results.append(result)
             if not result.ok or result.message is not None:
                 skip = "the action before it was not confirmed"
-            elif frame.retired:                       # a scroll, a key or a drag: the frame is used up
+            elif frame.retired:                       # a scroll, a key, a drag, a menu command or a look at
+                                                      # another window: the frame is used up
                 skip = "the action before it changed what this frame showed"
         return results
 
@@ -551,7 +662,7 @@ class DriverComputer:
         if not reply.is_error and answer.get("effect") != "refused" and answer.get("status") != "refused":
             return
         if code in ("window_not_found", "window_pid_mismatch"):
-            raise ComputerError("the window is gone")
+            raise _WindowGone("the window is gone")
         if code in ("screen_locked", "display_asleep"):
             # The person has the machine: a pause, where the machine promised to say so in its look.
             raise (ComputerPaused if self.pause_in_look else ComputerError)("the screen is locked")
@@ -560,7 +671,7 @@ class DriverComputer:
         raise ComputerError(f"the driver could not do it ({doing}: {code or 'no reason given'})")
 
     async def _pin(self) -> None:
-        """Find the app's process and its front window, once."""
+        """Find the app's process, once."""
         wanted = self._app.strip().casefold()
         apps = (await self._ask("list_apps", {}, "listing the apps")).get("apps")
         running = [a for a in (apps if isinstance(apps, list) else [])[:MAX_ROWS]
@@ -575,24 +686,81 @@ class DriverComputer:
         if len(pids) > 1:
             raise ComputerError(f"more than one running process matches {self.app_name}; name the app by its "
                                 f"bundle id, or close the others")
-        pid = pids.pop()
-        listed = (await self._ask("list_windows", {"pid": pid, "on_screen_only": True},
+        self._pid = pids.pop()
+        self.app_name = _shown(found[0].get("name"), LABEL_CHARS) or self.app_name
+
+    async def _follow(self) -> _Listing:
+        """List the app's windows and say which of them this look is of (the rule of the module's statement).
+        Nothing is chosen by the order of the list: only by what is new, by what is gone, and by the stacking
+        the driver gives. Which id is which window is kept from every listing; where the look is, and where it
+        came from, are the caller's to keep once a frame was read."""
+        first = self._shown is None
+        listed = (await self._ask("list_windows", {"pid": self._pid, "on_screen_only": True},
                                   "listing the windows")).get("windows")
         listed = (listed if isinstance(listed, list) else [])[:MAX_ROWS]
-        windows = [w for w in listed if self._candidate(w, pid)]
-        self.pin_facts.update(windows_listed=len(listed), windows_usable=len(windows),
-                              windows=[_window_facts(w) for w in listed[:20] if isinstance(w, dict)])
-        if not windows:
+        usable = [w for w in listed if self._candidate(w, self._pid)]
+        twice = any(held > 1 for held in Counter(w["window_id"] for w in usable).values())
+        refs: dict[int, str] = {}
+        rows: list[_Listed] = []
+        for window in ([] if twice else usable):      # (one id, two rows: which is which cannot be said)
+            wid = window["window_id"]
+            ref = self._refs.get(wid)
+            if ref is None:                           # not in the last listing: a window of its own from here on,
+                self._windows_seen += 1               # whatever id it was given
+                ref = f"window-{self._windows_seen}"
+            refs[wid] = ref
+            rows.append(_Listed(ref, wid, _kept(_line(window.get("title")), LABEL_CHARS),
+                                "dialog" if window.get("layer") == DIALOG_LAYER else "window", _stacking(window),
+                                not first and ref not in self._listed))
+        if not twice:
+            self._refs = refs
+        rows.sort(key=lambda row: int(row.ref.partition("-")[2]))         # as they turned up: w-numbers stay put
+        by_ref = {row.ref: row for row in rows}
+        ranks = [row.rank for row in rows]
+        indexed = None not in ranks
+        # Two questions, and the second asks for more: which one is in front (one window, or one index above
+        # all the others), and how all of them are stacked (no index missing, none shared).
+        front = rows[0] if len(rows) == 1 else None
+        if len(rows) > 1 and indexed and ranks.count(max(ranks)) == 1:
+            front = max(rows, key=lambda row: row.rank)
+        ordered = len(rows) == 1 or (indexed and len(set(ranks)) == len(ranks))
+        if first:
+            self.pin_facts.update(windows_listed=len(listed), windows_usable=len(usable), order_known=ordered,
+                                  windows=[self._listed_facts(w, front) for w in listed[:MAX_WINDOWS]
+                                           if isinstance(w, dict)])
+        if twice:
+            raise ComputerError(f"the driver listed a window of {self.app_name} twice and cannot tell which is in "
+                                f"front")
+        if not rows:
             raise ComputerError(f"{self.app_name} has no window on the screen")
-        if len(windows) > 1:
-            known = all(_stacking(w) is not None for w in windows)
-            if known:
-                windows.sort(key=_stacking, reverse=True)
-            if not known or _stacking(windows[0]) == _stacking(windows[1]):     # not known, or a tie in front
-                raise ComputerError(f"{self.app_name} has {len(windows)} windows and the driver cannot tell which "
-                                    f"is in front; leave one open")
-        self._pid, self._window = pid, windows[0]["window_id"]
-        self.app_name = _shown(found[0].get("name"), LABEL_CHARS) or self.app_name
+        many = f"{self.app_name} has {len(rows)} windows"
+        came_from = [ref for ref in self._came_from if ref in by_ref]     # (a window that went does not come back)
+        shown = None if first else by_ref.get(self._shown)
+        if first:
+            if front is None:
+                raise ComputerError(f"{many} and the driver cannot tell which is in front; leave one open")
+            pick = front
+        elif shown is not None:
+            pick = shown
+            ahead = [row for row in rows if row.new and row.rank > shown.rank] if ordered else []
+            if ahead:                                 # opened in front of what was shown: a dialog, a sheet, a
+                pick = max(ahead, key=lambda row: row.rank)          # second document
+                came_from.append(shown.ref)
+        elif came_from:                               # the window shown is gone: back to where the look came from
+            pick = by_ref[came_from.pop()]
+        elif ordered:
+            pick = front                              # (the only one, or the front one of a known order)
+        else:
+            raise ComputerError(f"the window that was shown is gone, {many} open and the driver cannot tell "
+                                f"which is in front; leave one open")
+        return _Listing(by_ref, pick, came_from)
+
+    def _listed_facts(self, window: dict[str, Any], front: _Listed | None) -> dict[str, Any]:
+        """One row of the driver's list for a probe: what it is like, whether it counts as a window here, and
+        whether it is the one in front."""
+        candidate = self._candidate(window, self._pid)
+        return {**_window_facts(window), "candidate": candidate,
+                "front": candidate and front is not None and window["window_id"] == front.window_id}
 
     @staticmethod
     def _candidate(window: Any, pid: int) -> bool:
@@ -603,26 +771,27 @@ class DriverComputer:
             return False
         if not _whole(window.get("window_id"), 2**32 - 1) or window.get("kind") is not None:
             return False                              # (a kind marks popups and indicators)
-        if window.get("layer") not in (0, None) or isinstance(window.get("layer"), bool):
-            return False                              # (menus and panels live on other layers)
+        if window.get("layer") not in (WINDOW_LAYER, DIALOG_LAYER, None) or isinstance(window.get("layer"), bool):
+            return False                              # (menus and everything else live on other layers)
         if window.get("minimized") is True or window.get("on_current_space") is False:
             return False
         bounds = _bounds(window.get("bounds"))
         return bounds is not None and bounds.area > 0
 
-    def _window_request(self, dimension: int) -> dict[str, Any]:
-        request = {"pid": self._pid, "window_id": self._window, "include_screenshot": True,
+    def _window_request(self, dimension: int, window_id: int) -> dict[str, Any]:
+        request = {"pid": self._pid, "window_id": window_id, "include_screenshot": True,
                    "tree_format": "elements", "max_image_dimension": dimension, "max_elements": ROWS_ASKED}
         if "timeout_ms" in self._offered.get("get_window_state", ()):
             request["timeout_ms"] = WALK_MS
         return request
 
     # ------------------------------------------------------------------ one answer of get_window_state
-    def _read_window(self, reply: ToolReply) -> _Parsed:
+    def _read_window(self, reply: ToolReply, listing: _Listing) -> _Parsed:
+        """One frame from the driver's answer about the window ``listing`` picked."""
         self._not_refused(reply, "reading the window")
         answer = reply.structured
         named = (answer.get("pid"), answer.get("window_id"))
-        if not all(map(_is_int, named)) or named != (self._pid, self._window):
+        if not all(map(_is_int, named)) or named != (self._pid, listing.pick.window_id):
             raise ComputerError("the driver answered for another window")
         if answer.get("screenshot_frame_valid") is False or not reply.images:
             why = _slug(_dig(answer, "screenshot_error", "code")) or "no reason given"
@@ -664,12 +833,22 @@ class DriverComputer:
         tokens: dict[str, str] = {}
         unread: set[str] = set()
         facts = {"addressable": 0, "shown_only": 0, "secure": 0, "unnamed_text_entry": 0, "unreadable": 0,
-                 "cut_short": 0}
+                 "cut_short": 0, "menu_bar_rows": 0}
+        menus: list[str] = []
         local = 0
         for row, addressable in [(r, True) for r in rows] + [(r, False) for r in notes]:
             if not isinstance(row, dict) or not isinstance(row.get("role"), str):
                 complete = False
                 facts["unreadable"] += 1
+                continue
+            if _spelled(row.get("role")) in ("menu bar", "menu bar item"):
+                # The app's menu bar is no part of the window: its titles are the frame's menus, and none of
+                # its rows is an element that could be clicked.
+                facts["menu_bar_rows"] += 1
+                title = next((_line(v) for v in (row.get("title"), row.get("label")) if _line(v)), "")
+                if (addressable and _spelled(row.get("role")) == "menu bar item" and title
+                        and len(title) <= MENU_LABEL_CHARS and title_key(title).lower() not in _APPLE_MENU):
+                    menus.append(title)
                 continue
             whole = f"{_spelled(row.get('role'))} | {_spelled(row.get('subrole'))}"     # (nothing cut off)
             secure = row.get("is_password") is True or bool(_SECURE.search(whole))
@@ -719,10 +898,19 @@ class DriverComputer:
         named_now = _kept(_line(answer.get("app_name")), LABEL_CHARS)
         capture = answer.get("capture_id")
         frame = _Frame(f"frame-{self._frames}", width, height, elements, tokens, complete, frozenset(unread),
-                       capture if isinstance(capture, str) and 0 < len(capture) <= NAME_CHARS else None)
+                       capture if isinstance(capture, str) and 0 < len(capture) <= NAME_CHARS else None,
+                       window_id=listing.pick.window_id, windows=dict(listing.rows),
+                       menus=tuple(menus[:MAX_MENUS]))
+        listed, shown = list(listing.rows.values()), listing.pick.ref
+        kept = listed[:MAX_WINDOWS]                   # the one shown is always among those a frame lists
+        if all(row.ref != shown for row in kept):
+            kept[-1] = listing.pick
         observation = Observation(frame.frame_id, image, "image/png", width, height, tuple(elements.values()),
-                                  named_now or self.app_name or None, self.window_title or None)
-        facts["complete"] = complete
+                                  named_now or self.app_name or None, self.window_title or None,
+                                  window=shown, windows=tuple(Window(row.ref, row.title, row.kind,
+                                                                     row.new and row.ref != shown) for row in kept),
+                                  menus=frame.menus, more_windows=len(listed) - len(kept))
+        facts.update(complete=complete, menus=len(frame.menus), windows=len(listed))
         return _Parsed(observation, frame, facts)
 
     # ------------------------------------------------------------------ one action
@@ -736,6 +924,10 @@ class DriverComputer:
             return await self._press(frame, action)
         if action.kind == "drag":
             return await self._drag(frame, action)
+        if action.kind == "window":
+            return self._switch(frame, action)
+        if action.kind == "menu":
+            return await self._choose(frame, action)
         # A scroll presses nothing, so it may go to a place on a frame whose list of controls is incomplete.
         aim = self._aim(frame, action, by_place=frame.complete or action.kind == "scroll")
         if aim.refused is not None:
@@ -787,10 +979,11 @@ class DriverComputer:
         return no(UNSUPPORTED, "an action needs an element or a point to be aimed at")
 
     def _where(self, frame: _Frame, tool: str, aim: _Aim) -> dict[str, Any]:
-        """The arguments that say where a call goes. A token names its own window; anything else names ours."""
+        """The arguments that say where a call goes. A token names its own window; anything else names the
+        window of the frame the action was decided on."""
         if aim.token is not None:
             return {"element_token": aim.token, "delivery_mode": BACKGROUND}
-        where: dict[str, Any] = {"target": {"kind": "window", "pid": self._pid, "window_id": self._window},
+        where: dict[str, Any] = {"target": {"kind": "window", "pid": self._pid, "window_id": frame.window_id},
                                  "delivery_mode": BACKGROUND}
         if aim.point is not None:
             where["x"], where["y"] = aim.point
@@ -808,6 +1001,51 @@ class DriverComputer:
         frame.retired = True
         self.carried_out += 1
         return self._told(said, self._done(outcome.note))
+
+    def _switch(self, frame: _Frame, action: Action) -> ActionResult:
+        """Look at another window of the app from the next look on. Nothing is asked of the driver and nothing
+        moves on the desktop; the frame is used up, because the next one is of another window. Where the look
+        had come from is forgotten, all of it: this window was chosen, not followed."""
+        to = frame.windows.get(action.window) if isinstance(action.window, str) else None
+        if to is None:
+            return ActionResult(False, NOT_FOUND, "that window is no longer open")
+        frame.retired = True
+        self._shown, self._window = to.ref, to.window_id
+        self._came_from = []
+        return self._told(f"look at {window_label(Window(to.ref, to.title, to.kind))}", ActionResult(True))
+
+    async def _choose(self, frame: _Frame, action: Action) -> ActionResult:
+        """A command of the menu bar, by its path: one request, in the background. The first label has to be one
+        title of this frame's menu bar, so the Apple menu, which is not among them, cannot be named."""
+        path = action.path
+        if (not isinstance(path, tuple) or not (2 <= len(path) <= MAX_MENU_PATH)
+                or any(not isinstance(label, str) or not label.strip() or len(label.strip()) > MENU_LABEL_CHARS
+                       or sendable(label) != label
+                       or any(unicodedata.category(c) in ("Cc", "Zl", "Zp") for c in label) for label in path)):
+            return ActionResult(False, UNSUPPORTED, "this is not a path of the menu bar")
+        at = pick_title(frame.menus, path[0])
+        if at is None:
+            return ActionResult(False, NOT_FOUND, f"{NOTHING_SENT}: " + not_there(path[0], (), frame.menus))
+        labels = [frame.menus[at], *(label.strip() for label in path[1:])]
+        said = f'choose "{path_words(labels)}" from the menu bar'
+        request: dict[str, Any] = {"pid": self._pid, "window_id": frame.window_id, "path": labels}
+        if "delivery_mode" in self._offered.get("invoke_menu", ()):
+            request["delivery_mode"] = BACKGROUND
+        outcome = await self._send(frame, "invoke_menu", request, said)
+        if outcome.ok:
+            frame.retired = True
+            self.carried_out += 1
+            return self._told(said, self._done(outcome.note))
+        result = self._failed(outcome)
+        why = f" ({outcome.reason})" if outcome.reason else ""
+        if outcome.sure and outcome.code == "menu_path_unavailable":
+            missed = _missed(labels, outcome.said)
+            result = (ActionResult(False, NOT_FOUND, f"{NOTHING_SENT}: {missed}") if missed else
+                      ActionResult(False, outcome.code, f'{NOTHING_SENT}: the menu bar has no "{path_words(labels)}"'))
+        elif outcome.sure and outcome.code == "background_unavailable":
+            result = ActionResult(False, outcome.code, f"{NOTHING_SENT}: this command cannot be chosen while the app "
+                                                       f"is in the background{why}")
+        return self._told(f"{said} -> {outcome.code}", result)
 
     def _told(self, line: str, result: ActionResult) -> ActionResult:
         """Say ``line`` about an action and hand back its ``result``. The result is made by the caller before
@@ -976,13 +1214,15 @@ class DriverComputer:
         unread = said is not None and effect is None
         reason = (_slug(answer.get("reason")) or _slug(_dig(answer, "refusal", "reason"))
                   or _slug(_dig(answer, "error", "reason")))
+        code = _code(answer) or "refused"
+        words = _dig(answer, "refusal", "message") if code == "menu_path_unavailable" else None
+        words = words if isinstance(words, str) and len(words) <= SAID_CHARS else None
         if reply.is_error or answer.get("status") in ("refused", "failed"):
-            code = _code(answer) or "refused"
             sure = not unread and (effect == "refused" or (effect is None and answer.get("status") == "refused")
                                    or (effect is None and code in _BEFORE_DELIVERY))
-            return _Outcome(False, code=code, sure=sure, reason=reason)
+            return _Outcome(False, code=code, sure=sure, reason=reason, said=words)
         if effect == "refused":
-            return _Outcome(False, code=_code(answer) or "refused", sure=True, reason=reason)
+            return _Outcome(False, code=code, sure=True, reason=reason, said=words)
         if effect == "confirmed" or effect in NOTES:
             return _Outcome(True, effect=effect)
         return _Outcome(False, code="unreadable")     # no effect named: never counted as done
@@ -1006,6 +1246,23 @@ class DriverComputer:
         return ActionResult(False, code, (NOTHING_SENT if outcome.sure else MAYBE) + why, maybe=not outcome.sure)
 
 
+def _missed(path: list[str], said: str | None) -> str | None:
+    """What the driver said of a label of ``path`` that is not there, as this module's own sentence; None when
+    its words are not exactly the form that is read, or are not about this path."""
+    found = _MISSED.match(said) if said is not None else None
+    if found is None:
+        return None
+    label, under = found["label"], found["under"]
+    for depth, mine in enumerate(path):
+        # The driver repeats the path it was given: the label and what lies above it have to be ours.
+        above = " > ".join(path[:depth])
+        if mine == label and (under is None if depth == 0 else under is not None and (
+                under == above or title_key(under).lower() == title_key(above).lower())):
+            titles = re.findall(r'"([^"\n]*)"', found["items"])
+            return not_there(mine, path[:depth], titles)
+    return None
+
+
 def _stacking(window: dict[str, Any]) -> int | None:
     """How near the front a window is, when the driver can tell."""
     rank = window.get("z_index")
@@ -1019,6 +1276,8 @@ def _window_facts(window: dict[str, Any]) -> dict[str, Any]:
 
     bounds = _bounds(window.get("bounds"))
     return {"keys": sorted(_shown(k, ROLE_CHARS) for k in window if isinstance(k, str))[:40],
+            "window_id": window.get("window_id") if _is_int(window.get("window_id")) else None,
+            "titled": bool(_line(window.get("title"))),
             "size": [bounds.w, bounds.h] if bounds is not None else None,
             **{k: plain(window.get(k)) for k in ("is_on_screen", "layer", "z_index", "kind", "on_current_space",
                                                  "minimized")}}
@@ -1044,11 +1303,13 @@ class _Timed:
 
 
 async def probe(session: McpSession, app: str, listing: Mapping[str, Any]) -> tuple[dict[str, Any], bytes | None]:
-    """Look at one window of ``app`` without sending any input, and say what was found: the record, and the
-    window's screenshot when there was one. The record holds structure and geometry, never a name, a title or a
-    value (those are in the picture only). It also says which of the kinds of action that a driver may or may
-    not have this one has, and how long each call of the probe took. A step that fails ends the probe;
-    ``error`` then says why."""
+    """Look at the front window of ``app`` without sending any input, and say what was found: the record, and
+    the window's screenshot when there was one. The record holds structure and geometry, never a name, a title
+    or a value (those are in the picture only). It says what the driver lists for the app's process (every
+    window with its id, layer, place in the stacking, whether it counts as a window here and which one is in
+    front), how many titles the menu bar of the frame has, which of the kinds of action that a driver may or
+    may not have this one has, and how long each call of the probe took: the listing of the windows next to
+    the look. A step that fails ends the probe; ``error`` then says why."""
     problems, offered = check_tools(listing)
     timed = _Timed(session)
     record: dict[str, Any] = {
@@ -1076,14 +1337,16 @@ async def probe(session: McpSession, app: str, listing: Mapping[str, Any]) -> tu
     try:
         try:
             await computer._pin()
+            listing = await computer._follow()
         finally:
             record["choice_of_window"] = computer.pin_facts
-        reply = await timed.call("get_window_state", computer._window_request(DIMENSIONS[0]),
+        reply = await timed.call("get_window_state",
+                                 computer._window_request(DIMENSIONS[0], listing.pick.window_id),
                                  timeout=OBSERVE_TIMEOUT_S)
         answer = reply.structured
         image = reply.images[0][1] if reply.images else None
         record["window_state"] = _facts(answer, reply, image)
-        parsed = computer._read_window(reply)
+        parsed = computer._read_window(reply, listing)
         record["frame"] = {**parsed.facts, "width": parsed.frame.width, "height": parsed.frame.height,
                            "title_chars": len(computer.window_title)}
         lock = await timed.call("screen_lock", {}, timeout=STATUS_TIMEOUT_S)

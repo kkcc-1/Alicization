@@ -46,6 +46,7 @@ MAX_WINDOWS = 20                                                    # windows of
 MAX_MENUS = 30                                                      # and titles of its menu bar
 MAX_MENU_PATH = 8                                                   # labels in the path of one menu command
 MENU_LABEL_CHARS = 80
+MOST_LISTED = 1000                # windows or menu titles in one frame, or windows left out of it
 SCROLL_DIRECTIONS = ("up", "down", "left", "right")
 SCROLL_UNITS = ("line", "page")
 MAX_SCROLL = 10                                                     # lines or pages in one scroll
@@ -99,11 +100,12 @@ class Element:
 class Window:
     """One window of the app, as a machine lists it with a frame. ``ref`` names it for as long as it is open and
     is not used again in the run. ``kind`` is one of ``WINDOW_SORTS``; a machine that cannot tell says
-    ``window``."""
+    ``window``. ``new``: the machine saw it for the first time at this look (and did not move the look to it)."""
 
     ref: str
     title: str = ""
     kind: str = "window"
+    new: bool = False
 
 
 @dataclass(frozen=True)
@@ -210,10 +212,22 @@ def frame_too_large(image: bytes, elements: Any) -> str | None:
 def frame_faulty(obs: Observation) -> str | None:
     """What is wrong with what a frame says about windows, in words, or None: a machine that lists windows has to
     show one of them, name each once and by one of ``WINDOW_SORTS``, and say how many it left out as a count."""
-    if isinstance(obs.more_windows, bool) or not isinstance(obs.more_windows, int) or obs.more_windows < 0:
+    more = obs.more_windows
+    if isinstance(more, bool) or not isinstance(more, int) or not 0 <= more <= MOST_LISTED:
         return "a count of unlisted windows that is not a count"
+    if not isinstance(obs.menus, (tuple, list)) or len(obs.menus) > MOST_LISTED or any(
+            not isinstance(title, str) or not title.strip() or len(title) > MENU_LABEL_CHARS
+            or not title.isprintable() for title in obs.menus):
+        return "a menu bar with a title that is not one line of text"
+    if not isinstance(obs.windows, (tuple, list)) or len(obs.windows) > MOST_LISTED:
+        return "a list of windows that is not one"
     if not obs.windows:
+        if more:
+            return "a count of unlisted windows without a list of windows"
         return "a window that is not in its list of windows" if obs.window is not None else None
+    if any(not isinstance(w, Window) or not isinstance(w.title, str) or not isinstance(w.new, bool)
+           for w in obs.windows):
+        return "a list of windows that is not one"
     refs = [w.ref for w in obs.windows]
     if any(not isinstance(ref, str) or not ref for ref in refs) or len(set(refs)) != len(refs):
         return "a list of windows that names one twice, or one not at all"
@@ -226,7 +240,8 @@ def frame_faulty(obs: Observation) -> str | None:
 
 @runtime_checkable
 class Computer(Protocol):
-    """The seam between the executor and a machine (a scripted one, or a window of a real desktop). ``observe``
+    """The seam between the executor and a machine (a scripted one, or the windows of an app on a real desktop).
+    ``observe``
     returns frames within the bounds above. A machine may also say which kinds of action it can carry out (see
     ``kinds_of``); that is not a member of this protocol, so a machine that does not say still is one."""
 
@@ -259,6 +274,7 @@ def kinds_of(machine: Any) -> frozenset[str]:
 
 __all__ = ["ACTION_KINDS", "ALL_KINDS", "Action", "ActionResult", "BASE_KINDS", "Computer", "ComputerError",
            "ComputerPaused", "ComputerStatus", "Element", "MAX_ELEMENTS", "MAX_FRAME_TEXT", "MAX_IMAGE_BYTES",
+           "MOST_LISTED",
            "MAX_MENUS", "MAX_MENU_PATH", "MAX_SCROLL", "MAX_WINDOWS", "MENU_LABEL_CHARS", "NOT_FOUND",
            "Observation", "Rect", "SCROLL_DIRECTIONS", "SCROLL_UNITS", "STALE_FRAME", "UNSUPPORTED", "USER_BUSY",
            "WINDOW_KINDS", "WINDOW_SORTS", "Window", "frame_faulty", "frame_too_large", "kinds_of",

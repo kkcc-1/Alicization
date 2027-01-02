@@ -50,8 +50,11 @@ Windows and the menu bar:
 * A command of the menu bar (``menu``) is a name and nothing else, and most commands of a menu bar change
   something. So it is ``commit`` every time, whatever its label says or ends with. Two things are ``rejected``
   before any question: a path into the Apple menu (it acts on the whole computer), and a path with a label that
-  names the clipboard (paste, copy, cut): what would be pasted is text nobody in this loop has read, and a copy
-  would replace what the user had there, which is why ``keys.py`` does not press those keys either.
+  names the clipboard (paste, copy, cut; also in Chinese, Japanese and Korean): what would be pasted is text
+  nobody in this loop has read, and a copy would replace what the user had there, which is why ``keys.py``
+  does not press those keys either. That is a list of words, and it can miss: the clipboard command of another
+  language, or a title that joins its words without a space and is asked for in odd capitals, is asked about
+  like every other menu command, with its label in the question.
 * The same for a row of a menu that is open, so that an open menu is no way around the rule: a click that
   touches an element which is an item of a menu by its role is ``rejected`` when its name names the clipboard
   and ``commit`` otherwise.
@@ -67,6 +70,7 @@ Treat it as a first line, not as the safety of the system.
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Collection
 from dataclasses import dataclass
 
@@ -107,11 +111,12 @@ _SECRET_CJK = ("密码", "密碼", "口令", "パスワード", "暗証")
 # Controls a wheel can change, by role: AXSlider, AXIncrementor, AXPopUpButton, a web page's "spinbutton", ...
 _VALUE_ROLE = _listed(r"slider|incrementor|stepper|spin ?button|picker|pop ?up ?button|combo ?box"
                       r"|(?:value|level) ?indicator")
-# An item of a menu, by role: AXMenuItem, AXMenuBarItem, a web page's "menuitem", "menuitemcheckbox", ...
-_MENU_ITEM_ROLE = re.compile(r"(?<![A-Za-z])menu ?(?:bar ?)?item", re.I)
+# An item of a menu, by role, as its letters: AXMenuItem, "menu bar item", a web page's "menuitemcheckbox", ...
+_MENU_ROWS = frozenset({"menuitem", "menubaritem", "menuitemcheckbox", "menuitemradio"})
 _CLIPBOARD_LATIN = _listed(r"paste|copy|cut")
-_CLIPBOARD_CJK = ("粘贴", "黏贴", "贴上", "拷贝", "复制", "剪切", "貼上", "拷貝", "複製", "剪下", "ペースト", "コピー",
-                  "カット")
+_CLIPBOARD_CJK = ("粘贴", "黏贴", "贴上", "拷贝", "复制", "剪切", "粘貼", "黏貼", "貼上", "拷貝", "複製", "剪下",
+                  "ペースト", "コピー", "カット", "貼り付け", "貼付け", "切り取り",
+                  "붙여넣기", "붙이기", "복사", "잘라내기", "오려두기")
 _APPLE_MENU = ("apple", "\uf8ff")                  # the title of the system's own menu, and the logo some give it
 _CANNOT = {"key": "press keys", "window": "look at another window",     # (the other kinds are verbs already)
            "menu": "use a menu bar"}
@@ -195,13 +200,24 @@ def _key(action: Action, declared: str | None) -> Verdict:
 
 
 def _names_the_clipboard(text: str) -> bool:
-    text = _spelled(text)
-    return bool(_CLIPBOARD_LATIN.search(text)) or any(word in text for word in _CLIPBOARD_CJK)
+    """Whether a label holds one of the words for the clipboard, standing alone. A menu title is found without
+    regard to case, so the label is read that way as well as spelled apart: "pAsTe" is "paste", and so is
+    "PasteAndMatchStyle". Width and composed forms of a character make no difference."""
+    text = unicodedata.normalize("NFKC", text)
+    return any(bool(_CLIPBOARD_LATIN.search(form)) or any(word in form for word in _CLIPBOARD_CJK)
+               for form in (_spelled(text), _spelled(text.lower())))
+
+
+def _menu_row(role: str) -> bool:
+    """Whether a role is that of an item of a menu, however it is written: ``AXMenuItem``, ``axmenuitem``,
+    ``menu item``, ``menuitemradio``, with or without a subrole in brackets after it."""
+    letters = "".join(ch for ch in role.partition("(")[0].lower() if ch.isalpha())
+    return (letters[2:] if letters.startswith("ax") else letters) in _MENU_ROWS
 
 
 def _menu(action: Action) -> Verdict:
     """A command of the menu bar, by its path: never ``navigate``."""
-    if not action.path or title_key(action.path[0]).lower() in _APPLE_MENU:
+    if not action.path or title_key(unicodedata.normalize("NFKC", action.path[0])).lower() in _APPLE_MENU:
         return Verdict(REJECTED, "this acts on the whole computer, not on the app")
     if any(_names_the_clipboard(label) for label in action.path):
         return Verdict(REJECTED, "the clipboard is not used")
@@ -280,8 +296,12 @@ def classify(action: Action, elements: tuple[Element, ...], declared: str = "nor
     if aim is not None and not aim.enabled:
         return Verdict(REJECTED, "the control is disabled", aim, targets)
     if action.kind == "click":                       # a row of an open menu is a menu command by another way
-        items = [el for el in touched if _MENU_ITEM_ROLE.search(_spelled(el.role))]
-        pasting = next((el for el in items if _names_the_clipboard(el.name)), None)
+        items = [el for el in touched if _menu_row(el.role)]
+        # The label of a row may be an element of its own inside it: everything the click touches is read, and
+        # everything that lies in a row it touches.
+        boxes = [row.rect for row in items if row.rect is not None]
+        within = [el for el in elements if el.rect is not None and any(box.contains(*el.rect.center) for box in boxes)]
+        pasting = next((el for el in (*touched, *within) if _names_the_clipboard(el.name)), None) if items else None
         if pasting is not None:
             return Verdict(REJECTED, "the clipboard is not used", pasting, targets)
         if items:

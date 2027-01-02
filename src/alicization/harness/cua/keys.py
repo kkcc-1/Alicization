@@ -9,9 +9,11 @@ exact combination; a further modifier makes another combination, which has to be
   alone or with Shift, Alt, or both (moving, and selecting while moving); Escape; Tab and Shift+Tab.
 * Keys that can change or send something are asked about every time: Return, Delete and Forward Delete, and six
   shortcuts (save, undo, redo, find, select all, and Cmd+Return, which sends in many apps).
-* Everything else is not pressed at all: closing, quitting, hiding or opening a window (the run is bound to the one
-  it has), switching apps, the system's own shortcuts, and the clipboard (what would be pasted is text nobody in
-  this loop has read, and a copy would replace what the user had there).
+* Everything else is not pressed at all: closing, quitting, hiding or opening a window (a key goes to whatever has
+  the keyboard focus, which nobody here can see; where an app has these in its menu bar, a menu command says in
+  words what it does, and the user is asked about it), switching apps, the system's own shortcuts, and the
+  clipboard (what would be pasted is text nobody in this loop has read, and a copy would replace what the user
+  had there).
 
 A letter without Cmd is no key press either: it would type a character, and text goes through ``type_text``, where
 the rule about password fields and the scrubbing of typed text apply.

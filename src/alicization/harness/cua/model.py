@@ -43,8 +43,8 @@ from collections.abc import Collection
 from dataclasses import dataclass, fields, replace
 from typing import Any
 
-from alicization.harness.cua.actions import (COORDS, EXPECT, Decision, describe_elements, describe_frame, one_line,
-                                             parse_decision, tool_specs)
+from alicization.harness.cua.actions import (COORDS, EXPECT, NAME_CHARS, Decision, describe_elements,
+                                             describe_frame, one_line, parse_decision, tool_specs)
 from alicization.harness.cua.types import BASE_KINDS, Element, Observation, Window
 from alicization.harness.llm import ChatClient, LLMConfig, LLMError, parse_json
 
@@ -251,15 +251,19 @@ class CuaModel:
 
     async def decide(self, instructions: list[str], history: list[str], obs: Observation,
                      index: dict[str, Element], kinds: Collection[str] = BASE_KINDS, *, expect: bool = False,
-                     role: str = DECIDE, was: Window | None = None) -> tuple[Decision, CallInfo]:
+                     role: str = DECIDE, was: Window | None = None,
+                     seen: Collection[str] | None = None) -> tuple[Decision, CallInfo]:
         """``kinds``: the kinds of action the machine can carry out. ``expect``: whether an action may say that
-        it finishes the task. ``role``: what the call is recorded as. ``was``: the window of the frame the model
-        last decided on, when the machine knows windows."""
+        it finishes the task. ``role``: what the call is recorded as. ``was`` and ``seen``: the window of the
+        frame the model last decided on and the refs of the windows that frame listed, when the machine knows
+        windows."""
         p = self.profile
+        # (where the frame lists its windows, a title is as long here as it is in that list)
         where = " ".join(x for x in (f'app "{one_line(obs.app, 80)}",' if obs.app else "",
-                                     f'window "{one_line(obs.title, 120)}",' if obs.title else "") if x)
+                                     f'window "{one_line(obs.title, NAME_CHARS if obs.windows else 120)}",'
+                                     if obs.title else "") if x)
         text = self._told(instructions, history) + f"\n\nScreen now: {where} {obs.width}x{obs.height} pixels.\n"
-        text += describe_frame(obs, was)             # (nothing for a machine that says nothing of windows)
+        text += describe_frame(obs, was, seen)       # (nothing for a machine that says nothing of windows)
         shown = index if p.show_elements else {}
         if shown:
             text += "Elements on it:\n" + describe_elements(shown, obs, p.coords)

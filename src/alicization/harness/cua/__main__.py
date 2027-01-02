@@ -12,19 +12,22 @@ and gives two verdicts that must not be mixed up: ``verified`` is what the model
 the goal was reached, 1 when it was not, 2 when the run could not start or its trace could not be written to
 ``--out``.
 
-In a window of a real desktop (``--driver-stdio``): this process's standard input and output are then the MCP
+In one app of a real desktop (``--driver-stdio``): this process's standard input and output are then the MCP
 stream of a desktop driver that runs on that machine, which is how the machine reaches this one (see
-``scripts/cua_mac_link.sh``). One connection does one thing:
+``scripts/cua_mac_link.sh``). A run covers every window of the app that is on the screen, and its menu bar when
+the driver offers it; nothing of another app. One connection does one thing:
 
     ... --driver-stdio --app Calculator --probe DIR           look only, send no input, ask no model
     ... --driver-stdio --app Calculator --task-file FILE --out trace.json --base-url ... --model ...
 
 Standard output carries the protocol and nothing else; what a person should read goes to standard error, which
-is the terminal of whoever opened the link: what this is connected to, each thing that is done there (for typing
-only how many characters), each confirmation and its answer, and how it ended. There is no scripted goal on a
+is the terminal of whoever opened the link: what this is connected to and which app the run covers, each thing
+that is done there (for typing only how many characters), the window that is looked at whenever that changes,
+each confirmation and its answer, and how it ended. There is no scripted goal on a
 real desktop, so the exit code follows the executor's own verdict: 0 when it completed the task and its check
-agreed, 1 otherwise, 2 when the run could not start. The probe writes ``probe.json`` and ``window.png`` into a
-directory only its owner can read, and never over a file that is there.
+agreed, 1 otherwise, 2 when the run could not start. The probe lists the app's windows, looks at the front one,
+and writes ``probe.json`` and ``window.png`` into a directory only its owner can read, and never over a file
+that is there.
 
 Those lines are how the person follows a task on their desktop. When one cannot be written (the terminal went,
 with the link or before it), nothing more is asked of the desktop from that moment: a task does not start, or is
@@ -72,7 +75,7 @@ from alicization.harness.cua.driver import DriverComputer, check_tools, lacking,
 from alicization.harness.cua.model import TOOL_CHOICES, Profile
 from alicization.harness.cua.replay import ReplayComputer
 from alicization.harness.cua.runner import CuaRunnerBackend, second_model_problem
-from alicization.harness.cua.types import ACTION_KINDS
+from alicization.harness.cua.types import ALL_KINDS
 from alicization.harness.cua.wire import LinkError, McpSession
 from alicization.harness.llm import PRESETS, LLMConfig, aclose_pooled_clients
 from alicization.net_utils import provider_key
@@ -105,10 +108,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = _Parser(prog="python -m alicization.harness.cua", description=__doc__.split("\n\n")[0])
     p.add_argument("--scenario", help="a replay scenario: its directory or its JSON file")
     p.add_argument("--driver-stdio", action="store_true",
-                   help="work in a window of a real desktop: standard input and output are its driver's MCP stream")
+                   help="work in one app of a real desktop: standard input and output are its driver's MCP stream")
     p.add_argument("--app", help="with --driver-stdio: the app to work in, by its exact name or bundle id")
     p.add_argument("--probe", metavar="DIR",
-                   help="with --driver-stdio: only look at the app's window and write what was found into DIR")
+                   help="with --driver-stdio: only list the app's windows, look at the front one and write what "
+                        "was found into DIR")
     p.add_argument("--task", help="the instruction (default: the scenario's own task)")
     p.add_argument("--task-file", help="a UTF-8 file that holds the instruction")
     p.add_argument("--settle-s", type=float, default=None,
@@ -383,7 +387,7 @@ async def run(args: argparse.Namespace, transport: Any = None) -> tuple[int, dic
     return (0 if computer.goal_reached else 1), trace
 
 
-# ---------------------------------------------------------------- a window of a real desktop
+# ---------------------------------------------------------------- one app of a real desktop
 _hushed: Any = None               # the standard error that was found gone: its descriptor points at nothing since
 
 
@@ -659,6 +663,9 @@ async def live(args: argparse.Namespace, transport: Any = None,
             problems, offered = check_tools(listing)
             if problems:
                 raise ValueError("\n".join(_unfit(problems, listing)))
+            # What the run may touch, where the person reads it: every window of this app, and no other app.
+            shown = say(f"app: {one_line(args.app, 80)} (this run covers every window of this app on the "
+                        f"screen)") and shown
             for kind, why in lacking(offered).items():   # the task goes on without it: say so where it is read
                 shown = say(f"not offered by this driver: {kind} ({why})") and shown
             if not shown:                            # (a probe only looks, and its record is what it is for)
@@ -687,7 +694,8 @@ async def _probe(args: argparse.Namespace, session: McpSession, listing: dict[st
     if image is not None:
         _keep(folder, PROBE_FILES[1], image)
     if record["error"] is None:
-        say(f"probe: looked at one window of {args.app} and sent no input; the record is in {args.probe}")
+        say(f"probe: listed the windows of {args.app}, looked at the front one and sent no input; the record "
+            f"is in {args.probe}")
         return 0
     for line in _unfit(record["missing"], listing) if record["missing"] else [record["error"]]:
         say(f"probe: {line}")
@@ -776,7 +784,7 @@ async def _work(args: argparse.Namespace, session: McpSession, offered: dict[str
         "mode": "driver",
         "driver": dict(session.server),
         "app": computer.app_name,
-        "kinds": [kind for kind in ACTION_KINDS if kind in computer.kinds],
+        "kinds": [kind for kind in ALL_KINDS if kind in computer.kinds],
         "task_from": _task_from(args),
         "model": cfg.model,
         "endpoint": _host(cfg.url),

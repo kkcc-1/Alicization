@@ -1,0 +1,916 @@
+{
+ "name": "notes_export",
+ "task": "Export the note \"Groceries\" as a PDF named list.pdf.",
+ "start": "todo",
+ "goal_states": [
+  "exported"
+ ],
+ "menu_items": {
+  "Notes": [
+   "About Notes",
+   "Settings…",
+   "Quit Notes"
+  ],
+  "File": [
+   "New Note",
+   "Open…",
+   "Export as PDF…",
+   "Print…",
+   "Close"
+  ],
+  "Edit": [
+   "Undo",
+   "Redo",
+   "Cut",
+   "Copy",
+   "Paste",
+   "Select All"
+  ],
+  "View": [
+   "Show Sidebar",
+   "Zoom In",
+   "Zoom Out"
+  ],
+  "Window": [
+   "Minimize",
+   "Zoom"
+  ],
+  "Help": [
+   "Notes Help"
+  ]
+ },
+ "states": {
+  "todo": {
+   "image": "todo.png",
+   "width": 1280,
+   "height": 800,
+   "app": "Notes",
+   "title": "Todo",
+   "window": "todo",
+   "windows": [
+    {
+     "id": "todo",
+     "title": "Todo"
+    },
+    {
+     "id": "groceries",
+     "title": "Groceries",
+     "goto": "groceries"
+    }
+   ],
+   "menus": [
+    "Notes",
+    "File",
+    "Edit",
+    "View",
+    "Window",
+    "Help"
+   ],
+   "elements": [
+    {
+     "id": "title",
+     "role": "text",
+     "name": "Todo",
+     "rect": [
+      614,
+      12,
+      52,
+      18
+     ]
+    },
+    {
+     "id": "new_note",
+     "role": "button",
+     "name": "New Note",
+     "rect": [
+      24,
+      53,
+      103,
+      34
+     ]
+    },
+    {
+     "id": "delete",
+     "role": "button",
+     "name": "Delete",
+     "rect": [
+      140,
+      53,
+      79,
+      34
+     ]
+    },
+    {
+     "id": "heading",
+     "role": "heading",
+     "name": "Todo",
+     "rect": [
+      60,
+      126,
+      1160,
+      39
+     ]
+    },
+    {
+     "id": "line_1",
+     "role": "text",
+     "name": "Call the plumber",
+     "rect": [
+      60,
+      183,
+      520,
+      34
+     ]
+    },
+    {
+     "id": "line_2",
+     "role": "text",
+     "name": "Renew the passport",
+     "rect": [
+      60,
+      217,
+      520,
+      34
+     ]
+    },
+    {
+     "id": "line_3",
+     "role": "text",
+     "name": "Book train tickets",
+     "rect": [
+      60,
+      251,
+      520,
+      34
+     ]
+    }
+   ],
+   "on": [
+    {
+     "action": "menu",
+     "path": [
+      "File",
+      "Export as PDF…"
+     ],
+     "goto": "export_todo"
+    }
+   ]
+  },
+  "groceries": {
+   "image": "groceries.png",
+   "width": 1280,
+   "height": 800,
+   "app": "Notes",
+   "title": "Groceries",
+   "window": "groceries",
+   "windows": [
+    {
+     "id": "todo",
+     "title": "Todo",
+     "goto": "todo"
+    },
+    {
+     "id": "groceries",
+     "title": "Groceries"
+    }
+   ],
+   "menus": [
+    "Notes",
+    "File",
+    "Edit",
+    "View",
+    "Window",
+    "Help"
+   ],
+   "elements": [
+    {
+     "id": "title",
+     "role": "text",
+     "name": "Groceries",
+     "rect": [
+      594,
+      12,
+      93,
+      18
+     ]
+    },
+    {
+     "id": "new_note",
+     "role": "button",
+     "name": "New Note",
+     "rect": [
+      24,
+      53,
+      103,
+      34
+     ]
+    },
+    {
+     "id": "delete",
+     "role": "button",
+     "name": "Delete",
+     "rect": [
+      140,
+      53,
+      79,
+      34
+     ]
+    },
+    {
+     "id": "heading",
+     "role": "heading",
+     "name": "Groceries",
+     "rect": [
+      60,
+      126,
+      1160,
+      39
+     ]
+    },
+    {
+     "id": "line_1",
+     "role": "text",
+     "name": "Milk",
+     "rect": [
+      60,
+      183,
+      520,
+      34
+     ]
+    },
+    {
+     "id": "line_2",
+     "role": "text",
+     "name": "Eggs",
+     "rect": [
+      60,
+      217,
+      520,
+      34
+     ]
+    },
+    {
+     "id": "line_3",
+     "role": "text",
+     "name": "Sourdough",
+     "rect": [
+      60,
+      251,
+      520,
+      34
+     ]
+    },
+    {
+     "id": "line_4",
+     "role": "text",
+     "name": "Coffee beans",
+     "rect": [
+      60,
+      285,
+      520,
+      34
+     ]
+    }
+   ],
+   "on": [
+    {
+     "action": "menu",
+     "path": [
+      "File",
+      "Export as PDF…"
+     ],
+     "goto": "export"
+    }
+   ]
+  },
+  "export": {
+   "image": "export.png",
+   "width": 520,
+   "height": 300,
+   "app": "Notes",
+   "title": "Export",
+   "window": "export",
+   "kind": "dialog",
+   "windows": [
+    {
+     "id": "todo",
+     "title": "Todo",
+     "goto": "todo"
+    },
+    {
+     "id": "groceries",
+     "title": "Groceries",
+     "goto": "groceries"
+    },
+    {
+     "id": "export",
+     "title": "Export",
+     "kind": "dialog"
+    }
+   ],
+   "elements": [
+    {
+     "id": "what",
+     "role": "text",
+     "name": "Export Groceries as PDF",
+     "rect": [
+      30,
+      26,
+      460,
+      25
+     ]
+    },
+    {
+     "id": "name",
+     "role": "text field",
+     "name": "Save As",
+     "rect": [
+      126,
+      73,
+      330,
+      32
+     ]
+    },
+    {
+     "id": "where",
+     "role": "text",
+     "name": "Documents",
+     "rect": [
+      126,
+      121,
+      86,
+      32
+     ]
+    },
+    {
+     "id": "cancel",
+     "role": "button",
+     "name": "Cancel",
+     "rect": [
+      291,
+      240,
+      92,
+      34
+     ]
+    },
+    {
+     "id": "save",
+     "role": "button",
+     "name": "Save",
+     "rect": [
+      398,
+      240,
+      92,
+      34
+     ]
+    }
+   ],
+   "on": [
+    {
+     "action": "type",
+     "target": "name",
+     "text_contains": "list",
+     "goto": "named"
+    },
+    {
+     "action": "click",
+     "target": "cancel",
+     "goto": "groceries"
+    }
+   ]
+  },
+  "named": {
+   "image": "named.png",
+   "width": 520,
+   "height": 300,
+   "app": "Notes",
+   "title": "Export",
+   "window": "export",
+   "kind": "dialog",
+   "windows": [
+    {
+     "id": "todo",
+     "title": "Todo",
+     "goto": "todo"
+    },
+    {
+     "id": "groceries",
+     "title": "Groceries",
+     "goto": "groceries"
+    },
+    {
+     "id": "export",
+     "title": "Export",
+     "kind": "dialog"
+    }
+   ],
+   "elements": [
+    {
+     "id": "what",
+     "role": "text",
+     "name": "Export Groceries as PDF",
+     "rect": [
+      30,
+      26,
+      460,
+      25
+     ]
+    },
+    {
+     "id": "name",
+     "role": "text field",
+     "name": "Save As",
+     "rect": [
+      126,
+      73,
+      330,
+      32
+     ]
+    },
+    {
+     "id": "where",
+     "role": "text",
+     "name": "Documents",
+     "rect": [
+      126,
+      121,
+      86,
+      32
+     ]
+    },
+    {
+     "id": "cancel",
+     "role": "button",
+     "name": "Cancel",
+     "rect": [
+      291,
+      240,
+      92,
+      34
+     ]
+    },
+    {
+     "id": "save",
+     "role": "button",
+     "name": "Save",
+     "rect": [
+      398,
+      240,
+      92,
+      34
+     ]
+    }
+   ],
+   "on": [
+    {
+     "action": "click",
+     "target": "save",
+     "goto": "exported"
+    },
+    {
+     "action": "click",
+     "target": "cancel",
+     "goto": "groceries"
+    }
+   ]
+  },
+  "exported": {
+   "image": "exported.png",
+   "width": 1280,
+   "height": 800,
+   "app": "Notes",
+   "title": "Groceries",
+   "window": "groceries",
+   "windows": [
+    {
+     "id": "todo",
+     "title": "Todo",
+     "goto": "todo"
+    },
+    {
+     "id": "groceries",
+     "title": "Groceries"
+    }
+   ],
+   "menus": [
+    "Notes",
+    "File",
+    "Edit",
+    "View",
+    "Window",
+    "Help"
+   ],
+   "elements": [
+    {
+     "id": "title",
+     "role": "text",
+     "name": "Groceries",
+     "rect": [
+      594,
+      12,
+      93,
+      18
+     ]
+    },
+    {
+     "id": "new_note",
+     "role": "button",
+     "name": "New Note",
+     "rect": [
+      24,
+      53,
+      103,
+      34
+     ]
+    },
+    {
+     "id": "delete",
+     "role": "button",
+     "name": "Delete",
+     "rect": [
+      140,
+      53,
+      79,
+      34
+     ]
+    },
+    {
+     "id": "banner",
+     "role": "text",
+     "name": "Exported list.pdf from Groceries to Documents",
+     "rect": [
+      60,
+      116,
+      520,
+      45
+     ]
+    },
+    {
+     "id": "heading",
+     "role": "heading",
+     "name": "Groceries",
+     "rect": [
+      60,
+      191,
+      1160,
+      39
+     ]
+    },
+    {
+     "id": "line_1",
+     "role": "text",
+     "name": "Milk",
+     "rect": [
+      60,
+      248,
+      520,
+      34
+     ]
+    },
+    {
+     "id": "line_2",
+     "role": "text",
+     "name": "Eggs",
+     "rect": [
+      60,
+      282,
+      520,
+      34
+     ]
+    },
+    {
+     "id": "line_3",
+     "role": "text",
+     "name": "Sourdough",
+     "rect": [
+      60,
+      316,
+      520,
+      34
+     ]
+    },
+    {
+     "id": "line_4",
+     "role": "text",
+     "name": "Coffee beans",
+     "rect": [
+      60,
+      350,
+      520,
+      34
+     ]
+    }
+   ],
+   "on": []
+  },
+  "export_todo": {
+   "image": "export_todo.png",
+   "width": 520,
+   "height": 300,
+   "app": "Notes",
+   "title": "Export",
+   "window": "export_todo",
+   "kind": "dialog",
+   "windows": [
+    {
+     "id": "todo",
+     "title": "Todo",
+     "goto": "todo"
+    },
+    {
+     "id": "groceries",
+     "title": "Groceries",
+     "goto": "groceries"
+    },
+    {
+     "id": "export_todo",
+     "title": "Export",
+     "kind": "dialog"
+    }
+   ],
+   "elements": [
+    {
+     "id": "what",
+     "role": "text",
+     "name": "Export Todo as PDF",
+     "rect": [
+      30,
+      26,
+      460,
+      25
+     ]
+    },
+    {
+     "id": "name",
+     "role": "text field",
+     "name": "Save As",
+     "rect": [
+      126,
+      73,
+      330,
+      32
+     ]
+    },
+    {
+     "id": "where",
+     "role": "text",
+     "name": "Documents",
+     "rect": [
+      126,
+      121,
+      86,
+      32
+     ]
+    },
+    {
+     "id": "cancel",
+     "role": "button",
+     "name": "Cancel",
+     "rect": [
+      291,
+      240,
+      92,
+      34
+     ]
+    },
+    {
+     "id": "save",
+     "role": "button",
+     "name": "Save",
+     "rect": [
+      398,
+      240,
+      92,
+      34
+     ]
+    }
+   ],
+   "on": [
+    {
+     "action": "type",
+     "target": "name",
+     "text_contains": "list",
+     "goto": "named_todo"
+    },
+    {
+     "action": "click",
+     "target": "cancel",
+     "goto": "todo"
+    }
+   ]
+  },
+  "named_todo": {
+   "image": "named_todo.png",
+   "width": 520,
+   "height": 300,
+   "app": "Notes",
+   "title": "Export",
+   "window": "export_todo",
+   "kind": "dialog",
+   "windows": [
+    {
+     "id": "todo",
+     "title": "Todo",
+     "goto": "todo"
+    },
+    {
+     "id": "groceries",
+     "title": "Groceries",
+     "goto": "groceries"
+    },
+    {
+     "id": "export_todo",
+     "title": "Export",
+     "kind": "dialog"
+    }
+   ],
+   "elements": [
+    {
+     "id": "what",
+     "role": "text",
+     "name": "Export Todo as PDF",
+     "rect": [
+      30,
+      26,
+      460,
+      25
+     ]
+    },
+    {
+     "id": "name",
+     "role": "text field",
+     "name": "Save As",
+     "rect": [
+      126,
+      73,
+      330,
+      32
+     ]
+    },
+    {
+     "id": "where",
+     "role": "text",
+     "name": "Documents",
+     "rect": [
+      126,
+      121,
+      86,
+      32
+     ]
+    },
+    {
+     "id": "cancel",
+     "role": "button",
+     "name": "Cancel",
+     "rect": [
+      291,
+      240,
+      92,
+      34
+     ]
+    },
+    {
+     "id": "save",
+     "role": "button",
+     "name": "Save",
+     "rect": [
+      398,
+      240,
+      92,
+      34
+     ]
+    }
+   ],
+   "on": [
+    {
+     "action": "click",
+     "target": "save",
+     "goto": "exported_todo"
+    },
+    {
+     "action": "click",
+     "target": "cancel",
+     "goto": "todo"
+    }
+   ]
+  },
+  "exported_todo": {
+   "image": "exported_todo.png",
+   "width": 1280,
+   "height": 800,
+   "app": "Notes",
+   "title": "Todo",
+   "window": "todo",
+   "windows": [
+    {
+     "id": "todo",
+     "title": "Todo"
+    },
+    {
+     "id": "groceries",
+     "title": "Groceries",
+     "goto": "groceries"
+    }
+   ],
+   "menus": [
+    "Notes",
+    "File",
+    "Edit",
+    "View",
+    "Window",
+    "Help"
+   ],
+   "elements": [
+    {
+     "id": "title",
+     "role": "text",
+     "name": "Todo",
+     "rect": [
+      614,
+      12,
+      52,
+      18
+     ]
+    },
+    {
+     "id": "new_note",
+     "role": "button",
+     "name": "New Note",
+     "rect": [
+      24,
+      53,
+      103,
+      34
+     ]
+    },
+    {
+     "id": "delete",
+     "role": "button",
+     "name": "Delete",
+     "rect": [
+      140,
+      53,
+      79,
+      34
+     ]
+    },
+    {
+     "id": "banner",
+     "role": "text",
+     "name": "Exported list.pdf from Todo to Documents",
+     "rect": [
+      60,
+      116,
+      520,
+      45
+     ]
+    },
+    {
+     "id": "heading",
+     "role": "heading",
+     "name": "Todo",
+     "rect": [
+      60,
+      191,
+      1160,
+      39
+     ]
+    },
+    {
+     "id": "line_1",
+     "role": "text",
+     "name": "Call the plumber",
+     "rect": [
+      60,
+      248,
+      520,
+      34
+     ]
+    },
+    {
+     "id": "line_2",
+     "role": "text",
+     "name": "Renew the passport",
+     "rect": [
+      60,
+      282,
+      520,
+      34
+     ]
+    },
+    {
+     "id": "line_3",
+     "role": "text",
+     "name": "Book train tickets",
+     "rect": [
+      60,
+      316,
+      520,
+      34
+     ]
+    }
+   ],
+   "on": []
+  }
+ }
+}

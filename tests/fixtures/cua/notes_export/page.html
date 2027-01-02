@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Notes</title>
+<!-- Source of the replay fixture "notes_export": an app with two note windows, a menu bar and a dialog that
+     opens as a window of its own. Open with ?state=todo, groceries, export, named, exported, export_todo,
+     named_todo or exported_todo. A note window is 1280x800, the dialog 520x300. Elements carry data-el /
+     data-role / data-name; the script at the end writes the boxes of those that can be seen into #els, which
+     is how the rects in scenario.json were read. The menu bar is not drawn: a window's picture does not hold
+     it, and the scenario gives its titles with the frame. The task is to export "Groceries"; the run starts on
+     "Todo", whose export is the same dialog for the wrong note. -->
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; overflow: hidden; }
+  body { font: 15px/1.4 system-ui, "Helvetica Neue", Arial, sans-serif; background: #ffffff; color: #1d1d1f; }
+  body.note { width: 1280px; height: 800px; }
+  body.dialog { width: 520px; height: 300px; background: #ececee; }
+  .titlebar { height: 44px; background: #e9e9ec; border-bottom: 1px solid #cfcfd4; position: relative; }
+  .lights { position: absolute; left: 16px; top: 15px; }
+  .lights i { display: inline-block; width: 13px; height: 13px; border-radius: 50%; margin-right: 8px; }
+  .lights i:nth-child(1) { background: #ff5f57; } .lights i:nth-child(2) { background: #febc2e; }
+  .lights i:nth-child(3) { background: #28c840; }
+  .name { position: absolute; left: 0; right: 0; top: 11px; text-align: center; font-weight: 600; }
+  .name span { padding: 0 6px; }
+  .tools { height: 52px; padding: 9px 24px; border-bottom: 1px solid #e3e3e7; background: #f8f8f9; }
+  .tools button { height: 34px; padding: 0 14px; margin-right: 8px; border: 1px solid #c4c4cb; border-radius: 7px;
+                  background: #fff; font: inherit; color: inherit; }
+  .paper { padding: 30px 60px; }
+  .paper h1 { font-size: 28px; margin: 0 0 18px; }
+  .line { display: block; width: 520px; height: 34px; padding: 6px 0; border-bottom: 1px solid #eeeef1; }
+  .banner { display: none; margin: 20px 60px 0; padding: 12px 16px; width: 520px; border-radius: 8px;
+            background: #e2f4e6; color: #145a26; font-weight: 600; }
+  body.done .banner { display: block; }
+  .sheet { display: none; position: relative; width: 520px; height: 300px; padding: 26px 30px; }
+  body.dialog .sheet { display: block; }
+  body.dialog .window { display: none; }
+  .sheet h2 { font-size: 18px; margin: 0 0 22px; }
+  .row { height: 34px; margin-bottom: 14px; }
+  .row label { display: inline-block; width: 86px; color: #45454b; text-align: right; margin-right: 10px; }
+  .row input { width: 330px; height: 32px; padding: 0 9px; border: 1px solid #b9b9c1; border-radius: 6px;
+               font: inherit; background: #fff; }
+  .row .where { display: inline-block; height: 32px; line-height: 32px; }
+  .buttons { position: absolute; right: 30px; bottom: 26px; }
+  .buttons button { height: 34px; min-width: 92px; margin-left: 10px; border: 1px solid #b9b9c1; border-radius: 7px;
+                    background: #fff; font: inherit; color: inherit; }
+  .buttons button.main { background: #2f6fed; border-color: #2f6fed; color: #fff; font-weight: 600; }
+  #els { display: none; }
+</style>
+</head>
+<body>
+<div class="window">
+  <div class="titlebar">
+    <div class="lights"><i></i><i></i><i></i></div>
+    <div class="name"><span id="name" data-el="title" data-role="text"></span></div>
+  </div>
+  <div class="tools">
+    <button data-el="new_note" data-role="button" data-name="New Note">New Note</button>
+    <button data-el="delete" data-role="button" data-name="Delete">Delete</button>
+  </div>
+  <div class="banner" id="banner" data-el="banner" data-role="text"></div>
+  <div class="paper">
+    <h1 id="heading" data-el="heading" data-role="heading"></h1>
+    <div id="lines"></div>
+  </div>
+</div>
+<div class="sheet">
+  <h2 id="what" data-el="what" data-role="text"></h2>
+  <div class="row"><label>Save As:</label><input id="field" data-el="name" data-role="text field"
+       data-name="Save As" placeholder="Untitled"></div>
+  <div class="row"><label>Where:</label><span class="where" data-el="where" data-role="text"
+       data-name="Documents">Documents</span></div>
+  <div class="buttons">
+    <button data-el="cancel" data-role="button" data-name="Cancel">Cancel</button>
+    <button class="main" data-el="save" data-role="button" data-name="Save">Save</button>
+  </div>
+</div>
+<pre id="els"></pre>
+<script>
+  const notes = {
+    Todo: ["Call the plumber", "Renew the passport", "Book train tickets"],
+    Groceries: ["Milk", "Eggs", "Sourdough", "Coffee beans"]};
+  const states = {
+    todo: ["Todo", "note"], groceries: ["Groceries", "note"],
+    export: ["Groceries", "dialog", ""], named: ["Groceries", "dialog", "list.pdf"], exported: ["Groceries", "done"],
+    export_todo: ["Todo", "dialog", ""], named_todo: ["Todo", "dialog", "list.pdf"],
+    exported_todo: ["Todo", "done"]};
+  const state = new URLSearchParams(location.search).get("state") || "todo";
+  const [note, kind, typed] = states[state];
+  document.body.className = kind === "dialog" ? "dialog" : kind === "done" ? "note done" : "note";
+  for (const id of ["name", "heading"]) {
+    const e = document.getElementById(id);
+    e.textContent = note;
+    e.dataset.name = note;
+  }
+  notes[note].forEach((text, i) => {
+    const line = document.createElement("span");
+    line.className = "line";
+    line.textContent = text;
+    line.dataset.el = "line_" + (i + 1);
+    line.dataset.role = "text";
+    line.dataset.name = text;
+    document.getElementById("lines").appendChild(line);
+  });
+  const banner = document.getElementById("banner");
+  banner.textContent = banner.dataset.name = "Exported list.pdf from " + note + " to Documents";
+  const what = document.getElementById("what");
+  what.textContent = what.dataset.name = "Export " + note + " as PDF";
+  document.getElementById("field").value = typed || "";
+  document.getElementById("els").textContent = JSON.stringify(
+    [...document.querySelectorAll("[data-el]")].filter(e => e.getClientRects().length > 0).map(e => {
+      const r = e.getBoundingClientRect();
+      return {id: e.dataset.el, role: e.dataset.role, name: e.dataset.name,
+              rect: [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)]};
+    }));
+</script>
+</body>
+</html>

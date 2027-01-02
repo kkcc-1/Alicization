@@ -11,12 +11,14 @@ out, and looks again, until the model says the task is finished and a second loo
 * ``risk.py``     which actions need a confirmation
 * ``runner.py``   ``CuaRunnerBackend``: sessions, the step loop, confirmations, budgets, stopping
 * ``wire.py``     MCP over a pair of byte streams, as far as a tool client needs it
-* ``driver.py``   one window of a real desktop as a ``Computer``, through a desktop driver (Cua Driver on macOS)
-* ``__main__.py`` a development command: one task on a replay scenario or in a real window, or a look at one
-  window that sends nothing, each with a trace or a record
+* ``driver.py``   the windows of one app on a real desktop as a ``Computer``, through a desktop driver (Cua Driver
+                  on macOS)
+* ``__main__.py`` a development command: one task on a replay scenario or in one app of a real desktop, or a look
+  at that app that sends nothing, each with a trace or a record
 
-A step is a click, typed text, a wait, a scroll, one key out of a short list, or a drag; a machine says which of
-these it can carry out, and the model is offered no more than that.
+A step is a click, typed text, a wait, a scroll, one key out of a short list, a drag, a look at another window of
+the app, or a command of its menu bar; a machine says which of these it can carry out, and the model is offered
+no more than that.
 
 The executor runs on scripted screens. The link to a real desktop has been tested against a stand-in driver only,
 never on a real machine. No server configuration enables any of it, and the conversation model has no route to

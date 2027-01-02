@@ -129,10 +129,10 @@ from alicization.harness.cua.actions import (NAME_CHARS, Decision, action_point,
 from alicization.harness.cua.keys import spoken
 from alicization.harness.cua.model import DECIDE, FAST, VERIFY, CallInfo, CuaModel, ModelError, Profile, cached_tokens
 from alicization.harness.cua.risk import COMMIT, NAVIGATE, REFUSED, REJECTED, Verdict, classify
-from alicization.harness.cua.types import (BASE_KINDS, STALE_FRAME, UNSUPPORTED, USER_BUSY, Action, ActionResult,
-                                           Computer, ComputerError, ComputerPaused, ComputerStatus, Element,
-                                           Observation, Rect, Window, frame_faulty, frame_too_large, kinds_of,
-                                           promises_pause)
+from alicization.harness.cua.types import (BASE_KINDS, MENU_LABEL_CHARS, STALE_FRAME, UNSUPPORTED, USER_BUSY,
+                                           Action, ActionResult, Computer, ComputerError, ComputerPaused,
+                                           ComputerStatus, Element, Observation, Rect, Window, frame_faulty,
+                                           frame_too_large, kinds_of, promises_pause)
 from alicization.harness.llm import LLMConfig
 from alicization.harness.permissions import PermissionBroker, ResolveResult
 
@@ -237,7 +237,8 @@ def _asked(action: Action, what: str, obs: Observation) -> str:
         app = one_line(obs.app, NAME_CHARS) if obs.app else ""
         return f"choose {path_words(action.path)} from the menu bar" + (f' of "{app}"' if app else "")
     if action.kind != "key":
-        window = _this_window(obs) if len(obs.windows) > 1 else ""
+        # (several windows: those the frame lists and those it says it left out)
+        window = _this_window(obs) if len(obs.windows) + max(0, obs.more_windows) > 1 else ""
         return f"{what} in {window}" if window else what
     title, app = (one_line(name, NAME_CHARS) if name else "" for name in (obs.title, obs.app))
     window = f' in the window "{title}"' if title else ""          # (a title of blanks names nothing)
@@ -453,7 +454,8 @@ def _same_target(action: Action, old: Observation, new: Observation) -> Action |
             return next(((w.title, w.kind) for w in obs.windows if w.ref == action.window), None)
 
         to = listed(old)
-        return action if old.window == new.window and to is not None and to == listed(new) else None
+        same_place = (old.app, old.window) == (new.app, new.window)
+        return action if same_place and to is not None and to == listed(new) else None
     if ((old.app, old.title, old.width, old.height, old.window)
             != (new.app, new.title, new.width, new.height, new.window)):
         return None
@@ -495,13 +497,14 @@ def _same_screen(one: Observation, other: Observation) -> bool:
 
 def _in_window(obs: Observation, was: Window | None) -> dict[str, Any]:
     """What a step's record says of the window it was decided on, where the machine knows its windows: its ref
-    and kind, how many windows the app had, and whether it is another window than the step before was decided
-    on. Nothing for a machine that knows one screen."""
+    and kind, how many windows the frame listed (and how many more the machine said there were), and whether it
+    is another window than the step before was decided on. Nothing for a machine that knows one screen."""
     now = shown_window(obs)
     if now is None:
         return {}
-    seen: dict[str, Any] = {"window": now.ref, "window_kind": now.kind,
-                            "windows": len(obs.windows) + max(0, obs.more_windows)}
+    seen: dict[str, Any] = {"window": now.ref, "window_kind": now.kind, "windows": len(obs.windows)}
+    if obs.more_windows > 0:
+        seen["windows_unlisted"] = obs.more_windows
     if was is not None and was.ref != now.ref:
         seen["window_changed"] = True
     return seen
@@ -978,7 +981,7 @@ class CuaRunnerBackend:
 
     async def _decide(self, job: _Job, obs: Observation, index: dict[str, Element], kinds: Collection[str],
                       alone: str | None, prior: tuple[Any, ...] | None, took: dict[str, Any], spent: int,
-                      was: Window | None = None,
+                      was: Window | None = None, known: frozenset[str] | None = None,
                       ) -> tuple[Decision, list[dict[str, Any]], dict[str, Any], tuple[Any, ...] | None, int]:
         """The decision of one step: the decision, the records of the requests it took, why it is the main
         model's when a fast model could have made it (``{"escalated": why}``), the action the fast model called
@@ -989,7 +992,8 @@ class CuaRunnerBackend:
         (``alone``: the last action changed nothing on the screen, or the check has just said no), or from the
         fast model's answer, which is then dropped whole (``_routine``). When the turn ends in here (a request
         that fails, the budget between the two requests, a stop), the step is in the trace with the requests
-        that were sent. ``was``: the window of the frame the last decision was asked on."""
+        that were sent. ``was`` and ``known``: the window of the frame the last decision was asked on, and the
+        refs of the windows that frame listed."""
         cfg, s = self.settings, job.session
         calls: list[dict[str, Any]] = []
         said_so: dict[str, Any] = {}
@@ -1000,7 +1004,7 @@ class CuaRunnerBackend:
         def ask(model: CuaModel, role: str) -> Any:
             return self._model(job, calls, model, role, model.decide(
                 list(s.instructions), list(s.history), obs, index, kinds, expect=cfg.expect_done, role=role,
-                was=was))
+                was=was, seen=known))
 
         try:
             if self.fast is not None:
@@ -1040,10 +1044,13 @@ class CuaRunnerBackend:
         pending: tuple[str, str, dict[str, Any]] | None = None     # an expectation that waits for its check
         expect_rejected = False                      # an expectation was rejected: no other is acted on
         was: Window | None = None                    # the window of the frame the last decision was asked on
+        known: frozenset[str] | None = None          # ... and the refs of the windows that frame listed
+        swings, swung = 0, None                      # looks carried out between one pair of windows, in a row
+        kinds = kinds_of(self.computer)              # one answer for the model, the parser and the gate, and
+                                                     # the same for the whole turn: the functions do not change
         while True:
             if pending is None and decisions >= cfg.max_steps:
                 raise self._out_of_steps()
-            kinds = kinds_of(self.computer)          # one answer for the model, the parser and the gate
             took: dict[str, Any] = dict(_NOTHING_ASKED)
             try:
                 obs = await self._frame(job, carried, took)
@@ -1080,8 +1087,10 @@ class CuaRunnerBackend:
                 alone = "check_rejected"
             unsure = False
             decision, calls, said_so, tightened, asked = await self._decide(job, obs, index, kinds, alone, prior,
-                                                                            took, decisions, was)
-            was = shown_window(obs)
+                                                                            took, decisions, was, known)
+            # What the model has now seen. Looks in between (while the screen settles, after a yes) are not
+            # decisions and leave both as they are.
+            was, known = shown_window(obs), (frozenset(w.ref for w in obs.windows) if obs.windows else None)
             decisions += asked
             if decision.dropped:
                 s.history.append(f"({decision.dropped} more function calls in the same answer were ignored: "
@@ -1130,15 +1139,18 @@ class CuaRunnerBackend:
                 declared = "commit"
                 verdict = classify(action, obs.elements, declared, kinds)
             what = _what(action, verdict.target, verdict.end, obs.windows)
-            note = _scrub(decision.note, s.typed)
-            # The same step on a screen that did not change. Two windows never show the same picture, so a look
-            # at another window is told by the pair of windows it goes between: back and forth with nothing
-            # done in between is one step tried again. (Once there and back, to read something, is no more
-            # than that; the third time in a row the model is told, the fifth ends the turn.)
-            seen = ((key, hashlib.sha1(obs.image).hexdigest()) if action.kind != "window"
-                    else ("window", frozenset((obs.window, action.window))))
+            if action.kind == "menu":                # the labels are the model's words: what was typed is
+                what = _scrub(what, s.typed)         # kept out of them as out of its notes (not out of the
+            note = _scrub(decision.note, s.typed)    # question to the user, who has to see what it is for)
+            seen = (key, hashlib.sha1(obs.image).hexdigest())
             same = same + 1 if seen == last else 1
             last = seen
+            # Looking back and forth between two windows is the same step tried again, though every look shows
+            # another picture: it is counted by the pair of windows, and only looks that were carried out
+            # count. (Once there and back, to read something, is ordinary; after the third in a row the model
+            # is told, the fifth ends the turn.)
+            pair = frozenset((obs.window, action.window)) if action.kind == "window" else None
+            swing = swings + 1 if pair is not None and pair == swung else 1
             rec = self._record(kind=action.kind,
                                target=element_label(verdict.target) if verdict.target is not None else None,
                                note=note, risk=verdict.cls, calls=calls, result="unfinished", **took, **said_so)
@@ -1151,16 +1163,17 @@ class CuaRunnerBackend:
             elif action.kind == "drag":
                 rec["end"] = element_label(verdict.end) if verdict.end is not None else None
             elif action.kind == "menu":
-                rec["path"] = [one_line(label, NAME_CHARS) for label in action.path]
+                rec["path"] = [_scrub(one_line(label, MENU_LABEL_CHARS), s.typed) for label in action.path]
             elif action.kind == "window":
                 rec["to"] = next((one_line(w.title, NAME_CHARS) for w in obs.windows if w.ref == action.window), None)
             if same >= cfg.stuck_fail:
                 rec["result"] = "stuck"
-                if action.kind == "window":
-                    raise _End("turn_error", error=f"stuck: the look went between the same two windows {same} times "
-                                                   f"and nothing was done in between ({what})")
                 raise _End("turn_error", error=f"stuck: the same step was tried {same} times and the screen did "
                                                f"not change ({what})")
+            if pair is not None and swing >= cfg.stuck_fail:
+                rec["result"] = "stuck"
+                raise _End("turn_error", error=f"stuck: the look went between the same two windows {swing} times "
+                                               f"and nothing was done in between ({what})")
             if verdict.cls in (REFUSED, REJECTED):
                 s.history.append(f"(not done: {what}: {verdict.reason})")
                 rec["result"] = verdict.cls
@@ -1225,10 +1238,16 @@ class CuaRunnerBackend:
                 self._emit(job, "activity", kind="tool", text=note, tool_status="failed")
                 if error_run >= cfg.action_errors:
                     raise _End("turn_error", error=f"the last {error_run} actions failed ({outcome})")
-            if same == cfg.stuck_hint and action.kind == "window":
-                s.history.append("(the look has gone back and forth between the same two windows and nothing was "
-                                 "done in between; do something in a window before looking at the other again)")
-            elif same == cfg.stuck_hint:
+            if pair is not None and result.ok:
+                swings, swung = swing, pair
+                if swings == cfg.stuck_hint:
+                    s.history.append("(the look has gone back and forth between the same two windows and nothing "
+                                     "was done in between; do something in a window before looking at the other "
+                                     "again)")
+            elif pair is None and action.kind != "wait" and (result.ok or result.maybe):
+                swings, swung = 0, None              # something was done in a window, or perhaps
+            if same == cfg.stuck_hint and not (pair is not None and result.ok):    # (a look that went to the
+                # other window did change what is shown)
                 s.history.append("(the screen has not changed after this step; do not repeat it, try another way)")
             if (cfg.expect_done and decision.expect and not expect_rejected and result.ok
                     and result.message is None):

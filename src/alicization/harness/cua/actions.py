@@ -196,19 +196,23 @@ def _nth(n: int) -> str:
     return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
 
 
-def describe_windows(index: dict[str, Window], obs: Observation) -> str:
+def describe_windows(index: dict[str, Window], obs: Observation, seen: Collection[str] | None = None) -> str:
     """One line per window: index, kind, title, which one the screenshot shows. Windows that read the same (their
-    titles as they are shown, which may be cut) are told apart by their place among those."""
+    titles as they are shown, which may be cut) are told apart by their place among those. A window other than
+    the one shown is marked as new when the machine says so, or when it is not among ``seen``: the refs of the
+    windows the model was shown at its last decision."""
     titles = [one_line(w.title, NAME_CHARS) for w in index.values()]
-    alike, seen = Counter(titles), Counter()
+    alike, met = Counter(titles), Counter()
     lines = []
-    for (key, window), title in zip(index.items(), titles):
-        seen[title] += 1
+    for (key, window), title in zip(index.items(), titles, strict=True):
+        met[title] += 1
         line = f'{key} {window.kind} "{title}"'
         if alike[title] > 1:
-            line += f" (the {_nth(seen[title])} of {alike[title]} with that title)"
+            line += f" (the {_nth(met[title])} of {alike[title]} with that title)"
         if window.ref == obs.window:
             line += " [shown in the screenshot]"
+        elif window.new or (seen is not None and window.ref not in seen):
+            line += " [new]"
         lines.append(line)
     return "\n".join(lines)
 
@@ -218,13 +222,14 @@ def menu_titles(obs: Observation) -> list[str]:
     return [one_line(title, MENU_LABEL_CHARS) for title in obs.menus[:MAX_MENUS]]
 
 
-def describe_frame(obs: Observation, was: Window | None = None) -> str:
+def describe_frame(obs: Observation, was: Window | None = None, seen: Collection[str] | None = None) -> str:
     """What a frame says about windows and the menu bar, as lines for a model; nothing for a frame that says
-    nothing. ``was``: the window of the frame the model last decided on, to say that it is another one now."""
+    nothing. ``was``: the window of the frame the model last decided on, to say that it is another one now.
+    ``seen``: the refs of the windows that frame listed, to say which are new."""
     lines = []
     index = index_windows(obs)
     if index:
-        lines += ["Windows of the app:", describe_windows(index, obs)]
+        lines += ["Windows of the app:", describe_windows(index, obs, seen)]
         left_out = windows_left_out(obs)
         if left_out:
             lines.append(f"({left_out} more windows are not listed)")
@@ -284,20 +289,23 @@ def not_there(label: str, under: Sequence[str], titles: Sequence[str] = ()) -> s
 
 def _menu_path(args: dict[str, Any], obs: Observation) -> tuple[Action | None, str]:
     """(the menu command asked for, or None; what is wrong with it)."""
-    titles = obs.menus[:MAX_MENUS]
+    titles = obs.menus
     if not titles:
         return None, "this window has no menu bar" + (": look at a window that has one" if len(obs.windows) > 1 else "")
     path = args.get("path")
     if (not isinstance(path, list) or not (2 <= len(path) <= MAX_MENU_PATH)
             or any(not isinstance(label, str) for label in path)):
         return None, f"path must be a list of 2 to {MAX_MENU_PATH} labels: the menu's title first, the command last"
+    one_line_each = f"every label of the path must be 1 to {MENU_LABEL_CHARS} characters on one line"
+    if any(unicodedata.category(c) in ("Cc", "Zl", "Zp") for label in path for c in label):
+        return None, one_line_each                   # (as it was written: a line break at the end is one too)
     labels = [label.strip() for label in path]
-    for label in labels:
-        if (not label or len(label) > MENU_LABEL_CHARS or sendable(label) != label
-                or any(unicodedata.category(c) in ("Cc", "Zl", "Zp") for c in label)):
-            return None, f"every label of the path must be 1 to {MENU_LABEL_CHARS} characters on one line"
+    if any(not label or len(label) > MENU_LABEL_CHARS or sendable(label) != label for label in labels):
+        return None, one_line_each
+    # One title of the whole bar, and one of those that are shown: a title that is there twice is no answer,
+    # wherever the second one stands.
     at = pick_title(titles, labels[0])
-    if at is None:
+    if at is None or at >= MAX_MENUS:
         there = ", ".join(f'"{title}"' for title in menu_titles(obs))
         return None, f"the menu bar has no one menu called {labels[0][:30]!r}; it has: {there}"
     return Action("menu", path=(titles[at], *labels[1:])), ""
