@@ -124,13 +124,15 @@ from alicization.harness.backends.types import (BackendCapabilities, BackendEven
 from alicization.harness.cua import NAME, RunnerSettings
 from alicization.harness.cua.actions import (NAME_CHARS, Decision, action_point, drop_point, element_label,
                                              elements_at, find_element, index_elements, led_by, one_line,
-                                             place_label, sendable, target_label)
+                                             path_key, path_words, place_label, sendable, shown_window,
+                                             target_label, window_label)
 from alicization.harness.cua.keys import spoken
 from alicization.harness.cua.model import DECIDE, FAST, VERIFY, CallInfo, CuaModel, ModelError, Profile, cached_tokens
 from alicization.harness.cua.risk import COMMIT, NAVIGATE, REFUSED, REJECTED, Verdict, classify
 from alicization.harness.cua.types import (BASE_KINDS, STALE_FRAME, UNSUPPORTED, USER_BUSY, Action, ActionResult,
                                            Computer, ComputerError, ComputerPaused, ComputerStatus, Element,
-                                           Observation, Rect, frame_too_large, kinds_of, promises_pause)
+                                           Observation, Rect, Window, frame_faulty, frame_too_large, kinds_of,
+                                           promises_pause)
 from alicization.harness.llm import LLMConfig
 from alicization.harness.permissions import PermissionBroker, ResolveResult
 
@@ -142,6 +144,7 @@ TYPED_KEPT = 20        # typed texts a session keeps looking for in what the mod
 SCRUB_RUN = 12         # a run this long shared with typed text is taken to be the typed text
 SCRUB_SHORTEST = 4     # typed text shorter than this is not looked for
 MACHINE_CHARS = 200    # what a machine says about its own failure, or about an action it carried out
+MENU_CHARS = 800       # ... and about a menu label that is not there: the titles that are
 _OPTIONS = (PermissionOption("allow_once", "Allow once", "allow_once"),
             PermissionOption("reject_once", "Deny", "reject_once"))
 USAGE_FIELDS, USAGE_NAME_CHARS = 40, 40             # of what an endpoint reports as used: how much of it is kept
@@ -185,8 +188,15 @@ class _Job:
     announced: set[str] = field(default_factory=set)   # requests whose end has been said
 
 
-def _what(action: Action, target: Element | None, end: Element | None = None) -> str:
-    """What an action does, in words that do not hold the text typed. ``end``: what a drag is let go at."""
+def _what(action: Action, target: Element | None, end: Element | None = None,
+          windows: tuple[Window, ...] = ()) -> str:
+    """What an action does, in words that do not hold the text typed. ``end``: what a drag is let go at.
+    ``windows``: those of the frame it was decided on, to name the one that is to be looked at."""
+    if action.kind == "window":
+        to = next((w for w in windows if w.ref == action.window), None)
+        return "look at " + (window_label(to) if to is not None else "another window")
+    if action.kind == "menu":
+        return f'choose "{path_words(action.path)}" from the menu bar'
     where = target_label(target, action.point)
     if action.kind == "scroll":
         amount = f"{action.amount} {action.unit}" + ("" if action.amount == 1 else "s")
@@ -209,11 +219,26 @@ def _what(action: Action, target: Element | None, end: Element | None = None) ->
     return action.kind
 
 
+def _this_window(obs: Observation) -> str:
+    """The window a frame shows, for a question: named, and marked when another listed window reads the same."""
+    now = shown_window(obs)
+    if now is None:
+        return ""
+    alike = sum(one_line(w.title, NAME_CHARS) == one_line(now.title, NAME_CHARS) for w in obs.windows)
+    return window_label(now) + (f" (one of {alike} with that title)" if alike > 1 else "")
+
+
 def _asked(action: Action, what: str, obs: Observation) -> str:
     """The words of a question about an action. A key has no place on the screen, so its question says where it
-    goes: to whatever has the keyboard focus, in the window that is named as far as the machine names it."""
+    goes: to whatever has the keyboard focus, in the window that is named as far as the machine names it. A menu
+    command is the app's, and is asked about by its path. Where the app has more than one window, every other
+    question says which window it is about."""
+    if action.kind == "menu":
+        app = one_line(obs.app, NAME_CHARS) if obs.app else ""
+        return f"choose {path_words(action.path)} from the menu bar" + (f' of "{app}"' if app else "")
     if action.kind != "key":
-        return what
+        window = _this_window(obs) if len(obs.windows) > 1 else ""
+        return f"{what} in {window}" if window else what
     title, app = (one_line(name, NAME_CHARS) if name else "" for name in (obs.title, obs.app))
     window = f' in the window "{title}"' if title else ""          # (a title of blanks names nothing)
     app = (" of " if window else " in ") + app if app else ""
@@ -266,15 +291,15 @@ def _scrub(text: str, typed: list[_Typed]) -> str:
     return "".join(kept)
 
 
-def _plain(text: str, typed: list[_Typed]) -> str:
-    """What a machine said, fit to be shown and kept: one printable line of at most ``MACHINE_CHARS`` characters,
+def _plain(text: str, typed: list[_Typed], limit: int = MACHINE_CHARS) -> str:
+    """What a machine said, fit to be shown and kept: one printable line of at most ``limit`` characters,
     without what was typed. That is looked for twice. First in the machine's words on one line, which is how a
     typed text is remembered (it may hold characters that are not printable: the joiner inside an emoji). Then in
     the line as it is shown, because making it printable and closing up its spaces can put a typed text back
     together (a line break or an escape character where the text had a space)."""
-    line = _scrub(" ".join(text[:4 * MACHINE_CHARS].split()), typed)
+    line = _scrub(" ".join(text[:4 * limit].split()), typed)
     line = " ".join("".join(ch if ch.isprintable() else " " for ch in line).split())
-    return one_line(_scrub(line, typed), MACHINE_CHARS)
+    return one_line(_scrub(line, typed), limit)
 
 
 def _roughly(spot: tuple[float, float] | None) -> tuple[Any, ...]:
@@ -290,10 +315,13 @@ def _place(el: Element | None, point: tuple[float, float] | None) -> tuple[Any, 
     return (el.role if el is not None else None, el.name if el is not None else None, *_roughly(spot))
 
 
-def _key(action: Action, target: Element | None, end: Element | None = None) -> tuple[Any, ...]:
+def _key(action: Action, target: Element | None, end: Element | None = None,
+         window: str | None = None) -> tuple[Any, ...]:
     """What makes two actions "the same": kind, target (by role and name, else by a coarse position), how. For a
     scroll the how is direction, amount and unit; for a key, the key and its modifiers (which are kept in one
-    order); a drag is told by both of its places, in their order."""
+    order); a drag is told by both of its places, in their order. ``window``: the window of the frame the action
+    was decided on, by its ref and not by its title: the same click in two windows is two actions. A look at
+    another window is told by the window it goes to, a menu command by its path as titles are compared."""
     where: tuple[Any, ...]
     if action.kind == "drag":
         where = _place(target, action.point)
@@ -305,7 +333,8 @@ def _key(action: Action, target: Element | None, end: Element | None = None) -> 
     text_hash = hashlib.sha1(action.text.encode()).hexdigest() if action.text else None
     drop = _place(end, action.to_point) if action.kind == "drag" else None
     return (action.kind, where, action.button, action.count, action.submit, text_hash,
-            action.direction, action.amount, action.unit, action.key, action.modifiers, drop)
+            action.direction, action.amount, action.unit, action.key, action.modifiers, drop,
+            window, action.window, path_key(action.path))
 
 
 def _operation(action: Action, elements: tuple[Element, ...]) -> tuple[Any, ...]:
@@ -317,7 +346,8 @@ def _operation(action: Action, elements: tuple[Element, ...]) -> tuple[Any, ...]
 
     return (action.kind, at(action_point(action, elements), action.element),
             at(drop_point(action, elements), action.to_element), action.button, action.count, action.submit,
-            action.text, action.direction, action.amount, action.unit, action.key, action.modifiers)
+            action.text, action.direction, action.amount, action.unit, action.key, action.modifiers,
+            action.window, path_key(action.path))
 
 
 def _ms(seconds: float) -> float:
@@ -405,16 +435,30 @@ def _same_target(action: Action, old: Observation, new: Observation) -> Action |
     elements under its centre are the same too. A point is the same when the elements under it are, usable or not,
     and, where none is known, when the screenshot is unchanged.
     Nothing is the same in another window: the application, the window title and the size of the picture must be
-    the ones it was aimed in.
+    the ones it was aimed in, and where the machine knows its windows, the window itself by its ref: two windows
+    that read alike in everything are two windows.
     That is everything the gate looks at; ``_reaim`` asks the gate again all the same.
+
+    A look at another window is the same while it is asked from the same window and the window it goes to is
+    still listed as it was, by title and kind. A menu command is the same while the frame shows the same window
+    with the same menu bar.
 
     A drag has two places, and each has to be the same in this sense. A key has none. What it is aimed at is
     the window as a whole, so it is the same while the window and every element in it are what and where they
     were, whether it was asked about or not."""
     if action.kind == "wait":
         return action
-    if (old.app, old.title, old.width, old.height) != (new.app, new.title, new.width, new.height):
+    if action.kind == "window":
+        def listed(obs: Observation) -> tuple[str, str] | None:
+            return next(((w.title, w.kind) for w in obs.windows if w.ref == action.window), None)
+
+        to = listed(old)
+        return action if old.window == new.window and to is not None and to == listed(new) else None
+    if ((old.app, old.title, old.width, old.height, old.window)
+            != (new.app, new.title, new.width, new.height, new.window)):
         return None
+    if action.kind == "menu":
+        return action if old.menus == new.menus else None
     if action.kind == "key":
         return action if _described(old) == _described(new) else None
     aimed = action
@@ -444,13 +488,28 @@ def _same_screen(one: Observation, other: Observation) -> bool:
     """Whether two frames show the same screen: the same window of the same size, the same picture byte for byte,
     and the same elements in the same order with the same boxes. Refs are not looked at: every frame has its
     own. Nothing here ranks or comes close: a screen that differs in anything that is known of it is another."""
-    return ((one.app, one.title, one.width, one.height) == (other.app, other.title, other.width, other.height)
+    return ((one.app, one.title, one.width, one.height, one.window)
+            == (other.app, other.title, other.width, other.height, other.window)
             and one.image == other.image and _described(one) == _described(other))
+
+
+def _in_window(obs: Observation, was: Window | None) -> dict[str, Any]:
+    """What a step's record says of the window it was decided on, where the machine knows its windows: its ref
+    and kind, how many windows the app had, and whether it is another window than the step before was decided
+    on. Nothing for a machine that knows one screen."""
+    now = shown_window(obs)
+    if now is None:
+        return {}
+    seen: dict[str, Any] = {"window": now.ref, "window_kind": now.kind,
+                            "windows": len(obs.windows) + max(0, obs.more_windows)}
+    if was is not None and was.ref != now.ref:
+        seen["window_changed"] = True
+    return seen
 
 
 def _by_point(action: Action) -> bool:
     """Whether a place of the action was given as a point: nothing but the picture says what is there."""
-    if action.kind in ("wait", "key"):
+    if action.kind in ("wait", "key", "window", "menu"):
         return False
     return action.element is None or (action.kind == "drag" and action.to_element is None)
 
@@ -696,6 +755,9 @@ class CuaRunnerBackend:
         too_large = frame_too_large(obs.image, obs.elements)
         if too_large:
             raise _End("turn_error", error=f"the computer sent a frame that is too large to work with ({too_large})")
+        faulty = frame_faulty(obs)
+        if faulty:
+            raise _End("turn_error", error=f"the computer sent a frame that cannot be worked with ({faulty})")
         return obs
 
     def _record(self, **rec: Any) -> dict[str, Any]:
@@ -909,14 +971,15 @@ class CuaRunnerBackend:
             return "not_allowed", None
         if verdict.cls != NAVIGATE:
             return "not_navigation", None
-        return ("repeat" if _key(answer.action, verdict.target, verdict.end) == prior else None), None
+        return ("repeat" if _key(answer.action, verdict.target, verdict.end, obs.window) == prior else None), None
 
     def _out_of_steps(self) -> _End:
         return _End("turn_error", error=f"step budget exhausted ({self.settings.max_steps} steps)")
 
     async def _decide(self, job: _Job, obs: Observation, index: dict[str, Element], kinds: Collection[str],
-                      alone: str | None, prior: tuple[Any, ...] | None, took: dict[str, Any],
-                      spent: int) -> tuple[Decision, list[dict[str, Any]], dict[str, Any], tuple[Any, ...] | None, int]:
+                      alone: str | None, prior: tuple[Any, ...] | None, took: dict[str, Any], spent: int,
+                      was: Window | None = None,
+                      ) -> tuple[Decision, list[dict[str, Any]], dict[str, Any], tuple[Any, ...] | None, int]:
         """The decision of one step: the decision, the records of the requests it took, why it is the main
         model's when a fast model could have made it (``{"escalated": why}``), the action the fast model called
         a commit, and how many decisions were asked for (each counts toward ``max_steps``, of which ``spent``
@@ -926,7 +989,7 @@ class CuaRunnerBackend:
         (``alone``: the last action changed nothing on the screen, or the check has just said no), or from the
         fast model's answer, which is then dropped whole (``_routine``). When the turn ends in here (a request
         that fails, the budget between the two requests, a stop), the step is in the trace with the requests
-        that were sent."""
+        that were sent. ``was``: the window of the frame the last decision was asked on."""
         cfg, s = self.settings, job.session
         calls: list[dict[str, Any]] = []
         said_so: dict[str, Any] = {}
@@ -936,7 +999,8 @@ class CuaRunnerBackend:
 
         def ask(model: CuaModel, role: str) -> Any:
             return self._model(job, calls, model, role, model.decide(
-                list(s.instructions), list(s.history), obs, index, kinds, expect=cfg.expect_done, role=role))
+                list(s.instructions), list(s.history), obs, index, kinds, expect=cfg.expect_done, role=role,
+                was=was))
 
         try:
             if self.fast is not None:
@@ -975,6 +1039,7 @@ class CuaRunnerBackend:
         unsure = False                               # the check has just said no to a claim or an expectation
         pending: tuple[str, str, dict[str, Any]] | None = None     # an expectation that waits for its check
         expect_rejected = False                      # an expectation was rejected: no other is acted on
+        was: Window | None = None                    # the window of the frame the last decision was asked on
         while True:
             if pending is None and decisions >= cfg.max_steps:
                 raise self._out_of_steps()
@@ -1005,6 +1070,7 @@ class CuaRunnerBackend:
                                  f"disagreed: {why}; call `done` when the task is finished)")
                 continue
             index = index_elements(obs, self.model.profile.max_elements)
+            took.update(_in_window(obs, was))        # (nothing where the machine knows one screen)
             # Not routine, as far as the executor can tell by itself: the last action that was sent left the
             # screen as it was, or the check has just said no.
             alone: str | None = None
@@ -1014,7 +1080,8 @@ class CuaRunnerBackend:
                 alone = "check_rejected"
             unsure = False
             decision, calls, said_so, tightened, asked = await self._decide(job, obs, index, kinds, alone, prior,
-                                                                            took, decisions)
+                                                                            took, decisions, was)
+            was = shown_window(obs)
             decisions += asked
             if decision.dropped:
                 s.history.append(f"({decision.dropped} more function calls in the same answer were ignored: "
@@ -1055,16 +1122,21 @@ class CuaRunnerBackend:
             self._remember_typed(s, action.text)
             declared = decision.risk
             verdict = classify(action, obs.elements, declared, kinds)
-            key = _key(action, verdict.target, verdict.end)
+            key = _key(action, verdict.target, verdict.end, obs.window)
             if tightened is not None and declared != "commit" and _operation(action, obs.elements) == tightened:
                 # The fast model's answer to this frame was this very operation, and it was a commit. A commit
                 # can only be added, whoever says so: the main model's "normal" does not take the question to
                 # the user away.
                 declared = "commit"
                 verdict = classify(action, obs.elements, declared, kinds)
-            what = _what(action, verdict.target, verdict.end)
+            what = _what(action, verdict.target, verdict.end, obs.windows)
             note = _scrub(decision.note, s.typed)
-            seen = (key, hashlib.sha1(obs.image).hexdigest())
+            # The same step on a screen that did not change. Two windows never show the same picture, so a look
+            # at another window is told by the pair of windows it goes between: back and forth with nothing
+            # done in between is one step tried again. (Once there and back, to read something, is no more
+            # than that; the third time in a row the model is told, the fifth ends the turn.)
+            seen = ((key, hashlib.sha1(obs.image).hexdigest()) if action.kind != "window"
+                    else ("window", frozenset((obs.window, action.window))))
             same = same + 1 if seen == last else 1
             last = seen
             rec = self._record(kind=action.kind,
@@ -1078,8 +1150,15 @@ class CuaRunnerBackend:
                 rec.update(key=action.key, modifiers=list(action.modifiers))
             elif action.kind == "drag":
                 rec["end"] = element_label(verdict.end) if verdict.end is not None else None
+            elif action.kind == "menu":
+                rec["path"] = [one_line(label, NAME_CHARS) for label in action.path]
+            elif action.kind == "window":
+                rec["to"] = next((one_line(w.title, NAME_CHARS) for w in obs.windows if w.ref == action.window), None)
             if same >= cfg.stuck_fail:
                 rec["result"] = "stuck"
+                if action.kind == "window":
+                    raise _End("turn_error", error=f"stuck: the look went between the same two windows {same} times "
+                                                   f"and nothing was done in between ({what})")
                 raise _End("turn_error", error=f"stuck: the same step was tried {same} times and the screen did "
                                                f"not change ({what})")
             if verdict.cls in (REFUSED, REJECTED):
@@ -1121,7 +1200,8 @@ class CuaRunnerBackend:
                     sent_on = fresh
             s.steps += 1
             outcome = rec["result"] = "ok" if result.ok else result.code or "error"
-            seen = _plain(result.message or "", s.typed)
+            seen = _plain(result.message or "", s.typed,
+                          MENU_CHARS if action.kind == "menu" and not result.ok else MACHINE_CHARS)
             if seen:                                 # what the machine could say about it (its effect was not
                 rec["effect"] = seen                 # verified; nothing was sent; it may or may not have happened):
             said = f" ({seen})" if seen else ""      # the model reads it on its next step
@@ -1145,7 +1225,10 @@ class CuaRunnerBackend:
                 self._emit(job, "activity", kind="tool", text=note, tool_status="failed")
                 if error_run >= cfg.action_errors:
                     raise _End("turn_error", error=f"the last {error_run} actions failed ({outcome})")
-            if same == cfg.stuck_hint:
+            if same == cfg.stuck_hint and action.kind == "window":
+                s.history.append("(the look has gone back and forth between the same two windows and nothing was "
+                                 "done in between; do something in a window before looking at the other again)")
+            elif same == cfg.stuck_hint:
                 s.history.append("(the screen has not changed after this step; do not repeat it, try another way)")
             if (cfg.expect_done and decision.expect and not expect_rejected and result.ok
                     and result.message is None):

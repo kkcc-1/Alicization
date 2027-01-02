@@ -29,6 +29,17 @@ the decision invalid (``modifier`` for ``modifiers`` must not turn Cmd+S into th
   given as an element needs a box whose centre is in the screenshot, because a drag is carried out between two
   points. The two points must be at least a pixel apart.
 
+A machine that knows the windows of its app has two more (``WINDOW_KINDS``), as strict about their arguments:
+
+* ``switch_window`` names one of the windows the frame lists (``w1``, ``w2``, ...) other than the one it shows.
+  It has no ``risk`` and no ``expect_done``: looking at a window risks nothing and finishes nothing.
+* ``choose_menu`` has a ``path`` of 2 to 8 labels, the menu's title first and the command last. The first label
+  has to be one title of the frame's menu bar, found the way the driver finds a title (``pick_title``); a frame
+  without a menu bar has no menu command. It has no ``risk``: the gate asks about every menu command.
+
+Which functions are offered follows the machine's kinds and is the same for a whole run; what a frame lacks (a
+second window, a menu bar) makes the call an invalid decision, not a function that comes and goes.
+
 Where the loop asks for it (``expect``), every function that acts except ``wait`` also takes ``expect_done``:
 one sentence with which the model says that this action finishes the task. It is a claim like the summary of
 ``done`` and is kept as ``Decision.expect``; a value that is not a sentence is left aside, the action stands.
@@ -41,17 +52,20 @@ from __future__ import annotations
 import json
 import math
 import unicodedata
-from collections.abc import Collection
+from collections import Counter
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from alicization.harness.cua.keys import KEYS, MODIFIERS, SAME_KEY, ordered, spoken, types_a_character
-from alicization.harness.cua.types import (ACTION_KINDS, BASE_KINDS, MAX_SCROLL, SCROLL_DIRECTIONS, SCROLL_UNITS,
-                                           Action, Element, Observation)
+from alicization.harness.cua.types import (ALL_KINDS, BASE_KINDS, MAX_MENU_PATH, MAX_MENUS, MAX_SCROLL, MAX_WINDOWS,
+                                           MENU_LABEL_CHARS, SCROLL_DIRECTIONS, SCROLL_UNITS, Action, Element,
+                                           Observation, Window)
 
 COORDS = ("norm1000", "pixel")
 FUNCTIONS = {"click": "click", "type_text": "type", "wait": "wait",        # the model's function -> the kind of
-             "scroll": "scroll", "press_key": "key", "drag": "drag"}       # action it asks for
+             "scroll": "scroll", "press_key": "key", "drag": "drag",       # action it asks for
+             "switch_window": "window", "choose_menu": "menu"}
 ENDING = ("done", "fail")                                                  # always offered
 DEFAULT_SCROLL = 3
 _SAID = ("note", "progress", "risk")
@@ -59,7 +73,10 @@ _ARGUMENTS = {                               # every argument name of the functi
     "scroll": {"element", "x", "y", "direction", "amount", "by", *_SAID},
     "press_key": {"key", "modifiers", *_SAID},
     "drag": {"element", "x", "y", "to_element", "to_x", "to_y", *_SAID},
+    "switch_window": {"window", "note"},
+    "choose_menu": {"path", "note", "progress"},
 }
+_NEVER_EXPECTS = ("switch_window",)           # (looking at a window finishes nothing)
 MAX_WAIT_S = 5.0
 NOTE_CHARS = 120
 EXPECT = "expect_done"
@@ -148,11 +165,149 @@ def describe_elements(index: dict[str, Element], obs: Observation, coords: str) 
     return "\n".join(lines)
 
 
+# ------------------------------------------------------------------ windows and the menu bar
+def index_windows(obs: Observation) -> dict[str, Window]:
+    """``w1``, ``w2``, ... for the windows a frame lists, in the machine's order: at most ``MAX_WINDOWS`` of them,
+    the one the frame shows always among them."""
+    kept = list(obs.windows[:MAX_WINDOWS])
+    if obs.window is not None and all(w.ref != obs.window for w in kept):
+        shown = next((w for w in obs.windows if w.ref == obs.window), None)
+        if shown is not None:
+            kept[-1:] = [shown]
+    return {f"w{i}": w for i, w in enumerate(kept, 1)}
+
+
+def windows_left_out(obs: Observation) -> int:
+    """How many windows of the app a model is not shown: those beyond the bound and those the machine left out."""
+    return max(0, len(obs.windows) - MAX_WINDOWS) + max(0, obs.more_windows)
+
+
+def shown_window(obs: Observation) -> Window | None:
+    return next((w for w in obs.windows if w.ref == obs.window), None) if obs.window is not None else None
+
+
+def window_label(window: Window) -> str:
+    """A window in a few words: ``the window "Inbox"``, or ``a window without a title``."""
+    title = one_line(window.title, NAME_CHARS)
+    return f'the window "{title}"' if title else "a window without a title"
+
+
+def _nth(n: int) -> str:
+    return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
+
+
+def describe_windows(index: dict[str, Window], obs: Observation) -> str:
+    """One line per window: index, kind, title, which one the screenshot shows. Windows that read the same (their
+    titles as they are shown, which may be cut) are told apart by their place among those."""
+    titles = [one_line(w.title, NAME_CHARS) for w in index.values()]
+    alike, seen = Counter(titles), Counter()
+    lines = []
+    for (key, window), title in zip(index.items(), titles):
+        seen[title] += 1
+        line = f'{key} {window.kind} "{title}"'
+        if alike[title] > 1:
+            line += f" (the {_nth(seen[title])} of {alike[title]} with that title)"
+        if window.ref == obs.window:
+            line += " [shown in the screenshot]"
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def menu_titles(obs: Observation) -> list[str]:
+    """The titles of a frame's menu bar as a model is shown them: at most ``MAX_MENUS``, each on one line."""
+    return [one_line(title, MENU_LABEL_CHARS) for title in obs.menus[:MAX_MENUS]]
+
+
+def describe_frame(obs: Observation, was: Window | None = None) -> str:
+    """What a frame says about windows and the menu bar, as lines for a model; nothing for a frame that says
+    nothing. ``was``: the window of the frame the model last decided on, to say that it is another one now."""
+    lines = []
+    index = index_windows(obs)
+    if index:
+        lines += ["Windows of the app:", describe_windows(index, obs)]
+        left_out = windows_left_out(obs)
+        if left_out:
+            lines.append(f"({left_out} more windows are not listed)")
+        now = shown_window(obs)
+        if was is not None and now is not None and was.ref != now.ref:
+            lines.append(f"The window shown has changed: it was {window_label(was)}, it is now {window_label(now)}"
+                         + (" (a dialog)." if now.kind == "dialog" else "."))
+    titles = menu_titles(obs)
+    if titles:
+        lines.append("Menu bar: " + ", ".join(f'"{title}"' for title in titles))
+    return "\n".join(lines) + "\n" if lines else ""
+
+
+def title_key(title: str) -> str:
+    """A menu title as titles are compared: trimmed, three periods read as an ellipsis."""
+    return title.strip().replace("...", "\u2026")
+
+
+def pick_title(titles: Sequence[str], label: str) -> int | None:
+    """Which of ``titles`` the label names, the way the driver finds a title: exactly, and only when none is,
+    without regard to case. None when none does, or more than one: a looser guess would be another command."""
+    wanted = title_key(label)
+    for same in (lambda title: title_key(title) == wanted,
+                 lambda title: title_key(title).lower() == wanted.lower()):
+        hits = [i for i, title in enumerate(titles) if same(title)]
+        if hits:
+            return hits[0] if len(hits) == 1 else None
+    return None
+
+
+def path_key(path: Sequence[str]) -> tuple[str, ...]:
+    """A menu path as two paths are told apart: each label as titles are compared, without regard to case."""
+    return tuple(title_key(label).lower() for label in path)
+
+
+def path_words(path: Sequence[str]) -> str:
+    """A menu path as a person reads it: ``File > Export as PDF…``."""
+    return " > ".join(one_line(label, MENU_LABEL_CHARS) for label in path)
+
+
+MISS_TITLES = 20       # titles named to a model after a label that is not there
+MISS_TITLE_CHARS = 60  # a longer title is left out, not cut: half a title names nothing
+
+
+def not_there(label: str, under: Sequence[str], titles: Sequence[str] = ()) -> str:
+    """What a machine says of a menu label that is not there: where it was looked for and, as far as the machine
+    knows, what is there. Titles are the app's own words, like the names of elements; one that is long, holds a
+    double quote or is not printable on one line is left out."""
+    where = 'under "' + path_words(under) + '"' if under else "in the menu bar"
+    said = f'"{one_line(label, MENU_LABEL_CHARS)}" is not {where}'
+    fit = [title for title in (title.strip() for title in titles)
+           if title and len(title) <= MISS_TITLE_CHARS and '"' not in title and title.isprintable()]
+    if not fit:
+        return said
+    return said + ". There: " + ", ".join(f'"{title}"' for title in fit[:MISS_TITLES])
+
+
+def _menu_path(args: dict[str, Any], obs: Observation) -> tuple[Action | None, str]:
+    """(the menu command asked for, or None; what is wrong with it)."""
+    titles = obs.menus[:MAX_MENUS]
+    if not titles:
+        return None, "this window has no menu bar" + (": look at a window that has one" if len(obs.windows) > 1 else "")
+    path = args.get("path")
+    if (not isinstance(path, list) or not (2 <= len(path) <= MAX_MENU_PATH)
+            or any(not isinstance(label, str) for label in path)):
+        return None, f"path must be a list of 2 to {MAX_MENU_PATH} labels: the menu's title first, the command last"
+    labels = [label.strip() for label in path]
+    for label in labels:
+        if (not label or len(label) > MENU_LABEL_CHARS or sendable(label) != label
+                or any(unicodedata.category(c) in ("Cc", "Zl", "Zp") for c in label)):
+            return None, f"every label of the path must be 1 to {MENU_LABEL_CHARS} characters on one line"
+    at = pick_title(titles, labels[0])
+    if at is None:
+        there = ", ".join(f'"{title}"' for title in menu_titles(obs))
+        return None, f"the menu bar has no one menu called {labels[0][:30]!r}; it has: {there}"
+    return Action("menu", path=(titles[at], *labels[1:])), ""
+
+
 # ------------------------------------------------------------------ the functions offered to the model
 def offered(kinds: Collection[str] = BASE_KINDS) -> list[str]:
     """The names of the functions a machine with these kinds of action is given, in the order they are listed."""
     by_kind = {kind: name for name, kind in FUNCTIONS.items()}
-    return [by_kind[kind] for kind in ACTION_KINDS if kind in kinds] + list(ENDING)
+    return [by_kind[kind] for kind in ALL_KINDS if kind in kinds] + list(ENDING)
 
 
 def tool_specs(coords: str, kinds: Collection[str] = BASE_KINDS, expect: bool = False) -> list[dict[str, Any]]:
@@ -235,6 +390,20 @@ def tool_specs(coords: str, kinds: Collection[str] = BASE_KINDS, expect: bool = 
                     "for the start, and to_element or to_x and to_y for the place to drop at.",
             {**target, **end, **common},
             ["note"]),
+        "switch_window": fn(
+            "switch_window", "Look at another window of the app: give its index in the list of windows. Nothing "
+                             "moves on the desktop; the next screenshot is of that window.",
+            {"window": {"type": "string", "description": "index of the window in the list of windows, e.g. w2"},
+             "note": common["note"]},
+            ["window", "note"]),
+        "choose_menu": fn(
+            "choose_menu", "Choose a command of the menu bar: give the labels from the menu's title down to the "
+                           "command. The user is asked before it is carried out. If a label is not there, the "
+                           "answer says what is there.",
+            {"path": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": MAX_MENU_PATH,
+                      "description": 'the labels in order, e.g. ["File", "Export as PDF\u2026"]'},
+             **{name: spec for name, spec in common.items() if name != "risk"}},
+            ["path", "note"]),
         "done": fn(
             "done", "The task is finished.",
             {"summary": {"type": "string",
@@ -409,10 +578,27 @@ def parse_decision(tool_calls: list[Any], obs: Observation, index: dict[str, Ele
             return invalid(f"seconds must be between 0 and {MAX_WAIT_S:g}")
         return Decision("action", Action("wait", seconds=seconds),
                         note=one_line(args.get("note") or "", NOTE_CHARS) or "wait", dropped=dropped)
-    if name in _ARGUMENTS and (extra := sorted(set(args) - _ARGUMENTS[name] - ({EXPECT} if expect else set()))):
+    expects = {EXPECT} if expect and name not in _NEVER_EXPECTS else set()
+    if name in _ARGUMENTS and (extra := sorted(set(args) - _ARGUMENTS[name] - expects)):
         if name == "press_key" and extra[0] in ("element", "x", "y"):
             return invalid("press_key has no target: the key goes to whatever has the keyboard focus")
         return invalid(f"unknown argument {extra[0][:30]!r} for {name}")
+    if name == "switch_window":
+        listed, key = index_windows(obs), args.get("window")
+        chosen = listed.get(key.strip()) if isinstance(key, str) else None
+        if chosen is None:
+            return invalid("window must be one of the listed windows, e.g. w2" if len(listed) > 1
+                           else "this screen lists no other window to look at")
+        if chosen.ref == obs.window:
+            return invalid("that window is the one the screenshot shows")
+        return Decision("action", Action("window", window=chosen.ref),
+                        note=one_line(args.get("note") or "", NOTE_CHARS) or f"look at {window_label(chosen)}",
+                        dropped=dropped)
+    if name == "choose_menu":
+        action, wrong = _menu_path(args, obs)
+        if action is None:
+            return invalid(wrong)
+        return said(action, f'choose "{path_words(action.path)}" from the menu bar')
     if name == "press_key":
         action, wrong = _key(args)
         if action is None:
@@ -471,6 +657,8 @@ def parse_decision(tool_calls: list[Any], obs: Observation, index: dict[str, Ele
 
 
 __all__ = ["COORDS", "DEFAULT_SCROLL", "Decision", "ENDING", "EXPECT", "FUNCTIONS", "MAX_WAIT_S", "action_point",
-           "describe_elements", "drop_point", "element_label", "elements_at", "find_element", "index_elements",
-           "led_by", "number", "offered", "one_line", "parse_decision", "place_label", "sendable", "target_label",
-           "to_model_coords", "tool_specs"]
+           "describe_elements", "describe_frame", "describe_windows", "drop_point", "element_label", "elements_at",
+           "find_element", "index_elements", "index_windows", "led_by", "menu_titles", "not_there", "number", "offered",
+           "one_line", "parse_decision", "path_key", "path_words", "pick_title", "place_label", "sendable",
+           "shown_window", "target_label", "title_key", "to_model_coords", "tool_specs", "window_label",
+           "windows_left_out"]

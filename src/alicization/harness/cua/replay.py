@@ -21,6 +21,22 @@ and ``drag`` (from inside ``target`` to inside ``to``, another element of the st
 scenario may say which kinds of action its machine has (``"kinds": ["click", "type", "wait", "scroll"]``); one that
 does not has all of them. An action of a kind the machine lacks is answered with ``unsupported``.
 
+A scenario may play an app with more than one window and a menu bar. A state then names the window it shows
+(``"window": "export"``, and ``"kind": "dialog"`` for one that is a dialog), lists the app's windows in the order
+they are to be shown (``"windows": [{"id": "todo", "title": "Todo", "goto": "todo_home"}, {"id": "export",
+"title": "Export", "kind": "dialog"}]``: its own among them, and for every other one the state the machine is in
+once that window is looked at) and its menu bar (``"menus": ["Notes", "File", "Edit"]``). An id names one window
+throughout a scenario, with one title and one kind. Which window a state shows is the scenario's to say, so a
+dialog that takes the look is a state that shows it. Looking at another window needs no transition: it follows
+the ``goto`` of the listed window, and a window that is not listed is not found. A transition of kind ``menu``
+fires on exactly its ``path``, compared as the driver compares titles (trimmed, three periods as an ellipsis,
+then without regard to case); it has no target. What each menu holds may be listed for the whole scenario
+(``"menu_items": {"File": ["New Note", "Export as PDF…"], "File > Share": ["Mail"]}``): a path with a label that
+is not there then fails with what is there, as the desktop adapter's does; a path that is there and fits no
+transition is carried out and changes nothing. After either of the two the frame is used up, whatever it led
+to: the next action needs a new look. A scenario that declares no ``kinds`` has the six kinds of action that
+work on a screen, and ``window`` or ``menu`` when one of its states lists another window or a menu bar.
+
 The machine behaves like the real thing where the executor depends on it: every observation is a new frame, an
 action decided on an older frame is refused (``stale_frame``), an element reference of another frame is not found,
 and a paused machine refuses to act (``user_busy``). Whether the scenario's goal was reached (``goal_reached``) is
@@ -41,12 +57,13 @@ import os
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from alicization.harness.cua.actions import (action_point, drop_point, elements_at, find_element, number,
-                                             sendable)
+from alicization.harness.cua.actions import (action_point, drop_point, elements_at, find_element, not_there, number,
+                                             path_key, pick_title, sendable)
 from alicization.harness.cua.keys import KEYS, MODIFIERS, ordered
-from alicization.harness.cua.types import (ACTION_KINDS, MAX_IMAGE_BYTES, NOT_FOUND, SCROLL_DIRECTIONS, STALE_FRAME,
-                                           UNSUPPORTED, USER_BUSY, Action, ActionResult, ComputerPaused,
-                                           ComputerStatus, Element, Observation, Rect, frame_too_large)
+from alicization.harness.cua.types import (ACTION_KINDS, ALL_KINDS, MAX_IMAGE_BYTES, MAX_MENU_PATH, NOT_FOUND,
+                                           SCROLL_DIRECTIONS, STALE_FRAME, UNSUPPORTED, USER_BUSY, WINDOW_SORTS,
+                                           Action, ActionResult, ComputerPaused, ComputerStatus, Element,
+                                           Observation, Rect, Window, frame_too_large)
 
 SCENARIO_FILE = "scenario.json"
 LARGEST_SCREEN = 100_000   # pixels a side: beyond any display, and beyond what coordinates are computed for
@@ -64,6 +81,7 @@ class _Rule:
     key: str | None = None                        # of a key press, with exactly these modifiers
     modifiers: frozenset[str] = frozenset()
     to: str | None = None                         # the element a drag is let go in
+    path: tuple[str, ...] = ()                    # of a menu command, as two paths are told apart
 
 
 @dataclass(frozen=True)
@@ -77,6 +95,10 @@ class _State:
     title: str | None
     elements: tuple[tuple[str, Element], ...]     # (id in the scenario, element without its per-frame ref)
     rules: tuple[_Rule, ...]
+    window: str | None = None                     # the id of the window it shows, in a scenario with windows
+    windows: tuple[Window, ...] = ()              # the app's windows while it is shown, its own among them
+    leads: tuple[tuple[str, str], ...] = ()       # (id of another window, the state once it is looked at)
+    menus: tuple[str, ...] = ()                   # the titles of its menu bar
 
 
 @dataclass(frozen=True)
@@ -87,6 +109,7 @@ class Scenario:
     goal_states: tuple[str, ...]
     states: dict[str, _State] = field(default_factory=dict)
     kinds: tuple[str, ...] = ACTION_KINDS         # the kinds of action its machine has
+    menu_items: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = ()     # (a menu's path as told apart, what it holds)
 
 
 def _fail(name: str, why: str) -> ValueError:
@@ -118,14 +141,25 @@ def _read_image(name: str, sname: str, base_dir: str | None, image_name: Any) ->
 
 
 _ONLY = {"direction": "scroll", "key": "key", "modifiers": "key", "to": "drag",        # what only one kind of
-         "text_contains": "type", "submit": "type"}                                   # transition may name
+         "text_contains": "type", "submit": "type", "path": "menu"}                   # transition may name
+_RULE_KINDS = (*ACTION_KINDS, "menu")         # (looking at another window follows the list of windows)
 _FIELDS = frozenset({"action", "goto", "target", *_ONLY})                             # ... and all it may name
 
 
-def _rule(r: Any, ids: set[str], states: dict[str, Any], kinds: tuple[str, ...]) -> _Rule:
-    """One transition of a state, or a ValueError that says what is wrong with it."""
-    if not isinstance(r, dict) or r.get("action") not in ACTION_KINDS:
-        raise ValueError(f"a transition needs 'action' in {ACTION_KINDS}")
+def _labels(path: Any) -> tuple[str, ...] | None:
+    """A menu path a scenario wrote down, or None when it is not one."""
+    if (not isinstance(path, list) or not (2 <= len(path) <= MAX_MENU_PATH)
+            or any(not isinstance(label, str) or not label.strip() for label in path)):
+        return None
+    return tuple(path)
+
+
+def _rule(r: Any, ids: set[str], states: dict[str, Any], kinds: tuple[str, ...],
+          menus: tuple[str, ...] = ()) -> _Rule:
+    """One transition of a state, or a ValueError that says what is wrong with it. ``menus``: the state's menu
+    bar."""
+    if not isinstance(r, dict) or r.get("action") not in _RULE_KINDS:
+        raise ValueError(f"a transition needs 'action' in {_RULE_KINDS}")
     kind = r["action"]
     if kind not in kinds:
         raise ValueError(f"a transition of kind {kind!r}, which the scenario's 'kinds' leave out")
@@ -142,6 +176,16 @@ def _rule(r: Any, ids: set[str], states: dict[str, Any], kinds: tuple[str, ...])
         raise ValueError(f"transition target {target!r} is not an element of it")
     if target is not None and kind == "key":
         raise ValueError("a key has no target")
+    path: tuple[str, ...] = ()
+    if kind == "menu":
+        if target is not None:
+            raise ValueError("a menu command has no target")
+        labels = _labels(r.get("path"))
+        if labels is None:
+            raise ValueError(f"a transition of kind 'menu' needs 'path': a list of 2 to {MAX_MENU_PATH} labels")
+        if pick_title(menus, labels[0]) is None:
+            raise ValueError(f"the menu path starts with {labels[0]!r}, which is not one title of its 'menus'")
+        path = path_key(labels)
     direction, key, to = r.get("direction"), r.get("key"), r.get("to")
     if direction is not None and direction not in SCROLL_DIRECTIONS:
         raise ValueError(f"unknown direction {direction!r}: one of {SCROLL_DIRECTIONS}")
@@ -154,7 +198,61 @@ def _rule(r: Any, ids: set[str], states: dict[str, Any], kinds: tuple[str, ...])
         raise ValueError(f"'to' names {to!r}, which is not an element of it")
     contains = r.get("text_contains")
     return _Rule(kind, target, r["goto"], str(contains).lower() if contains else None,
-                 r["submit"] if isinstance(r.get("submit"), bool) else None, direction, key, frozenset(held), to)
+                 r["submit"] if isinstance(r.get("submit"), bool) else None, direction, key, frozenset(held), to,
+                 path)
+
+
+def _windows(name: str, sname: str, raw: dict[str, Any], states: dict[str, Any],
+             known: dict[str, tuple[str, str]]) -> tuple[str | None, tuple[Window, ...], tuple[tuple[str, str], ...]]:
+    """What a state says about windows: (the id of the one it shows, the app's windows, where each other one
+    leads). ``known``: every window id of the scenario so far, with its title and kind."""
+    where = f"state {sname!r}"
+    own, listed = raw.get("window"), raw.get("windows")
+    if own is None:
+        if listed is not None or raw.get("kind") is not None:
+            raise _fail(name, f"{where}: 'windows' and 'kind' belong to a state that names its 'window'")
+        return None, (), ()
+    if not isinstance(own, str) or not own:
+        raise _fail(name, f"{where}: 'window' must be the id of a window")
+    kind = raw.get("kind", "window")
+    title = raw.get("title") if isinstance(raw.get("title"), str) else ""
+    if listed is None:
+        listed = [{"id": own, "title": title, "kind": kind}]
+    if not isinstance(listed, list) or any(not isinstance(w, dict) for w in listed):
+        raise _fail(name, f"{where}: 'windows' must be a list of objects")
+    windows: list[Window] = []
+    leads: list[tuple[str, str]] = []
+    for w in listed:
+        wid = w.get("id")
+        if not isinstance(wid, str) or not wid or any(wid == seen.ref for seen in windows):
+            raise _fail(name, f"{where}: every window needs an 'id' of its own")
+        wtitle, wkind = w.get("title", title if wid == own else ""), w.get("kind", kind if wid == own else "window")
+        if not isinstance(wtitle, str) or wkind not in WINDOW_SORTS:
+            raise _fail(name, f"{where}: window {wid!r} needs a 'title' and a 'kind' out of {WINDOW_SORTS}")
+        if known.setdefault(wid, (wtitle, wkind)) != (wtitle, wkind):
+            raise _fail(name, f"{where}: window {wid!r} has another title or kind than elsewhere in the scenario")
+        goto = w.get("goto")
+        if wid == own:
+            if goto is not None:
+                raise _fail(name, f"{where}: its own window {wid!r} leads nowhere: no 'goto'")
+            if (wtitle, wkind) != (title, kind):
+                raise _fail(name, f"{where}: its own window {wid!r} is listed with another title or kind than its own")
+        elif not isinstance(goto, str) or goto not in states:
+            raise _fail(name, f"{where}: window {wid!r} leads to unknown state {goto!r}")
+        else:
+            leads.append((wid, goto))
+        windows.append(Window(wid, sendable(wtitle), wkind))
+    if all(w.ref != own for w in windows):
+        raise _fail(name, f"{where}: its own window {own!r} is not in its 'windows'")
+    return own, tuple(windows), tuple(leads)
+
+
+def _titles(name: str, where: str, raw: Any) -> tuple[str, ...]:
+    if raw is None:
+        return ()
+    if not isinstance(raw, list) or any(not isinstance(title, str) or not title.strip() for title in raw):
+        raise _fail(name, f"{where} must be a list of titles")
+    return tuple(sendable(title) for title in raw)
 
 
 def load_scenario(source: str | os.PathLike[str] | dict[str, Any], base_dir: str | None = None) -> Scenario:
@@ -188,10 +286,22 @@ def load_scenario(source: str | os.PathLike[str] | dict[str, Any], base_dir: str
     for g in goals:
         if not isinstance(g, str) or g not in raw_states:
             raise _fail(name, f"goal state {g!r} does not exist")
-    kinds = data.get("kinds", list(ACTION_KINDS))
-    if not isinstance(kinds, list) or any(not isinstance(k, str) or k not in ACTION_KINDS for k in kinds):
-        raise _fail(name, f"'kinds' must be a list out of {ACTION_KINDS}, got {kinds!r}")
-    kinds = tuple(k for k in ACTION_KINDS if k in kinds)
+    # The six kinds that work on a screen unless the scenario says otherwise, and the two of an app with windows
+    # where a state speaks of a window or of a menu bar.
+    said = [raw for raw in raw_states.values() if isinstance(raw, dict)]
+    others = any(isinstance(raw.get("windows"), list) and len(raw["windows"]) > 1 for raw in said)
+    usual = [*ACTION_KINDS, *(["window"] if others else []),
+             *(["menu"] if any(raw.get("menus") for raw in said) else [])]
+    kinds = data.get("kinds", usual)
+    if not isinstance(kinds, list) or any(not isinstance(k, str) or k not in ALL_KINDS for k in kinds):
+        raise _fail(name, f"'kinds' must be a list out of {ALL_KINDS}, got {kinds!r}")
+    kinds = tuple(k for k in ALL_KINDS if k in kinds)
+    raw_items = data.get("menu_items") or {}
+    if not isinstance(raw_items, dict):
+        raise _fail(name, "'menu_items' must be an object: the path of a menu, and the titles it holds")
+    menu_items = tuple((path_key(under.split(" > ")), _titles(name, f"'menu_items' of {under!r}", held))
+                       for under, held in raw_items.items())
+    known_windows: dict[str, tuple[str, str]] = {}
 
     states: dict[str, _State] = {}
     for sname, raw in raw_states.items():
@@ -230,15 +340,17 @@ def load_scenario(source: str | os.PathLike[str] | dict[str, Any], base_dir: str
         too_large = frame_too_large(image, [el for _, el in elements])
         if too_large:
             raise _fail(name, f"state {sname!r} has {too_large}")
+        menus = _titles(name, f"state {sname!r}: 'menus'", raw.get("menus"))
+        own, windows, leads = _windows(name, sname, raw, raw_states, known_windows)
         rules: list[_Rule] = []
         for r in raw.get("on") or []:
             try:
-                rules.append(_rule(r, ids, raw_states, kinds))
+                rules.append(_rule(r, ids, raw_states, kinds, menus))
             except ValueError as wrong:
                 raise _fail(name, f"state {sname!r}: {wrong}") from None
         states[sname] = _State(sname, image, mime, width, height, raw.get("app"), raw.get("title"),
-                               tuple(elements), tuple(rules))
-    return Scenario(name, str(data.get("task") or ""), start, tuple(goals), states, kinds)
+                               tuple(elements), tuple(rules), own, windows, leads, menus)
+    return Scenario(name, str(data.get("task") or ""), start, tuple(goals), states, kinds, menu_items)
 
 
 class ReplayComputer:
@@ -291,7 +403,8 @@ class ReplayComputer:
         self._frame_ids = {f"{frame_id}:{eid}": eid for eid, _ in st.elements}
         elements = tuple(replace(el, ref=f"{frame_id}:{eid}") for eid, el in st.elements)
         self._frame_state = self.state
-        self._frame = Observation(frame_id, st.image, st.mime, st.width, st.height, elements, st.app, st.title)
+        self._frame = Observation(frame_id, st.image, st.mime, st.width, st.height, elements, st.app, st.title,
+                                  st.window, st.windows, st.menus)
         return self._frame
 
     async def act(self, actions: list[Action], frame_id: str) -> list[ActionResult]:
@@ -305,10 +418,12 @@ class ReplayComputer:
             return ActionResult(False, USER_BUSY, "the user is using the computer")
         if frame is None or frame_id != frame.frame_id or self.state != self._frame_state:
             return ActionResult(False, STALE_FRAME, "the screen is no longer the one this frame showed")
-        if action.kind not in ACTION_KINDS:
+        if action.kind not in ALL_KINDS:
             return ActionResult(False, UNSUPPORTED, f"unknown action {action.kind!r}")
         if action.kind not in self.kinds:
             return ActionResult(False, UNSUPPORTED, f"this machine has no action of kind {action.kind!r}")
+        if action.kind in ("window", "menu"):
+            return self._beyond(action)
         if any(ref is not None and find_element(frame.elements, ref) is None
                for ref in (action.element, action.to_element)):
             return ActionResult(False, NOT_FOUND, "the element does not belong to this frame")
@@ -331,6 +446,33 @@ class ReplayComputer:
         elif action.kind == "drag":
             done["drop"] = self._id_at(action.to_element, drop)
         self.executed.append(done)
+        return ActionResult(True)
+
+    def _beyond(self, action: Action) -> ActionResult:
+        """A look at another window, or a menu command: what is not an action on the screen that is shown."""
+        st, before = self.scenario.states[self.state], self.state
+        if action.kind == "window":
+            goto = dict(st.leads).get(action.window) if action.window != st.window else self.state
+            if goto is None:
+                return ActionResult(False, NOT_FOUND, "that window is no longer open")
+            done: dict[str, Any] = {"kind": "window", "window": action.window}
+        else:
+            path = action.path
+            if len(path) < 2 or pick_title(st.menus, path[0]) is None:
+                return ActionResult(False, NOT_FOUND, not_there(path[0] if path else "", (), st.menus))
+            goto = next((r.goto for r in st.rules if r.action == "menu" and r.path == path_key(path)), None)
+            held = dict(self.scenario.menu_items)
+            for depth in range(1, len(path)) if goto is None else ():
+                there = held.get(path_key(path[:depth]))          # (a menu the scenario says nothing of holds
+                if there is None or pick_title(there, path[depth]) is None:      # nothing that can be chosen)
+                    return ActionResult(False, NOT_FOUND, not_there(path[depth], path[:depth], there or ()))
+            goto = self.state if goto is None else goto
+            done = {"kind": "menu", "path": list(path)}
+        self.state = goto
+        if goto != before:
+            self.visited.append(goto)
+        self._frame = None                            # used up: what it showed is no longer what is there
+        self.executed.append({**done, "target": None, "from": before, "to": goto})
         return ActionResult(True)
 
     def _id_at(self, ref: str | None, point: tuple[float, float] | None) -> str | None:

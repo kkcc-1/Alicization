@@ -32,7 +32,9 @@ from alicization.harness.backends.types import BackendAdaptor, PermissionDetails
 from alicization.harness.cua import NAME, RunnerSettings
 from alicization.harness.cua.__main__ import EXPECT_DONE
 from alicization.harness.cua.__main__ import main as cli_main
-from alicization.harness.cua.actions import index_elements, offered, parse_decision, tool_specs
+from alicization.harness.cua import keys as keys_module
+from alicization.harness.cua.actions import (describe_frame, describe_windows, index_elements, index_windows,
+                                             not_there, offered, parse_decision, path_key, pick_title, tool_specs)
 from alicization.harness.cua import runner as runner_module
 from alicization.harness.cua.model import (COORD_RULES, EXPECT_RULE, RULES, VERIFY_RULES, CuaModel, ModelError,
                                            Profile, cached_tokens, rules)
@@ -40,9 +42,10 @@ from alicization.harness.cua.replay import ReplayComputer, load_scenario
 from alicization.harness.cua.risk import COMMIT, NAVIGATE, OBSERVE, REFUSED, REJECTED, classify
 from alicization.harness.cua.runner import (CuaRunnerBackend, _asked, _key, _plain, _reaim, _same_screen,
                                             _same_target, _Typed)
-from alicization.harness.cua.types import (ACTION_KINDS, BASE_KINDS, NOT_FOUND, STALE_FRAME, UNSUPPORTED, USER_BUSY,
-                                           Action, ActionResult, Computer, ComputerError, ComputerPaused,
-                                           ComputerStatus, Element, Observation, Rect, kinds_of, promises_pause)
+from alicization.harness.cua.types import (ACTION_KINDS, ALL_KINDS, BASE_KINDS, NOT_FOUND, STALE_FRAME, UNSUPPORTED,
+                                           USER_BUSY, Action, ActionResult, Computer, ComputerError, ComputerPaused,
+                                           ComputerStatus, Element, Observation, Rect, Window, frame_faulty,
+                                           kinds_of, promises_pause)
 from alicization.harness.llm import ChatClient
 
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "cua")
@@ -4084,6 +4087,622 @@ class SwitchCommandTests(unittest.TestCase):
                     mock.patch("alicization.harness.cua.__main__.aclose_pooled_clients", closing):
                 code = cli_main([*flags, "--out", os.path.join(tmp, "trace.json")], transport=transport)
             self.assertEqual((code, closing.await_count), (1, closed))
+
+# ---------------------------------------------------------------- more than one window, and the menu bar
+# Requests and traces of two scripted runs at the commit before there were windows: the first 16 characters of the
+# SHA-256 of all request bodies of a run, and of its trace, as JSON with sorted keys, with the clock held still.
+PINNED = {"settings_dark_mode": ("6825e76edcfc3eb3", "cd27014c0073c7c7"),
+          "feedback_send": ("ef7cc9a90dbd6905", "86232ea1919cda28")}
+BAR = ["Notes", "File", "Edit", "View", "Window", "Help"]
+
+
+def desk() -> dict[str, Any]:
+    """An app with two note windows and a dialog that opens as its own window::
+
+        todo --look at "Groceries"--> groceries --File > Export as PDF…--> export (a dialog)
+        export --type a name--> named --click Save--> exported (the goal: "Groceries" again)
+
+    ``twin`` looks like ``todo`` in everything and is another window."""
+    note = [{"id": "line", "role": "text", "name": "Buy stamps", "rect": [40, 80, 300, 30]},
+            {"id": "delete", "role": "button", "name": "Delete", "rect": [40, 140, 100, 40]}]
+    sheet = [{"id": "name", "role": "text field", "name": "Save As", "rect": [40, 60, 300, 30]},
+             {"id": "save", "role": "button", "name": "Save", "rect": [260, 120, 80, 36]},
+             {"id": "cancel", "role": "button", "name": "Cancel", "rect": [160, 120, 80, 36]}]
+    todo, groceries = {"id": "todo", "title": "Todo"}, {"id": "groceries", "title": "Groceries"}
+    export = {"id": "export", "title": "Export", "kind": "dialog"}
+    app = {**SCREEN, "app": "Notes"}
+    return {"name": "desk", "task": "Export the groceries as list.pdf.", "start": "todo", "goal_states": ["exported"],
+            "menu_items": {"File": ["New Note", "Export as PDF…", "Close"], "Edit": ["Undo", "Paste"],
+                           "View": ["Show Sidebar"]},
+            "states": {
+                "todo": {**app, "title": "Todo", "window": "todo", "menus": BAR, "elements": note,
+                         "windows": [todo, {**groceries, "goto": "groceries"}],
+                         "on": [{"action": "click", "target": "delete", "goto": "todo"}]},
+                "twin": {**app, "title": "Todo", "window": "todo2", "menus": BAR, "elements": note,
+                         "windows": [{"id": "todo2", "title": "Todo"}, {**groceries, "goto": "groceries"}]},
+                "groceries": {**app, "title": "Groceries", "window": "groceries", "menus": BAR,
+                              "elements": [{"id": "milk", "role": "text", "name": "Milk", "rect": [40, 80, 300, 30]}],
+                              "windows": [{**todo, "goto": "todo"}, groceries],
+                              "on": [{"action": "menu", "path": ["File", "Export as PDF..."], "goto": "export"}]},
+                "export": {"width": 400, "height": 200, "app": "Notes", "title": "Export", "window": "export",
+                           "kind": "dialog", "elements": sheet,
+                           "windows": [{**todo, "goto": "todo"}, {**groceries, "goto": "groceries"}, export],
+                           "on": [{"action": "type", "target": "name", "text_contains": "list", "goto": "named"},
+                                  {"action": "click", "target": "cancel", "goto": "groceries"}]},
+                "named": {"width": 400, "height": 200, "app": "Notes", "title": "Export", "window": "export",
+                          "kind": "dialog", "elements": sheet,
+                          "windows": [{**todo, "goto": "todo"}, {**groceries, "goto": "groceries"}, export],
+                          "on": [{"action": "click", "target": "save", "goto": "exported"}]},
+                "exported": {**app, "title": "Groceries", "window": "groceries", "menus": BAR,
+                             "elements": [{"id": "ok", "role": "text", "name": "Exported list.pdf from Groceries",
+                                           "rect": [40, 80, 400, 30]}],
+                             "windows": [{**todo, "goto": "todo"}, groceries]},
+            }}
+
+
+TO_GROCERIES = call("switch_window", window="w2", note="the groceries")
+TO_TODO = call("switch_window", window="w1", note="back")
+EXPORT = call("choose_menu", path=["File", "Export as PDF…"], note="export it")
+NAME_IT = call("type_text", element="e1", text="list", note="name the file")
+SAVE_IT = call("click", element="e2", note="save")
+DESK_WALK = [TO_GROCERIES, EXPORT, NAME_IT, SAVE_IT]
+
+
+def digest(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()[:16]
+
+
+async def walk(steps: list[Any], machine: ReplayComputer | None = None, answer: Any = "allow",
+               **settings: Any) -> tuple[Script, ReplayComputer, list[Any], list[dict[str, Any]]]:
+    """A turn on the desk with a trace: the script, the machine, the events and the trace."""
+    script = Script(steps, [YES])
+    backend, machine = make(script, machine or ReplayComputer(desk()), settings=settings or None)
+    backend.trace = []
+    _, events = await turn(backend, text="Export the groceries as list.pdf.", answer=answer)
+    await backend.close()
+    return script, machine, events, backend.trace
+
+
+async def frame_of(state: str) -> Observation:
+    machine = ReplayComputer(desk())
+    machine.goto(state)
+    return await machine.observe()
+
+
+class WindowFrameTests(unittest.IsolatedAsyncioTestCase):
+    """A frame says which window it shows, and a machine that says nothing of windows is asked as it was."""
+
+    async def test_a_machine_without_windows_is_asked_and_recorded_as_before(self):
+        for name, pinned in PINNED.items():
+            clock = Clock()
+            script = Script([*WALKS[name], DONE], [YES])
+            with mock.patch.object(runner_module, "time", clock), mock.patch.object(time, "perf_counter", lambda: 0.0):
+                backend, machine = make(script, ReplayComputer(os.path.join(FIXTURES, name)))
+                backend._sleep = clock.sleep
+                backend.trace = []
+                _, events = await turn(backend, text=machine.scenario.task, answer="allow")
+                await backend.close()
+            self.assertEqual((events[-1].type, machine.goal_reached), ("turn_complete", True), name)
+            self.assertEqual((digest(script.bodies), digest(backend.trace)), pinned, name)
+            self.assertEqual(list(machine.scenario.kinds), list(ACTION_KINDS), name)
+            sent = json.dumps(script.bodies)
+            for absent in ("Windows of the app", "Menu bar:", "switch_window", "choose_menu", "one window of the app"):
+                self.assertNotIn(absent, sent, name)
+            self.assertFalse({"window", "window_kind", "windows", "window_changed"} & {k for step in backend.trace
+                                                                                       for k in step}, name)
+
+    def test_what_a_frame_says_when_nothing_is_said(self):
+        obs = Observation("f1", b"", "image/png", 10, 10)
+        self.assertEqual((obs.window, obs.windows, obs.menus, obs.more_windows), (None, (), (), 0))
+        self.assertEqual(Window("a"), Window("a", "", "window"))
+        self.assertEqual((describe_frame(obs), index_windows(obs), frame_faulty(obs)), ("", {}, None))
+        self.assertEqual(ALL_KINDS[:6], ACTION_KINDS)
+
+    def test_what_a_machine_may_not_say_about_windows(self):
+        def obs(**said: Any) -> Observation:
+            return Observation("f1", b"", "image/png", 10, 10, **said)
+
+        two = (Window("a", "A"), Window("b", "B", "dialog"))
+        self.assertIsNone(frame_faulty(obs(window="a", windows=two, more_windows=3)))
+        for wrong in ({"window": "c", "windows": two}, {"window": None, "windows": two}, {"window": "a"},
+                      {"window": "a", "windows": (two[0], two[0])}, {"window": "a", "windows": (Window(""), two[0])},
+                      {"window": "a", "windows": (two[0], Window("b", "B", "menu"))},
+                      {"window": "a", "windows": two, "more_windows": -1},
+                      {"window": "a", "windows": two, "more_windows": True}):
+            self.assertIsInstance(frame_faulty(obs(**wrong)), str, wrong)
+
+    async def test_the_model_is_shown_the_windows_and_told_when_the_one_shown_is_another(self):
+        script, machine, events, _ = await walk([TO_GROCERIES, call("wait", seconds=0, note="look"), DONE])
+        first, second, third = (script.text_of(i) for i in range(3))
+        self.assertIn('Windows of the app:\nw1 window "Todo" [shown in the screenshot]\nw2 window "Groceries"\n'
+                      'Menu bar: "Notes", "File", "Edit", "View", "Window", "Help"\n', first)
+        self.assertNotIn("has changed", first)
+        self.assertIn('w2 window "Groceries" [shown in the screenshot]', second)
+        self.assertIn('The window shown has changed: it was the window "Todo", it is now the window "Groceries".',
+                      second)
+        self.assertNotIn("has changed", third)       # the same window as at the model's last decision
+        # the check is told which window its screenshot is of
+        check = script.bodies[-1]["messages"][-1]["content"][0]["text"]
+        self.assertIn('The screenshot is of one window of the app.\nWindows of the app:\nw1 window "Todo"\n'
+                      'w2 window "Groceries" [shown in the screenshot]', check)
+
+    async def test_a_dialog_that_takes_the_look_is_said_to_be_one(self):
+        script, _, _, trace = await walk([TO_GROCERIES, EXPORT, call("fail", reason="enough")])
+        self.assertIn('it was the window "Groceries", it is now the window "Export" (a dialog).', script.text_of(2))
+        self.assertIn('w3 dialog "Export" [shown in the screenshot]', script.text_of(2))
+        self.assertNotIn("Menu bar", script.text_of(2))            # a dialog has none
+
+    def test_windows_that_read_alike_are_told_apart(self):
+        long = "A very long title " * 10
+        same = tuple(Window(ref, title) for ref, title in (("a", "Untitled"), ("b", long + "one"), ("c", "Untitled"),
+                                                            ("d", long + "two")))
+        obs = Observation("f1", b"", "image/png", 10, 10, window="c", windows=same)
+        lines = describe_windows(index_windows(obs), obs).split("\n")
+        self.assertEqual(lines[0], 'w1 window "Untitled" (the 1st of 2 with that title)')
+        self.assertEqual(lines[2], 'w3 window "Untitled" (the 2nd of 2 with that title) [shown in the screenshot]')
+        # two titles that differ only beyond what is shown read the same, and are told apart as well
+        self.assertTrue(lines[1].endswith("(the 1st of 2 with that title)") and lines[3].endswith("(the 2nd of 2 "
+                                                                                                  "with that title)"))
+        self.assertNotIn(long + "one", lines[1])
+
+    def test_more_windows_and_menus_than_are_shown(self):
+        many = tuple(Window(f"r{i}", f"Note {i}") for i in range(1, 26))
+        obs = Observation("f1", b"", "image/png", 10, 10, window="r23", windows=many, more_windows=3,
+                          menus=tuple(f"Menu {i}" for i in range(1, 36)))
+        index = index_windows(obs)
+        self.assertEqual((len(index), index["w20"].ref, index["w19"].ref), (20, "r23", "r19"))
+        said = describe_frame(obs)
+        self.assertIn("(8 more windows are not listed)", said)       # five beyond the bound, three the machine left out
+        self.assertIn('w20 window "Note 23" [shown in the screenshot]', said)
+        self.assertEqual((said.count('"Menu '), '"Menu 30"' in said, '"Menu 31"' in said), (30, True, False))
+
+    async def test_a_frame_that_shows_a_window_it_does_not_list_ends_the_turn(self):
+        class Lost(ReplayComputer):
+            async def observe(self) -> Observation:
+                return dataclasses.replace(await super().observe(), window="nowhere")
+
+        script, _, events, _ = await walk([TO_GROCERIES], Lost(desk()))
+        self.assertEqual((events[-1].type, script.bodies), ("turn_error", []))
+        self.assertIn("a window that is not in its list of windows", events[-1].error)
+
+
+class SwitchWindowTests(unittest.IsolatedAsyncioTestCase):
+    """Looking at another window: one decision, no question, nothing done on the desktop."""
+
+    async def test_the_functions_follow_the_machine_and_stay_the_same_for_a_run(self):
+        self.assertEqual(offered(("click", "window")), ["click", "switch_window", "done", "fail"])
+        self.assertEqual(offered(ALL_KINDS)[6:8], ["switch_window", "choose_menu"])
+        script, machine, _, _ = await walk([TO_GROCERIES, EXPORT, call("fail", reason="enough")])
+        self.assertEqual(list(machine.scenario.kinds), list(ALL_KINDS))
+        every = [functions(body) for body in script.bodies]
+        self.assertEqual(every[0][6:8], ["switch_window", "choose_menu"])
+        self.assertTrue(all(names == every[0] for names in every))   # also on the dialog, which has no menu bar
+        told = script.bodies[0]["messages"][0]["content"]
+        self.assertTrue(all(body["messages"][0]["content"] == told for body in script.bodies))
+        self.assertIn("`switch_window` looks at another listed window", told)
+        self.assertIn("`choose_menu` chooses a command of the menu bar", told)
+        only_windows = rules("norm1000", (*ACTION_KINDS, "window"))
+        self.assertEqual(("switch_window" in only_windows, "choose_menu" in only_windows), (True, False))
+        self.assertEqual(rules("pixel", ACTION_KINDS).count("window"), 0)
+
+    async def test_a_look_at_another_window_is_carried_out_without_a_question(self):
+        script, machine, events, trace = await walk([TO_GROCERIES, call("fail", reason="enough")])
+        self.assertNotIn("permission_request", types(events))
+        self.assertEqual(machine.executed, [{"kind": "window", "window": "groceries", "target": None,
+                                             "from": "todo", "to": "groceries"}])
+        self.assertIn('1. look at the window "Groceries" (the groceries) -> ok', script.text_of(1))
+        self.assertEqual({k: trace[0][k] for k in ("kind", "to", "risk", "result", "window", "window_kind", "windows")},
+                         {"kind": "window", "to": "Groceries", "risk": NAVIGATE, "result": "ok", "window": "todo",
+                          "window_kind": "window", "windows": 2})
+        self.assertNotIn("window_changed", trace[0])
+        self.assertEqual((trace[1]["window"], trace[1]["window_changed"]), ("groceries", True))
+
+    async def test_what_tells_two_actions_apart_takes_the_window_in(self):
+        todo, twin = await frame_of("todo"), await frame_of("twin")
+        click = Action("click", element=todo.elements[1].ref)
+        other = Action("click", element=twin.elements[1].ref)
+        self.assertNotEqual(_key(click, todo.elements[1], None, todo.window),
+                            _key(other, twin.elements[1], None, twin.window))
+        self.assertEqual(_key(click, todo.elements[1]), _key(other, twin.elements[1]))       # one screen: as before
+        look = Action("window", window="groceries")
+        self.assertEqual(_key(look, None, None, "todo"), _key(Action("window", window="groceries"), None, None, "todo"))
+        self.assertNotEqual(_key(look, None, None, "todo"), _key(Action("window", window="todo2"), None, None, "todo"))
+        self.assertEqual(classify(look, todo.elements, "normal", ALL_KINDS).cls, NAVIGATE)
+        self.assertEqual(classify(look, todo.elements, "normal", ACTION_KINDS).cls, REJECTED)   # not that machine's
+        for action in (look, Action("menu", path=("File", "Close"))):
+            self.assertFalse(runner_module._by_point(action))
+
+    async def test_back_and_forth_between_two_windows_is_one_step_tried_again(self):
+        script, machine, events, trace = await walk([TO_GROCERIES, TO_TODO, TO_GROCERIES, TO_TODO, TO_GROCERIES])
+        self.assertEqual((events[-1].type, trace[-1]["result"]), ("turn_error", "stuck"))
+        self.assertIn("stuck: the look went between the same two windows 5 times", events[-1].error)
+        self.assertEqual(len(machine.executed), 4)                   # the fifth was not carried out
+        hint = "(the look has gone back and forth between the same two windows and nothing was done in between"
+        self.assertNotIn(hint, script.text_of(2))                    # there and back, to read something: fine
+        self.assertIn(hint, script.text_of(3))                       # the third time in a row, the model is told
+        self.assertNotIn("the screen has not changed", script.text_of(4))
+        # with something done in between it is never the same step
+        script, _, events, _ = await walk([TO_GROCERIES, TO_TODO, call("click", element="e2", note="tidy"),
+                                           TO_GROCERIES, TO_TODO, call("click", element="e2", note="tidy"),
+                                           TO_GROCERIES, TO_TODO, call("fail", reason="enough")])
+        self.assertEqual(events[-1].error, "enough")
+        self.assertNotIn(hint, script.text_of(8))
+
+    async def test_a_window_that_has_closed_is_not_found_and_the_run_goes_on(self):
+        machine = ReplayComputer(desk())
+        machine.inject(NOT_FOUND)
+        script, machine, events, trace = await walk([TO_GROCERIES, call("fail", reason="enough")], machine)
+        self.assertEqual((trace[0]["result"], events[-1].error, machine.executed), (NOT_FOUND, "enough", []))
+        await machine.observe()
+        gone = await machine.act([Action("window", window="closed")], machine._frame.frame_id)
+        self.assertEqual((gone[0].ok, gone[0].code, gone[0].message), (False, NOT_FOUND, "that window is no longer open"))
+
+    async def test_what_is_no_look_at_another_window(self):
+        todo = await frame_of("todo")
+        index = index_elements(todo, 50)
+
+        def parsed(expect: bool = False, **args: Any) -> Any:
+            return parse_decision([call("switch_window", **args)], todo, index, "pixel", ALL_KINDS, expect)
+
+        self.assertEqual(parsed(window="w2", note="go").action, Action("window", window="groceries"))
+        self.assertEqual(parsed(window=" w2 ").note, 'look at the window "Groceries"')
+        for wrong in ({"window": "w9"}, {"window": "w1"}, {}, {"window": 2}, {"window": "groceries"},
+                      {"window": "w2", "risk": "commit"}, {"window": "w2", "progress": "half"},
+                      {"window": "w2", "element": "e1"}):
+            self.assertEqual(parsed(**wrong, note="go").kind, "invalid", wrong)
+        self.assertEqual(parsed(True, window="w2", note="go", expect_done="Done.").kind, "invalid")
+        self.assertIn("is the one the screenshot shows", parsed(window="w1").text)
+        # a machine without windows has no such function, and one window has no other to look at
+        plain = Observation("f1", b"", "image/png", 10, 10)
+        self.assertIn("unknown tool", parse_decision([call("switch_window", window="w2")], plain, {}, "pixel",
+                                                     ACTION_KINDS).text)
+        alone = dataclasses.replace(todo, windows=todo.windows[:1])
+        self.assertIn("lists no other window", parse_decision([call("switch_window", window="w2")], alone, index,
+                                                               "pixel", ALL_KINDS).text)
+
+
+class MenuTests(unittest.IsolatedAsyncioTestCase):
+    """A command of the menu bar: chosen by its path, asked about every time."""
+
+    def test_the_gate_asks_about_every_menu_command_and_never_uses_the_clipboard(self):
+        def verdict(*path: str, declared: str = "normal") -> str:
+            return classify(Action("menu", path=path), (), declared, ALL_KINDS).cls
+
+        for path in (("File", "Export as PDF…"), ("File", "Open..."), ("View", "Show Sidebar"), ("File", "Duplicate"),
+                     ("Help", "Send Feedback…"), ("Window", "Bring All to Front"), ("Go", "Back"), ("File", "Quit")):
+            self.assertEqual((verdict(*path), verdict(*path, declared="commit")), (COMMIT, COMMIT), path)
+        for path in (("Apple", "Restart…"), (" apple ", "About This Mac"), ("\uf8ff", "Sleep")):
+            self.assertEqual(verdict(*path), REJECTED, path)
+        self.assertIn("whole computer", classify(Action("menu", path=("Apple", "Sleep")), (), "normal", ALL_KINDS).reason)
+        for path in (("Edit", "Paste"), ("Edit", "Paste and Match Style"), ("Edit", "Copy"), ("Edit", "Cut"),
+                     ("Edit", "Copy Link"), ("编辑", "粘贴"), ("編輯", "拷貝"), ("編集", "ペースト"),
+                     ("Share", "Copy", "As Text")):
+            self.assertEqual(verdict(*path), REJECTED, path)
+        for path in (("File", "Copyright Notice"), ("Edit", "Shortcuts…"), ("Format", "Uppercut")):
+            self.assertEqual(verdict(*path), COMMIT, path)           # (a word that only holds "copy" or "cut")
+        self.assertEqual(classify(Action("menu", path=("File", "Close")), (), "normal", ACTION_KINDS).cls, REJECTED)
+        self.assertEqual(classify(Action("menu"), (), "normal", ALL_KINDS).cls, REJECTED)       # no path at all
+
+    def test_a_row_of_an_open_menu_is_judged_like_a_menu_command(self):
+        rows = (Element("m1", "AXMenuItem", "Paste", Rect(0, 0, 90, 20)),
+                Element("m2", "menu item", "Dark", Rect(0, 20, 90, 20)),
+                Element("m3", "AXMenuBarItem", "File", Rect(0, 40, 90, 20)),
+                Element("m4", "menuitemcheckbox", "复制链接", Rect(0, 60, 90, 20)),
+                Element("b1", "AXButton", "Copy", Rect(0, 80, 90, 20)),
+                Element("b2", "AXPopUpButton", "Appearance menu items", Rect(0, 100, 90, 20)))
+        by_ref = [classify(Action("click", element=el.ref), rows).cls for el in rows]
+        self.assertEqual(by_ref, [REJECTED, COMMIT, COMMIT, REJECTED, NAVIGATE, NAVIGATE])
+        by_point = [classify(Action("click", point=el.rect.center), rows).cls for el in rows]
+        self.assertEqual(by_point, by_ref)
+        self.assertEqual(classify(Action("click", element="m2"), rows).target.name, "Dark")
+
+    def test_no_commit_word_and_no_key_was_added(self):
+        for name in ("Save", "Close", "Export", "Sign in", "Start at login", "Print", "Discard", "Rename"):
+            button = (Element("b", "button", name, Rect(0, 0, 90, 20)),)
+            self.assertEqual(classify(Action("click", element="b"), button).cls, NAVIGATE, name)
+        table = sorted((key, sorted(held), cls) for (key, held), cls in keys_module._TABLE.items())
+        self.assertEqual((len(table), digest(table)), (44, "b120e247cf43b104"))
+
+    async def test_a_menu_command_is_asked_about_and_nothing_is_sent_without_a_yes(self):
+        asked: list[str] = []
+
+        def answer(word: str) -> Any:
+            return lambda ev: asked.append(ev.title) or word
+
+        script, machine, events, trace = await walk([TO_GROCERIES, EXPORT], answer=answer("deny"))
+        self.assertEqual(asked, ['Choose File > Export as PDF… from the menu bar of "Notes"'])
+        self.assertEqual((events[-1].type, [done["kind"] for done in machine.executed]), ("turn_error", ["window"]))
+        self.assertIn("the user did not allow", events[-1].error)
+        self.assertEqual((trace[-1]["kind"], trace[-1]["risk"], trace[-1]["result"]), ("menu", COMMIT, "not_approved"))
+        script, machine, events, trace = await walk([TO_GROCERIES, EXPORT, call("fail", reason="enough")],
+                                                    answer=answer("allow"))
+        self.assertEqual(machine.executed[-1], {"kind": "menu", "path": ["File", "Export as PDF…"], "target": None,
+                                                "from": "groceries", "to": "export"})
+        self.assertIn('2. choose "File > Export as PDF…" from the menu bar (export it) -> ok', script.text_of(2))
+        self.assertEqual((trace[1]["path"], trace[1]["target"], trace[1]["looks"]), (["File", "Export as PDF…"], None, 2))
+
+    async def test_the_fixture_of_this_module_is_solved_and_not_without_a_yes(self):
+        script, machine, events, trace = await walk([*DESK_WALK, DONE])
+        self.assertEqual((events[-1].type, machine.goal_reached, machine.visited),
+                         ("turn_complete", True, ["todo", "groceries", "export", "named", "exported"]))
+        self.assertEqual([step["kind"] for step in trace], ["window", "menu", "type", "click", "done"])
+        self.assertEqual([step.get("window") for step in trace], ["todo", "groceries", "export", "export", "groceries"])
+        self.assertEqual([step.get("window_changed", False) for step in trace], [False, True, True, False, True])
+        self.assertEqual(trace[2]["window_kind"], "dialog")
+        _, machine, events, _ = await walk([*DESK_WALK, DONE], answer="deny")
+        self.assertEqual((events[-1].type, machine.goal_reached), ("turn_error", False))
+
+    async def test_a_label_that_is_not_there_is_answered_with_what_is_there(self):
+        wrong = call("choose_menu", path=["File", "Exprt"], note="export it")
+        script, machine, events, trace = await walk([wrong, call("fail", reason="enough")])
+        self.assertEqual((trace[0]["result"], machine.executed), (NOT_FOUND, []))
+        self.assertIn('"Exprt" is not under "File". There: "New Note", "Export as PDF…", "Close")', script.text_of(1))
+        self.assertEqual(trace[0]["effect"], '"Exprt" is not under "File". There: "New Note", "Export as PDF…", "Close"')
+        # what is said is bounded: twenty titles, none that is long, quoted or not printable, and 800 characters
+        said = not_there("X", ("File", "Open Recent"), [f"Report {i}" for i in range(30)] + ['say "hi"', "a\u0007b",
+                                                                                               "long " * 13, " "])
+        self.assertEqual((said.count('"Report '), '"Report 19"' in said, '"Report 20"' in said), (20, True, False))
+        self.assertTrue(said.startswith('"X" is not under "File > Open Recent". There: "Report 0", '))
+        self.assertEqual(not_there("X", (), ()), '"X" is not in the menu bar')
+        self.assertLessEqual(len(_plain(not_there("X", ("File",), ["t" * 60] * 20), [], runner_module.MENU_CHARS)), 800)
+        typed = [_Typed.of("hunter2 is my password")]
+        self.assertNotIn("hunter2", _plain(not_there("X", ("File",), ["hunter2 is my password"]), typed,
+                                           runner_module.MENU_CHARS))
+
+    async def test_a_path_is_told_apart_as_titles_are_compared(self):
+        self.assertEqual(path_key(["File", "Export as PDF..."]), path_key([" file ", "export as pdf…"]))
+        self.assertNotEqual(path_key(["File", "Export"]), path_key(["File", "Export As"]))
+        one, other = Action("menu", path=("File", "Export as PDF…")), Action("menu", path=("file", "export as PDF..."))
+        self.assertEqual(_key(one, None, None, "a"), _key(other, None, None, "a"))
+        self.assertNotEqual(_key(one, None, None, "a"), _key(Action("menu", path=("File", "Close")), None, None, "a"))
+        self.assertEqual((pick_title(BAR, "file"), pick_title(BAR, " File "), pick_title(BAR, "Fil")), (1, 1, None))
+        # exactly first; more than one that fits is no answer, whichever comes first in the list
+        self.assertEqual((pick_title(["Open…", "open..."], "Open..."), pick_title(["Open…", "Open..."], "Open..."),
+                          pick_title(["File", "file"], "FILE"), pick_title(["File", "file"], "file")),
+                         (0, None, None, 1))
+
+    async def test_what_is_no_menu_command(self):
+        groceries, dialog = await frame_of("groceries"), await frame_of("export")
+
+        def parsed(obs: Observation = groceries, expect: bool = False, **args: Any) -> Any:
+            return parse_decision([call("choose_menu", **args)], obs, index_elements(obs, 50), "pixel", ALL_KINDS,
+                                  expect)
+
+        fine = parsed(path=["file", " Export as PDF… "], note="export")
+        self.assertEqual(fine.action, Action("menu", path=("File", "Export as PDF…")))   # the bar's own title
+        self.assertEqual(parsed(expect=True, path=["File", "Close"], note="n", expect_done="Closed.").expect,
+                         "Closed.")
+        self.assertEqual(parsed(path=["File", "Close"], note="n", expect_done="Closed.").kind, "invalid")
+        self.assertEqual(parsed(path=["File", "Close"]).note, 'choose "File > Close" from the menu bar')
+        for wrong in ("File", ["File"], ["File"] * 9, ["File", ""], ["File", "  "], ["File", "x" * 81],
+                      ["File", "two\nlines"], ["File", 7], ["Fil", "Close"], None):
+            self.assertEqual(parsed(path=wrong, note="n").kind, "invalid", wrong)
+        self.assertEqual(parsed(path=["File", "Close"], note="n", risk="normal").kind, "invalid")
+        self.assertEqual(parsed(path=["File", "Close"], note="n", element="e1").kind, "invalid")
+        self.assertIn('it has: "Notes", "File"', parsed(path=["Fil", "Close"]).text)
+        twice = dataclasses.replace(groceries, menus=("File", "file"))
+        self.assertEqual(parsed(twice, path=["FILE", "Close"]).kind, "invalid")
+        self.assertIn("this window has no menu bar: look at a window that has one",
+                      parsed(dialog, path=["File", "Close"]).text)
+        self.assertIn("unknown tool", parse_decision([call("choose_menu", path=["File", "Close"])], groceries, {},
+                                                     "pixel", ACTION_KINDS).text)
+
+
+class WindowApprovalTests(unittest.IsolatedAsyncioTestCase):
+    """An approval holds for one action in one window."""
+
+    async def test_nothing_is_the_same_in_another_window_that_looks_the_same(self):
+        todo, again, twin = await frame_of("todo"), await frame_of("todo"), await frame_of("twin")
+        self.assertEqual((twin.title, twin.width, twin.height, [e.name for e in twin.elements], twin.image == b""),
+                         (todo.title, todo.width, todo.height, [e.name for e in todo.elements], False))
+        click = Action("click", element=todo.elements[1].ref)
+        self.assertEqual(_same_target(click, todo, again), Action("click", element=again.elements[1].ref))
+        self.assertTrue(_same_screen(dataclasses.replace(todo, image=b"x"), dataclasses.replace(again, image=b"x")))
+        for action in (click, Action("key", key="return"), Action("click", point=(50.0, 150.0)),
+                       Action("drag", element=todo.elements[0].ref, to_element=todo.elements[1].ref),
+                       Action("menu", path=("File", "Close"))):
+            self.assertIsNone(_same_target(action, todo, dataclasses.replace(twin, image=todo.image)), action.kind)
+        self.assertFalse(_same_screen(todo, dataclasses.replace(twin, image=todo.image)))
+
+    async def test_a_dialog_that_takes_the_look_voids_what_was_approved(self):
+        groceries, dialog = await frame_of("groceries"), await frame_of("export")
+        ref = groceries.elements[0].ref
+        for action in (Action("click", element=ref), Action("key", key="return"), Action("scroll", element=ref,
+                       direction="down", amount=3), Action("drag", element=ref, to_point=(60.0, 60.0)),
+                       Action("menu", path=("File", "Close")), Action("window", window="todo")):
+            verdict = classify(action, groceries.elements, "commit", ALL_KINDS)
+            self.assertIsNone(_reaim(action, groceries, dialog, "commit", verdict, ALL_KINDS), action.kind)
+
+    async def test_when_a_look_at_a_window_and_a_menu_command_are_still_the_same(self):
+        todo, again = await frame_of("todo"), await frame_of("todo")
+        look, menu = Action("window", window="groceries"), Action("menu", path=("File", "Close"))
+        self.assertEqual((_same_target(look, todo, again), _same_target(menu, todo, again)), (look, menu))
+        renamed = dataclasses.replace(again, windows=(again.windows[0], Window("groceries", "Shopping")))
+        gone = dataclasses.replace(again, windows=again.windows[:1])
+        self.assertEqual((_same_target(look, todo, renamed), _same_target(look, todo, gone)), (None, None))
+        self.assertEqual(_same_target(menu, todo, renamed), menu)    # the list of windows is not the menu's business
+        self.assertIsNone(_same_target(menu, todo, dataclasses.replace(again, menus=(*BAR, "Debug"))))
+        self.assertIsNone(_same_target(look, todo, await frame_of("twin")))      # asked from another window
+
+    async def test_an_approved_click_is_not_carried_out_in_a_twin_of_its_window(self):
+        machine = ReplayComputer(desk())
+        asked: list[str] = []
+
+        def behind_its_back(ev: Any) -> str:
+            asked.append(ev.title)
+            machine.goto("twin")
+            return "allow"
+
+        delete = call("click", element="e2", note="tidy")
+        script, _, events, trace = await walk([delete, call("fail", reason="enough")], machine, behind_its_back)
+        self.assertEqual(asked, ['Click "Delete" in the window "Todo"'])
+        self.assertEqual((trace[0]["result"], machine.executed), ("approval_stale", []))
+        self.assertIn("(approved, but the screen changed before it was done, so nothing was done", script.text_of(1))
+        # in the window it was asked about, it is carried out
+        _, machine, _, trace = await walk([delete, call("fail", reason="enough")])
+        self.assertEqual((trace[0]["result"], len(machine.executed)), ("ok", 1))
+
+    async def test_a_second_try_after_a_stale_frame_does_not_cross_into_another_window(self):
+        class MovesOn(ReplayComputer):
+            tried = 0
+
+            async def act(self, actions: list[Action], frame_id: str) -> list[ActionResult]:
+                self.tried += 1
+                if self.tried == 1:
+                    self.goto("twin")
+                return await super().act(actions, frame_id)
+
+        machine = MovesOn(desk())
+        script, _, events, trace = await walk([call("click", element="e1", note="read"),
+                                               call("fail", reason="enough")], machine)
+        self.assertEqual((trace[0]["result"], machine.tried, machine.executed), (STALE_FRAME, 1, []))
+
+    async def test_the_walk_with_every_switch_on(self):
+        saves = call("click", element="e2", note="save", expect_done="The groceries are exported as list.pdf.")
+        script = TwoModels([TO_GROCERIES, EXPORT, NAME_IT, saves], [EXPORT], [YES])
+        machine = ReplayComputer(desk(), pause_in_look=True)
+        backend, _ = make(script, machine, fast_model=FAST, profile=Profile(cache_prefix=True),
+                          settings={"settle_s": 0.2, "settle_floor_s": 0.005, "settle_watch": True,
+                                    "expect_done": True})
+        backend.trace = []
+        asked: list[str] = []
+        _, events = await turn(backend, text="Export the groceries as list.pdf.",
+                               answer=lambda ev: asked.append(ev.title) or "allow")
+        await backend.close()
+        self.assertEqual((events[-1].type, machine.goal_reached), ("turn_complete", True))
+        self.assertEqual(asked, ['Choose File > Export as PDF… from the menu bar of "Notes"'])
+        self.assertEqual(script.asked, [("fast", "decide"), ("fast", "decide"), ("main", "decide"),
+                                        ("fast", "decide"), ("fast", "decide"), ("main", "check")])
+        self.assertEqual([(step["kind"], step.get("escalated"), step.get("window")) for step in backend.trace],
+                         [("window", None, "todo"), ("menu", "commit", "groceries"), ("type", None, "export"),
+                          ("click", None, "export")])
+        self.assertEqual(backend.trace[-1]["expected"], True)
+        self.assertEqual([done["kind"] for done in machine.executed], ["window", "menu", "type", "click"])
+        # the look that follows a switch is of another window: never "the screen did not react"
+        self.assertTrue(all(step.get("escalated") != "stalled" for step in backend.trace))
+
+    async def test_an_action_that_may_have_happened_is_not_sent_again_in_any_window(self):
+        class Unsure(ReplayComputer):
+            sent = 0
+
+            async def act(self, actions: list[Action], frame_id: str) -> list[ActionResult]:
+                self.sent += 1
+                return [ActionResult(False, STALE_FRAME, "the driver did not answer", maybe=True)]
+
+        for steps in ([TO_GROCERIES], [call("choose_menu", path=["File", "Close"], note="close")]):
+            machine = Unsure(desk())
+            _, _, events, trace = await walk([*steps, call("fail", reason="enough")], machine)
+            self.assertEqual((machine.sent, trace[0]["result"]), (1, STALE_FRAME), steps)
+
+    async def test_a_question_says_which_window_it_is_about_where_there_are_several(self):
+        todo = await frame_of("todo")
+        click = Action("click", element=todo.elements[1].ref)
+        self.assertEqual(_asked(click, 'click "Delete"', todo), 'click "Delete" in the window "Todo"')
+        alike = dataclasses.replace(todo, windows=(todo.windows[0], Window("x", "Todo"), Window("y", "")))
+        self.assertEqual(_asked(click, 'click "Delete"', alike),
+                         'click "Delete" in the window "Todo" (one of 2 with that title)')
+        untitled = dataclasses.replace(alike, window="y")
+        self.assertEqual(_asked(click, 'click "Delete"', untitled), 'click "Delete" in a window without a title')
+        one = dataclasses.replace(todo, windows=todo.windows[:1])
+        plain = Observation("f1", b"", "image/png", 10, 10, app="Notes", title="Todo")
+        self.assertEqual((_asked(click, 'click "Delete"', one), _asked(click, 'click "Delete"', plain)),
+                         ('click "Delete"', 'click "Delete"'))
+        menu = Action("menu", path=("File", "Duplicate"))
+        self.assertEqual((_asked(menu, "x", todo), _asked(menu, "x", dataclasses.replace(todo, app=None))),
+                         ('choose File > Duplicate from the menu bar of "Notes"',
+                          "choose File > Duplicate from the menu bar"))
+
+
+class ReplayWindowTests(unittest.IsolatedAsyncioTestCase):
+    """The scripted machine plays an app with windows and a menu bar."""
+
+    def test_which_kinds_a_scenario_has_when_it_does_not_say(self):
+        self.assertEqual(load_scenario(scenario()).kinds, ACTION_KINDS)
+        self.assertEqual(load_scenario(desk()).kinds, ALL_KINDS)
+        only_windows = desk()
+        for state in only_windows["states"].values():
+            state.pop("menus", None)
+            state["on"] = [r for r in state.get("on", []) if r["action"] != "menu"]
+        self.assertEqual(load_scenario(only_windows).kinds, (*ACTION_KINDS, "window"))
+        one_window = {**scenario()}
+        one_window["states"] = {name: {**state, "window": name, "menus": ["File"]}
+                                for name, state in one_window["states"].items()}
+        self.assertEqual(load_scenario(one_window).kinds, (*ACTION_KINDS, "menu"))   # no other window to look at
+        few = desk()
+        for state in few["states"].values():
+            state["on"] = [r for r in state.get("on", []) if r["action"] in ("menu", "click")]
+        self.assertEqual(load_scenario({**few, "kinds": ["menu", "click"]}).kinds, ("click", "menu"))
+        for name in WALKS:                           # the fixtures that were there have neither
+            self.assertFalse({"window", "menu"} & set(load_scenario(os.path.join(FIXTURES, name)).kinds), name)
+
+    def test_what_a_scenario_may_not_say_about_windows_and_menus(self):
+        def broken(change: Any) -> str:
+            data = desk()
+            change(data)
+            with self.assertRaises(ValueError) as caught:
+                load_scenario(data)
+            return str(caught.exception)
+
+        states = lambda data: data["states"]                         # noqa: E731
+        self.assertIn("leads to unknown state 'nowhere'",
+                      broken(lambda d: states(d)["todo"]["windows"][1].update(goto="nowhere")))
+        self.assertIn("another title or kind than elsewhere",
+                      broken(lambda d: states(d)["exported"]["windows"][0].update(title="To do")))
+        self.assertIn("another title or kind than elsewhere",
+                      broken(lambda d: states(d)["named"]["windows"][1].update(kind="dialog")))
+        self.assertIn("is not one title of its 'menus'",
+                      broken(lambda d: states(d)["groceries"]["on"][0].update(path=["Datei", "Export"])))
+        self.assertIn("needs 'path'", broken(lambda d: states(d)["groceries"]["on"][0].update(path=["File"])))
+        self.assertIn("a menu command has no target",
+                      broken(lambda d: states(d)["groceries"]["on"][0].update(target="milk")))
+        self.assertIn("belong to a state that names its 'window'", broken(lambda d: states(d)["todo"].pop("window")))
+        self.assertIn("is not in its 'windows'", broken(lambda d: states(d)["todo"].update(
+            windows=[{"id": "groceries", "title": "Groceries", "goto": "groceries"}])))
+        self.assertIn("leads to unknown state None", broken(lambda d: states(d)["todo"].update(window="other")))
+        self.assertIn("leads nowhere", broken(lambda d: states(d)["todo"]["windows"][0].update(goto="todo")))
+        self.assertIn("an 'id' of its own", broken(lambda d: states(d)["todo"]["windows"].append({"id": "todo"})))
+        self.assertIn("a 'kind' out of", broken(lambda d: states(d)["todo"]["windows"][1].update(kind="menu")))
+        self.assertIn("another title or kind than its own", broken(lambda d: states(d)["export"].update(kind="menu")))
+        self.assertIn("must be a list of titles", broken(lambda d: states(d)["todo"].update(menus="File")))
+        self.assertIn("must be a list of titles", broken(lambda d: d["menu_items"].update(File=["New", 3])))
+        self.assertIn("'menu_items' must be an object", broken(lambda d: d.update(menu_items=["File"])))
+        self.assertIn("'path' belongs to a transition of kind 'menu'",
+                      broken(lambda d: states(d)["todo"]["on"][0].update(path=["File", "Close"])))
+        self.assertIn("'kinds' must be a list out of", broken(lambda d: d.update(kinds=["hover"])))
+
+    async def test_what_the_machine_does_with_a_menu_path_and_with_a_window(self):
+        machine = ReplayComputer(desk())
+        machine.goto("groceries")
+
+        async def act(action: Action) -> ActionResult:
+            obs = await machine.observe()
+            return (await machine.act([action], obs.frame_id))[0]
+
+        missing = await act(Action("menu", path=("File", "Exprt")))
+        self.assertEqual((missing.code, missing.message),
+                         (NOT_FOUND, '"Exprt" is not under "File". There: "New Note", "Export as PDF…", "Close"'))
+        deeper = await act(Action("menu", path=("Window", "Zoom")))              # a menu the scenario says nothing of
+        self.assertEqual((deeper.code, deeper.message), (NOT_FOUND, '"Zoom" is not under "Window"'))
+        unknown = await act(Action("menu", path=("Datei", "Close")))
+        self.assertEqual((unknown.code, unknown.message[:30]), (NOT_FOUND, '"Datei" is not in the menu bar'))
+        obs = await machine.observe()
+        self.assertTrue((await machine.act([Action("menu", path=("view", "show sidebar"))], obs.frame_id))[0].ok)
+        self.assertEqual((machine.state, machine.executed[-1]["to"]), ("groceries", "groceries"))
+        # there, and it changed nothing; the frame is used up all the same
+        self.assertEqual((await machine.act([Action("click", element=obs.elements[0].ref)], obs.frame_id))[0].code,
+                         STALE_FRAME)
+        self.assertTrue((await act(Action("menu", path=("file", "export as pdf…")))).ok)
+        self.assertEqual(machine.state, "export")
+        self.assertEqual((await act(Action("window", window="nowhere"))).code, NOT_FOUND)
+        self.assertTrue((await act(Action("window", window="todo"))).ok)
+        self.assertEqual(machine.state, "todo")
+        obs = await machine.observe()
+        self.assertEqual((obs.window, [w.ref for w in obs.windows], obs.menus), ("todo", ["todo", "groceries"], tuple(BAR)))
+        plain = ReplayComputer(scenario())
+        first = await plain.observe()
+        self.assertEqual((first.window, first.windows, first.menus), (None, (), ()))
+        self.assertEqual((await plain.act([Action("window", window="x")], first.frame_id))[0].code, UNSUPPORTED)
+
 
 
 if __name__ == "__main__":

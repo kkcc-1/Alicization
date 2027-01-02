@@ -43,9 +43,9 @@ from collections.abc import Collection
 from dataclasses import dataclass, fields, replace
 from typing import Any
 
-from alicization.harness.cua.actions import (COORDS, EXPECT, Decision, describe_elements, one_line, parse_decision,
-                                             tool_specs)
-from alicization.harness.cua.types import BASE_KINDS, Element, Observation
+from alicization.harness.cua.actions import (COORDS, EXPECT, Decision, describe_elements, describe_frame, one_line,
+                                             parse_decision, tool_specs)
+from alicization.harness.cua.types import BASE_KINDS, Element, Observation, Window
 from alicization.harness.llm import ChatClient, LLMConfig, LLMError, parse_json
 
 TOOL_CHOICES = ("required", "auto")
@@ -80,6 +80,12 @@ KIND_RULES = {       # a rule for each kind of action that only some machines ha
            "shortcuts is pressed, and some of them need the user's yes. Never use it to enter text.",
     "drag": "`drag` presses on one place and lets go at another, and always needs the user's yes. Use it only "
             "when clicking cannot do the step.",
+    "window": "Each screenshot is of one window of the app, and the list of windows says which. A dialog or a new "
+              "window that opens in front is shown by itself. `switch_window` looks at another listed window; "
+              "nothing moves on the desktop.",
+    "menu": "`choose_menu` chooses a command of the menu bar by its path of labels, the menu's title first, and "
+            "always needs the user's yes. When a label is not there the answer says what is there: read it and "
+            "try again. Prefer a button on the screen to a menu command that does the same.",
 }
 
 COORD_RULES = {
@@ -245,13 +251,15 @@ class CuaModel:
 
     async def decide(self, instructions: list[str], history: list[str], obs: Observation,
                      index: dict[str, Element], kinds: Collection[str] = BASE_KINDS, *, expect: bool = False,
-                     role: str = DECIDE) -> tuple[Decision, CallInfo]:
+                     role: str = DECIDE, was: Window | None = None) -> tuple[Decision, CallInfo]:
         """``kinds``: the kinds of action the machine can carry out. ``expect``: whether an action may say that
-        it finishes the task. ``role``: what the call is recorded as."""
+        it finishes the task. ``role``: what the call is recorded as. ``was``: the window of the frame the model
+        last decided on, when the machine knows windows."""
         p = self.profile
         where = " ".join(x for x in (f'app "{one_line(obs.app, 80)}",' if obs.app else "",
                                      f'window "{one_line(obs.title, 120)}",' if obs.title else "") if x)
         text = self._told(instructions, history) + f"\n\nScreen now: {where} {obs.width}x{obs.height} pixels.\n"
+        text += describe_frame(obs, was)             # (nothing for a machine that says nothing of windows)
         shown = index if p.show_elements else {}
         if shown:
             text += "Elements on it:\n" + describe_elements(shown, obs, p.coords)
@@ -273,7 +281,9 @@ class CuaModel:
                     "something that was seen. Is the task finished? Look at the screenshot.")
         else:
             said = f'The operator says the task is finished: "{claim}"\nIs it? Look at the screenshot.'
-        text = self._told(instructions, history) + "\n\n" + said
+        about = describe_frame(obs)                  # which window the screenshot is of, where that is known
+        text = (self._told(instructions, history) + "\n\n"
+                + (f"The screenshot is of one window of the app.\n{about}\n" if about else "") + said)
         res, info = await self._ask(
             VERIFY,
             [self._system(VERIFY_RULES),
