@@ -4,14 +4,15 @@
   <a href="../README.md">← Back to README</a> · <a href="computer-use_ZH.md">中文</a>
 </p>
 
-`cua_runner` is ALICE's own computer-use executor. It looks at one window, asks a vision model for one step,
-checks whether that step needs your yes, carries it out, and looks again, until the model says the task is
-finished and a second look at the screen agrees.
+`cua_runner` is ALICE's own computer-use executor. It looks at one window of an app, asks a vision model for
+one step, checks whether that step needs your yes, carries it out, and looks again, until the model says the
+task is finished and a second look at the screen agrees. A run stays inside one app: it follows that app's
+dialogs, can look at its other windows, and can choose commands from its menu bar.
 
 This branch holds two parts of it:
 
 - the executor itself, which runs on scripted screens (a replay of recorded pages);
-- a link to a real macOS window through [Cua Driver](https://github.com/trycua/cua/tree/main/libs/cua-driver),
+- a link to one app on a real Mac through [Cua Driver](https://github.com/trycua/cua/tree/main/libs/cua-driver),
   with a read-only probe for a first connection.
 
 The branch is cut from `codex/alice-desktop-beta`, so it also carries what that branch adds to `main`.
@@ -33,16 +34,19 @@ run on a real Mac or against a real Cua Driver**. See [Known limits](#known-limi
 | The step loop: sessions, confirmations, budgets, stopping | `runner.py` | tested |
 | A scripted machine for development | `replay.py`, `tests/fixtures/cua/` | tested |
 | MCP over a pair of byte streams | `wire.py` | tested against a stand-in |
-| A real macOS window as a `Computer` | `driver.py` | tested against a stand-in; not run on a Mac |
-| The command: replay, real window, probe | `__main__.py` | as above |
+| The windows of one macOS app as a `Computer` | `driver.py` | tested against a stand-in; not run on a Mac |
+| The command: replay, real app, probe | `__main__.py` | as above |
 | The Mac side of the link | `scripts/cua_mac_link.sh` | tested with a stand-in driver; not run on a Mac |
 
 ## Trying it on scripted screens
 
-A scenario is a set of recorded pages and the rules for moving between them. Three come with the tests:
-`settings_dark_mode`, `feedback_send`, and `library_open_close`, whose goal is reached only by scrolling a list
-and pressing Escape. A scenario may also say which kinds of action its machine has (`"kinds"`); one that does
-not has all of them.
+A scenario is a set of recorded pages and the rules for moving between them. Four come with the tests:
+`settings_dark_mode`, `feedback_send`, `library_open_close`, whose goal is reached only by scrolling a list and
+pressing Escape, and `notes_export`, an app with two note windows, a menu bar and a dialog that opens as a
+window of its own. Its task is to export the note the run does not start on; the same menu command from the
+first window exports the wrong note and ends outside the goal. A scenario may also say which kinds of action
+its machine has (`"kinds"`); one that does not has the six of a single screen, and looking at another window
+and the menu bar when its states have them.
 
 ```bash
 export OPENROUTER_API_KEY=...        # or the key of any OpenAI-compatible endpoint
@@ -67,6 +71,11 @@ the step is listed with what it was for (`decide`, `fast` or `verify`), its mode
 endpoint reported as used (numbers only) and `cached_tokens`. A request that failed, or that the end of the run
 cut off, is listed with the kind of failure.
 
+Where the machine knows windows, a step also says which window it was decided on (`window`, `window_kind`), how
+many windows the frame listed (`windows`, and `windows_unlisted` when some were left out), and `window_changed`
+when that is another window than the step before. A `switch_window` step records the title it went to as `to`,
+a `choose_menu` step its labels as `path`.
+
 The trace ends with totals: `model_calls` (also by role, and how many failed), `status_calls`, `looks`,
 `settle_ms`, `cached_tokens` and, on scripted screens, `actions_without_effect`: the actions that moved the
 scenario nowhere. `switches` says what the five switches of [Making a step faster](#making-a-step-faster) were
@@ -75,8 +84,9 @@ zero.
 
 Confirmations are answered by the command, since nobody is there to ask: with "deny" unless you pass
 `--auto-allow`. On `feedback_send` the last step is a Send button, so without `--auto-allow` the run stops there
-and exits with 1, which is the gate doing what it is for. A drag, and a shortcut that can change something, are
-asked about every time, so a run that needs one stops in the same way.
+and exits with 1, which is the gate doing what it is for. A drag, a shortcut that can change something and
+every menu command are asked about every time, so a run that needs one stops in the same way; `notes_export`
+needs `--auto-allow` for its menu command and for the Save button.
 
 ## On a real Mac
 
@@ -91,8 +101,9 @@ opens the connection, so the server never has to reach the Mac:
 
 `scripts/cua_mac_link.sh` joins the two by their standard streams. Standard output carries the protocol and
 nothing else. What a person should read goes to standard error, which is the terminal on the Mac: what the
-command is connected to, each thing it does there (for typing, only how many characters), each confirmation
-and its answer, and how it ended.
+command is connected to, which app the run covers (`app: Notes (this run covers every window of this app on
+the screen)`), each thing it does there (for typing, only how many characters), the window it looks at
+whenever that changes, each confirmation and its answer, and how it ended.
 
 ### What you need on the Mac
 
@@ -104,7 +115,8 @@ and its answer, and how it ended.
 
 ### First: look only
 
-The probe looks at one window of one app, sends no input and asks no model. Open the app, then:
+The probe lists the windows of one app and looks at the front one. It sends no input and asks no model. Open
+the app, then:
 
 ```bash
 sh cua_mac_link.sh ssh -T you@server \
@@ -112,10 +124,20 @@ sh cua_mac_link.sh ssh -T you@server \
      --driver-stdio --app com.apple.calculator --probe /path/to/probes/first'
 ```
 
-It writes `probe.json` (what the driver offers, how the window was picked, how its coordinates relate to the
-screenshot, which of scrolling, keys and dragging this driver has, and how long each of the probe's calls took)
-and `window.png` into a directory only its owner can read, and never over a file that is there. Name the app by
-its bundle id or by its exact name.
+It writes `probe.json` and `window.png` into a directory only its owner can read, and never over a file that
+is there. Name the app by its bundle id or by its exact name. The record holds:
+
+| In `probe.json` | What it says |
+|-----------------|--------------|
+| `tools_offered`, `arguments`, `missing` | what the driver offers, and what is missing of the tools every run needs |
+| `optional`, `kinds` | which of scrolling, keys, dragging and the menu bar this driver has, and which argument names are missing where it has not |
+| `choice_of_window` | every window the driver lists for the app's process: its id, layer, place in the stacking, `kind`, whether it is on the screen and on the current Space, whether it has a title, whether it counts as a window here (`candidate`) and which one is in front (`front`) |
+| `window_state` | how the front window's coordinates relate to its screenshot, and the shape of the first rows |
+| `frame` | what the executor made of that window: how many controls it can address, how many it can only show, how many rows of the menu bar came with it and how many titles (`menus`), and how many windows the app has |
+| `took_ms` | how long each of the probe's calls took, the list of windows next to the look |
+| `lock` | what the driver says about the screen lock |
+
+No title of a window or of a menu is written to the record; those are in the picture only.
 
 ### Then: a task
 
@@ -135,20 +157,21 @@ start.
 The link script ends both sides when either ends, and Ctrl-C ends both. `CUA_LINK_DRIVER` changes the driver
 command (default `cua-driver mcp --legacy-mcp`).
 
-Clicking and typing need the same tools of the driver as before. Scrolling, keys and dragging are used when the
-driver offers what each takes; when it does not, the run goes on without that kind and says so at the start, for
-example `not offered by this driver: drag (no tool drag)`.
+Clicking, typing and looking at the app's other windows need the tools every run needs. Scrolling, keys,
+dragging and the menu bar are used when the driver offers what each takes; when it does not, the run goes on
+without that kind and says so at the start, for example `not offered by this driver: drag (no tool drag)` or
+`not offered by this driver: menu (no tool invoke_menu)`.
 
 ## How it works
 
 **One step at a time.** The model is given `done` and `fail`, which end the turn, and one function for each
 kind of action the machine can carry out: `click`, `type_text` and `wait` on every machine, and `scroll`,
-`press_key` and `drag` where the machine has them. One model answer yields one decision, the first call; further
+`press_key`, `drag`, `switch_window` and `choose_menu` where the machine has them. One model answer yields one decision, the first call; further
 calls in the same answer are dropped and the model is told. An answer that cannot be carried out as it stands
 (no call, an unknown function, an argument given twice, an element that is not on the list, a point outside the
 screenshot, text that is empty or too long) is never repaired by guessing; two in a row end the turn.
 
-**A machine says what it can do.** The scripted machine and the real window each say which kinds of action they
+**A machine says what it can do.** The scripted machine and the real desktop each say which kinds of action they
 carry out. That one answer decides which functions the model is offered, how its answer is read, and what the
 gate lets through; a kind the machine lacks does not exist for that run.
 
@@ -177,15 +200,63 @@ it as failed.
 **Budgets.** A turn has a step budget and one deadline that covers model calls, checks, confirmations and
 pauses. The same action on an unchanged screen is hinted at after three times and ends the turn after five.
 
-**One window.** On a real desktop the app is named by whoever starts the link. Its process and front window
-are fixed at the first look and never replaced: a window that is gone ends the work. Input is delivered in the
-background to that window, and there is no falling back to the foreground. Text is never typed "to wherever the
-keyboard is". A key press is the one thing that does go there, which is why so few keys are pressed and why
-most of them are asked about. By the driver's sources, an Electron app or a Chromium browser that is not in
-front refuses scrolling in the background; the executor reports that as refused. Also by its sources, when a
-"Welcome to..." or "Tip of the Day" window of the app has the keyboard, the driver may dismiss it with Escape
-before it delivers a key: an Escape the executor did not ask for. After a scroll, a key or a
-drag the executor always looks again before it does anything else.
+**One app.** On a real desktop the app is named by whoever starts the link. Its process is fixed at the first
+look and never replaced. Input is delivered in the background to the window the step was decided on, and there
+is no falling back to the foreground. Text is never typed "to wherever the keyboard is". A key press is the one
+thing that does go there, which is why so few keys are pressed and why most of them are asked about. By the
+driver's sources, an Electron app or a Chromium browser that is not in front refuses scrolling in the
+background; the executor reports that as refused. Also by its sources, when a "Welcome to..." or "Tip of the
+Day" window of the app has the keyboard, the driver may dismiss it with Escape before it delivers a key: an
+Escape the executor did not ask for. After a scroll, a key, a drag, a menu command or a look at another window
+the executor always looks again before it does anything else.
+
+## Windows and the menu bar
+
+A run is bound to one app. Every window of that app that is on the screen is within its reach, and so is the
+app's menu bar. Nothing of another app is.
+
+**A frame is one window.** Each look lists the app's windows and then reads one of them. The model gets that
+window's screenshot and controls, and with them a short list of all the windows (`w1`, `w2`, ... with title and
+kind, the one shown marked) and the titles of the menu bar. At most 20 windows and 30 menu titles are listed;
+when there are more windows, the frame says how many were left out.
+
+**Which window is shown.** The first look is of the front window. After that the look stays where it is, with
+two exceptions:
+
+- A window that is new and lies in front of the one shown takes the look: a dialog, a sheet, a second document.
+  The terminal says `now looking at "Save" (a dialog)`, and the model is told that the window shown has changed.
+- When the window shown is gone, the look goes back to the window it came from when it followed a new one. If
+  that is gone too, it goes to the front window of those that remain.
+
+A change of stacking alone moves nothing, so you can click around in the app while it is driven. When the
+driver cannot say how the windows are stacked, a new window does not take the look; the list marks it `[new]`
+and the model can go there itself. A lost window is then replaced only by the one the look came from or by the
+only one left; otherwise the run ends and says how many windows are open. Nothing is ever picked by the order
+in which the driver lists the windows. A window that opens and closes again before it could be read moves
+nothing and is not mentioned.
+
+**`switch_window`** shows another window from the list at the next look. It asks nothing of the driver and
+changes nothing on the desktop: no window is raised, and the app stays in the background. It is carried out
+without a question. Going back and forth between the same two windows with nothing done in between is hinted at
+after the third look and ends the turn after the fifth.
+
+**`choose_menu`** chooses a command by its path, for example `["File", "Export as PDF…"]`: one request to the
+driver, in the background. No menu is opened to look inside, so the model names the command from what it knows
+about the app. The first label must be one of the titles the frame lists. Every menu command is asked about (see
+[What needs a yes](#what-needs-a-yes)). A window that comes without a menu bar, a dialog for one, offers no menu
+commands; the model has to look at a window that has one.
+
+**A label that is not there** costs one step. The driver refuses the path before it does anything and names the
+items at that level. The executor passes on up to 20 of those titles in its own sentence (`"Expor" is not under
+"File". There: "Export as PDF…", "Share", "Close"`), and the model tries again. Only that one sentence of the
+driver is read, and only in its exact form; anything else gives the model the refusal's code and the path it
+asked for.
+
+**What the driver will not do in the background** is reported as a failure that says so
+(`background_unavailable`). The executor does not bring a window to the front to make it work.
+
+**Cost.** A look is two requests to the driver: the list of windows, then the window itself. How long the list
+takes on a Mac has not been measured; the probe records it.
 
 ## Making a step faster
 
@@ -420,22 +491,35 @@ the model's own opinion can only make it stricter.
 | `refused` | never done, whoever asks | typing where a password is asked for, by the field's marking or by its name |
 | `rejected` | not done, nobody is asked | a disabled control; a kind of action the machine does not have |
 
-Scrolling, keys and dragging have rules of their own:
+Scrolling, keys, dragging, windows and menu commands have rules of their own:
 
 | Action | Carried out | Asks each time | Not done |
 |--------|-------------|----------------|----------|
 | Scroll | over a list or a page, also where no control is known | over a control that holds a value and is not disabled: a slider, a stepper, a picker, a pop-up button, a combo box | |
 | Key | the arrow keys, Page Up, Page Down, Home and End, each alone or with Shift, Alt, or both; Escape; Tab and Shift+Tab | Return, Delete, Forward Delete; Cmd+S, Cmd+Z, Cmd+Shift+Z, Cmd+F, Cmd+A, Cmd+Return | **every other combination** (`rejected`) |
 | Drag | never | **every time** | from or into a password field (`refused`); from or to a disabled control (`rejected`) |
+| Look at another window (`switch_window`) | always: nothing on the desktop is touched | never | |
+| Menu command (`choose_menu`) | never | **every time** | anything under the Apple menu, which acts on the whole computer; a command whose name says cut, copy or paste (`rejected`) |
+| Click on a row of an open menu | never | **every time** | a row whose name says cut, copy or paste (`rejected`) |
 
 For keys the last column is the rule, and the other two are the exceptions. Not pressed, whatever the model
-says: quitting, closing, hiding or opening a window (Cmd+Q, Cmd+W, Cmd+H, Cmd+M, Cmd+N), because a run is bound
-to the one window it has; switching apps (Cmd+Tab) and the system's own shortcuts; and the clipboard (Cmd+C,
-Cmd+X, Cmd+V), because what would be pasted is text nobody in this loop has read, and a copy would replace what
-you had there. An extra modifier makes another combination: Cmd+Shift+S is not Cmd+S and is not pressed.
+says: quitting, closing, hiding or opening a window (Cmd+Q, Cmd+W, Cmd+H, Cmd+M, Cmd+N), because a key goes to
+whatever has the keyboard focus, which the executor cannot see (where an app has these in its menu bar, a menu
+command says in words what it does, and you are asked about it); switching apps (Cmd+Tab) and the system's own
+shortcuts; and the clipboard (Cmd+C, Cmd+X, Cmd+V), because what would be pasted is text nobody in this loop
+has read, and a copy would replace what you had there. An extra modifier makes another combination:
+Cmd+Shift+S is not Cmd+S and is not pressed.
 
-An approval is for one action on one screen. After a yes the executor looks again and the action is carried out
-only if the same control is still there; otherwise nothing is done and the model is told. A drag needs both of
+A menu command is asked about whatever it is called. "Show Sidebar" is as harmless as it sounds, but the gate
+has only the label to go by, and nobody has measured which labels can be trusted; so for now each one costs a
+question. Its question names the whole path and the app (`Choose File > Export as PDF… from the menu bar of
+"Notes"`). Where the app has more than one window, the question about any other action says which window it is
+in (`Click "Delete" in the window "Todo"`).
+
+An approval is for one action on one screen, in one window. After a yes the executor looks again and the action
+is carried out only if the same control is still there; otherwise nothing is done and the model is told. A look
+that is of another window drops the approval, also when that window looks the same. A window that closed and
+whose id the system gives to a new one counts as another window. A drag needs both of
 its places to be what they were. A key has no place, so its question names the window and says that the key
 goes to whatever has the keyboard focus there, and the approval holds while the window and its controls are
 what they were. A name, a role or a window title that is too long to show is cut and ends in `#` and eight
@@ -458,8 +542,11 @@ While you use the Mac yourself or the screen is locked, the driver refuses input
 
 ## What leaves the machine
 
-- During a task, each step sends the window's screenshot and the list of its controls (roles and names) to the
-  model endpoint you chose. Nothing outside that window is captured.
+- During a task, each step sends one window's screenshot and the list of its controls (roles and names) to the
+  model endpoint you chose. Over a run that can be every window of the app that the look followed or the model
+  went to. With each step go the titles of all the app's windows on the screen and the titles of its menu bar.
+  After a menu label that was not there, the titles of the items at that level go too, and those can be names of
+  recent documents. Nothing of another app is captured.
 - The trace never holds screenshots, the task text, or anything that was typed (only its length).
 - A probe asks no model. Its record, with the window's picture, stays in the directory you named.
 - Nothing the driver writes for a person (summaries, hints) is passed on to the model; only codes and the
@@ -483,7 +570,7 @@ Limits of a turn (`RunnerSettings`), all defaults:
 | `settle_s` | 0.4 (0.5 on a real desktop) | pause after an action before looking again |
 | `invalid_decisions` | 2 | unusable model answers in a row |
 | `action_errors` | 3 | failed actions in a row |
-| `stuck_hint` / `stuck_fail` | 3 / 5 | the same action on an unchanged screen |
+| `stuck_hint` / `stuck_fail` | 3 / 5 | the same action on an unchanged screen, or looks back and forth between the same two windows |
 | `settle_watch` | off | end the pause after an action once the screen has reacted and stopped |
 | `settle_floor_s` / `settle_looks` | 0.1 / 3 | with `settle_watch`: the wait before each look at the settling screen, and how many such looks |
 | `expect_done` | off (the command: on) | the model may say with an action that it finishes the task |
@@ -493,8 +580,8 @@ Unknown keys and out-of-range values are refused.
 ## Tests
 
 ```bash
-PYTHONPATH=src python -m unittest discover -s tests -p 'test_cua.py'          # the executor, 191 tests
-PYTHONPATH=src python -m unittest discover -s tests -p 'test_cua_driver.py'   # the link and the adapter, 127 tests
+PYTHONPATH=src python -m unittest discover -s tests -p 'test_cua.py'          # the executor, 237 tests
+PYTHONPATH=src python -m unittest discover -s tests -p 'test_cua_driver.py'   # the link and the adapter, 153 tests
 ```
 
 They use a scripted model endpoint, scripted screens and a stand-in driver, and need no network and no Mac.
@@ -507,23 +594,59 @@ actions and 5 model calls. That is ten easy runs, not a success rate, and none o
 shortcut that is asked about. The comparison of the five speed switches, 135 more runs on the same three
 scenarios, is in [Making a step faster](#making-a-step-faster); it says as little about real applications.
 
+With windows and the menu bar in place, six more runs on 2027-01-02, all with `anthropic/claude-sonnet-5.6`
+through OpenRouter and the command's defaults (element list shown, no pause, `--expect-done` on): three of
+`notes_export` and one of each older scenario, to see that those still run. Every run is listed; none was rerun.
+
+| Scenario | Run | Goal reached | Verified | Model calls (decide + verify) | Actions | Actions without effect | Confirmations | Wall s | Prompt tokens |
+|---|---|---|---|---|---|---|---|---|---|
+| `notes_export` | 1 | yes | yes | 5 (4 + 1) | 4 | 0 | 2 | 6.3 | 23651 |
+| `notes_export` | 2 | yes | yes | 5 (4 + 1) | 4 | 0 | 2 | 5.8 | 23643 |
+| `notes_export` | 3 | yes | yes | 5 (4 + 1) | 4 | 0 | 2 | 5.8 | 23657 |
+| `settings_dark_mode` | 1 | yes | yes | 3 (2 + 1) | 2 | 0 | 0 | 3.6 | 12271 |
+| `feedback_send` | 1 | yes | yes | 4 (3 + 1) | 3 | 0 | 1 | 5.3 | 17518 |
+| `library_open_close` | 1 | yes | yes | 4 (3 + 1) | 3 | 0 | 0 | 5.3 | 16012 |
+
+In all three `notes_export` runs the model looked at "Groceries" first, chose File > Export as PDF…, typed the
+name into the dialog and pressed Save: the shortest path, with the two confirmations answered by `--auto-allow`.
+It never tried the command from the wrong window, so these runs do not show what it does after a mistake. Four
+scripted scenarios are not a measurement of accuracy, and none of this ran on a Mac.
+
 ## Known limits
 
 - **No real Mac yet.** The adapter and the link were written from Cua Driver's sources and tested against a
-  stand-in built from the same reading. That covers scrolling, key presses and dragging as well: what the driver
-  takes for them, and how it answers, was read and not seen. During review, a fault was found that no test could
+  stand-in built from the same reading. That covers scrolling, key presses, dragging, the list of windows and
+  the menu bar as well: what the driver takes for them, and how it answers, was read and not seen. How it
+  numbers the layers of windows and panels, which rows it gives the menu bar, and whether it chooses a menu
+  command for an app in the background are among the things the first probe and the first run have to confirm. During review, a fault was found that no test could
   have caught because the stand-in did not contain the case (a text field that holds text and is named only by
   its placeholder). Expect the first real connection to need fixes.
 - **Not connected to ALICE.** No server configuration enables the backend, and neither the conversation model
   nor voice can start a task. Confirmations are answered by the command line, not by a person.
-- **Six actions, and a short list of keys.** The model can click, type, wait, scroll, press a listed key and
-  drag. It cannot hover, open a menu from the menu bar, use the clipboard, or press a shortcut that is not on
-  the list. It cannot replace what a field holds in one step either: typing adds to what is there.
+- **Eight kinds of step, and a short list of keys.** The model can click, type, wait, scroll, press a listed
+  key, drag, look at another window of the app and choose a command from its menu bar. It cannot hover, use the
+  clipboard, or press a shortcut that is not on the list. It cannot replace what a field holds in one step
+  either: typing adds to what is there.
 - **A key goes where the focus is.** The executor cannot see which control has the keyboard focus. An arrow
   key is pressed without asking, and in a list it moves the selection, on a slider it changes the value. The
   list of keys is a short set of exceptions that has never been measured on real apps.
-- **One window of one app.** It cannot switch between apps, work in a second window, or handle a dialog or a
-  menu that opens as a separate window.
+- **One app.** A run cannot switch to another app or act in one. Open and save panels that macOS runs in a
+  process of its own may not be among the app's windows at all; then the run cannot see them.
+- **Menus other than the menu bar are not relied on.** A context menu or the menu of a pop-up button may turn up
+  as ordinary rows of the window while it is open, and a click on such a row is asked about. Nothing here opens
+  one on purpose or depends on seeing it.
+- **Every menu command costs a question,** harmless ones included, and a menu command named cut, copy or paste
+  is not chosen at all.
+- **The menu bar is used blind.** Closed menus are not opened to read them, so the model names a command from
+  what it knows about the app, and a wrong label costs a step.
+- **A command that leaves the app without a window ends the run with an error** ("... has no window on the
+  screen"). The run is not counted as finished, whatever the command did.
+- **Keys and a window that is not the key window.** A key goes to the window the step was decided on. Whether
+  the driver delivers it there while another window of the app has the keyboard has not been seen; it may
+  refuse.
+- **A window can open between the last look and an action.** What the driver then does with the action has not
+  been seen on a real machine. The executor looks again after every action, so the next step is decided on the
+  new window.
 - **macOS only** on the real-desktop side, through Cua Driver's individual tools (`--legacy-mcp`).
 - **The gate reads names.** A control whose name says nothing about what it does (an icon without a label) is
   judged by what little is known; a click on a bare point always asks. A field that has a title keeps it as
@@ -534,4 +657,5 @@ scenarios, is in [Making a step faster](#making-a-step-faster); it says as littl
 - **Speed is unmeasured where it counts.** The five switches were compared on scripted screens, which answer a
   look in no time and are too easy to show a mistake. What a status question and a look cost on a Mac, and so
   what switches 1 and 2 save there, is not known.
-- **Screenshots go to the model provider.** Use it only on windows whose content may be sent there.
+- **Screenshots go to the model provider.** Use it only on apps whose windows, window titles and menu names
+  may be sent there.
