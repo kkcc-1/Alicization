@@ -138,6 +138,11 @@ def sendable(text: str) -> str:
     return text.encode("utf-8", "replace").decode("utf-8")
 
 
+def visible(label: str) -> bool:
+    """Whether a label holds a character a person can see: blanks and marks without a width alone name nothing."""
+    return any(not c.isspace() and unicodedata.category(c) not in ("Cc", "Cf", "Cs") for c in label)
+
+
 def one_line(text: Any, limit: int) -> str:
     """``text`` on one line, cut to ``limit`` and fit to be passed on."""
     return sendable(" ".join(str(text).split())[:limit])
@@ -272,19 +277,31 @@ def path_words(path: Sequence[str]) -> str:
 
 MISS_TITLES = 20       # titles named to a model after a label that is not there
 MISS_TITLE_CHARS = 60  # a longer title is left out, not cut: half a title names nothing
+MISS_CHARS = 760       # ... and so is a title the sentence has no room for: all of it fits what a loop keeps
 
 
-def not_there(label: str, under: Sequence[str], titles: Sequence[str] = ()) -> str:
+def not_there(label: str, under: Sequence[str], titles: Sequence[str] = (), more: int = 0) -> str:
     """What a machine says of a menu label that is not there: where it was looked for and, as far as the machine
     knows, what is there. Titles are the app's own words, like the names of elements; one that is long, holds a
-    double quote or is not printable on one line is left out."""
+    double quote or is not printable on one line is left out, and so are those past the twentieth or past the
+    length of the sentence. How many were not named is said as a number (``more``: those the machine knows of
+    and was not given the titles of)."""
     where = 'under "' + path_words(under) + '"' if under else "in the menu bar"
     said = f'"{one_line(label, MENU_LABEL_CHARS)}" is not {where}'
-    fit = [title for title in (title.strip() for title in titles)
-           if title and len(title) <= MISS_TITLE_CHARS and '"' not in title and title.isprintable()]
-    if not fit:
+    there = [title for title in (title.strip() for title in titles) if title]
+    fit = [title for title in there
+           if len(title) <= MISS_TITLE_CHARS and '"' not in title and title.isprintable()]
+    named: list[str] = []
+    room = MISS_CHARS - len(said) - len(". There: ") - len(" and 1000000 more")
+    for title in fit[:MISS_TITLES]:
+        room -= len(title) + (4 if named else 2)                   # its quotes, and the comma before it
+        if room < 0:
+            break
+        named.append(f'"{title}"')
+    if not named:
         return said
-    return said + ". There: " + ", ".join(f'"{title}"' for title in fit[:MISS_TITLES])
+    rest = len(there) - len(named) + min(max(0, more), 999_999)
+    return said + ". There: " + ", ".join(named) + (f" and {rest} more" if rest else "")
 
 
 def _menu_path(args: dict[str, Any], obs: Observation) -> tuple[Action | None, str]:
@@ -300,7 +317,7 @@ def _menu_path(args: dict[str, Any], obs: Observation) -> tuple[Action | None, s
     if any(unicodedata.category(c) in ("Cc", "Zl", "Zp") for label in path for c in label):
         return None, one_line_each                   # (as it was written: a line break at the end is one too)
     labels = [label.strip() for label in path]
-    if any(not label or len(label) > MENU_LABEL_CHARS or sendable(label) != label for label in labels):
+    if any(not visible(label) or len(label) > MENU_LABEL_CHARS or sendable(label) != label for label in labels):
         return None, one_line_each
     # One title of the whole bar, and one of those that are shown: a title that is there twice is no answer,
     # wherever the second one stands.

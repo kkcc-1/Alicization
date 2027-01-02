@@ -4422,7 +4422,7 @@ class SwitchWindowTests(unittest.IsolatedAsyncioTestCase):
     async def test_back_and_forth_between_two_windows_is_one_step_tried_again(self):
         script, machine, events, trace = await walk([TO_GROCERIES, TO_TODO, TO_GROCERIES, TO_TODO, TO_GROCERIES])
         self.assertEqual((events[-1].type, trace[-1]["result"]), ("turn_error", "stuck"))
-        self.assertIn("stuck: the look went between the same two windows 5 times", events[-1].error)
+        self.assertIn("stuck: a look between the same two windows was asked for 5 times", events[-1].error)
         self.assertEqual(len(machine.executed), 4)                   # the fifth was not carried out
         hint = "(the look has gone back and forth between the same two windows and nothing was done in between"
         self.assertNotIn(hint, script.text_of(2))                    # there and back, to read something: fine
@@ -4508,8 +4508,14 @@ class MenuTests(unittest.IsolatedAsyncioTestCase):
                      ("Edit", "Copy Link"), ("编辑", "粘贴"), ("編輯", "拷貝"), ("編集", "ペースト"),
                      ("Share", "Copy", "As Text")):
             self.assertEqual(verdict(*path), REJECTED, path)
-        for path in (("File", "Copyright Notice"), ("Edit", "Shortcuts…"), ("Format", "Uppercut")):
+        for path in (("File", "Copyright Notice"), ("Edit", "Shortcuts…"), ("Format", "Uppercut"),
+                     ("ヘルプ", "キーボードショートカット…"), ("ファイル", "ショートカットを作成"), ("ヘルプ", "コピーライト")):
             self.assertEqual(verdict(*path), COMMIT, path)           # (a word that only holds "copy" or "cut")
+        for label in ("リンクをコピー", "コピーする", "カット", "コピー・ペースト", "URLコピー", "ｶｯﾄ", "ペースト…"):
+            self.assertEqual(verdict("編集", label), REJECTED, label)  # (a katakana word ends where katakana ends)
+        self.assertEqual(verdict("文件", "复制品"), REJECTED)          # (Chinese shows no end of a word: turned away)
+        for label in ("Pa\u200bste", "Co\u2060py", "Save a Copy…"):   # a mark without a width hides nothing; the
+            self.assertEqual(verdict("Edit", label), REJECTED, label)  # word alone decides, whatever the command
         # a title is found without regard to case, so a label is read that way too; width and form make no
         # difference; the words of three more languages
         for label in ("pAsTe", "PASTE", "CoPy", "cuT", "PasteAndMatchStyle", "paste_special", "Ｐａｓｔｅ", "ｺﾋﾟｰ",
@@ -4600,6 +4606,17 @@ class MenuTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((said.count('"Report '), '"Report 19"' in said, '"Report 20"' in said), (20, True, False))
         self.assertTrue(said.startswith('"X" is not under "File > Open Recent". There: "Report 0", '))
         self.assertFalse(any(left_out in said for left_out in ("hi", "\u0007", "long long")))
+        self.assertTrue(said.endswith('"Report 19" and 13 more'))    # the ten past the twentieth, and three unfit
+        # a title the sentence has no room for is left out whole, and the number says so; so is what a machine
+        # knows of without its title
+        long = not_there("X", ("File", "Open Recent"), [f"Quarterly report {n:02} for the northern region, as sent"
+                                                        for n in range(20)])
+        self.assertEqual((long.count('"Quarterly'), long.endswith('as sent" and 8 more'), len(long) <= 760),
+                         (12, True, True))
+        self.assertEqual(not_there("X", ("File",), ["a", "b"], 12), '"X" is not under "File". There: "a", "b" and 12 more')
+        self.assertEqual(not_there("X", ("File",), ["a"], -3), '"X" is not under "File". There: "a"')
+        deep = not_there("y" * 80, ["m" * 80] * 7, ["t" * 60, "b"])  # no room for the first: what was asked, no more
+        self.assertEqual((deep.endswith('"'), "There" in deep, len(deep) < 760), (True, False, True))
 
         class Wordy(ReplayComputer):
             def _beyond(self, action: Action) -> ActionResult:
@@ -4659,8 +4676,10 @@ class MenuTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(parsed(path=["File", "Close"], note="n", risk="normal").kind, "invalid")
         self.assertEqual(parsed(path=["File", "Close"], note="n", element="e1").kind, "invalid")
         self.assertIn('it has: "Notes", "File"', parsed(path=["Fil", "Close"]).text)
-        for broken in (["File", "\nOpen\r"], ["File", "Open\n"], ["File\t", "Open"], ["File", "Open\u2028"]):
+        for broken in (["File", "\nOpen\r"], ["File", "Open\n"], ["File\t", "Open"], ["File", "Open\u2028"],
+                       ["File", "\u200b"], ["File", " \u200b\u2060 "]):           # ... or one nobody can see
             self.assertEqual(parsed(path=broken, note="n").kind, "invalid", broken)
+        self.assertEqual(parsed(path=["File", "\uf8ff Logo"], note="n").action.path, ("File", "\uf8ff Logo"))
         self.assertEqual(parsed(path=["File", "  Open  "], note="n").action.path, ("File", "Open"))
         # one title of the whole bar, and one of the thirty that are shown
         wide = tuple(f"Menu {i}" for i in range(30))
@@ -4951,6 +4970,17 @@ class ReplayWindowTests(unittest.IsolatedAsyncioTestCase):
         for wrong in (["x" * 81], ["File\n"], ["a\u0007b"], [7]):
             self.assertIn("'menus' must be a list of titles", broken(
                 lambda d, wrong=wrong: states(d)["exported"].update(menus=wrong)), wrong)
+        # a transition on a label that no answer can name would never fire
+        for label in ("x" * 81, "Export\nas PDF", "\u200b", "a\u0007b"):
+            self.assertIn("needs 'path'", broken(
+                lambda d, label=label: states(d)["groceries"]["on"][0].update(path=["File", label])), label)
+        self.assertIn("among the first 30", broken(lambda d: states(d)["groceries"].update(
+            menus=[f"Menu {n}" for n in range(30)] + ["File"])))
+        # what a menu holds is told apart as titles are compared: nothing twice
+        self.assertIn("'menu_items' of 'file' holds 'close' twice",
+                      broken(lambda d: d["menu_items"].update(File=["New Note", "Close", " close "])))
+        self.assertIn("'menu_items' names the menu 'file' twice",
+                      broken(lambda d: d["menu_items"].update(file=["Other"])))
 
     async def test_what_the_machine_does_with_a_menu_path_and_with_a_window(self):
         machine = ReplayComputer(desk())

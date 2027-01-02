@@ -115,8 +115,10 @@ _VALUE_ROLE = _listed(r"slider|incrementor|stepper|spin ?button|picker|pop ?up ?
 _MENU_ROWS = frozenset({"menuitem", "menubaritem", "menuitemcheckbox", "menuitemradio"})
 _CLIPBOARD_LATIN = _listed(r"paste|copy|cut")
 _CLIPBOARD_CJK = ("粘贴", "黏贴", "贴上", "拷贝", "复制", "剪切", "粘貼", "黏貼", "貼上", "拷貝", "複製", "剪下",
-                  "ペースト", "コピー", "カット", "貼り付け", "貼付け", "切り取り",
+                  "貼り付け", "貼付け", "切り取り",
                   "붙여넣기", "붙이기", "복사", "잘라내기", "오려두기")
+# A word in katakana ends where the katakana ends: ショートカット (a shortcut) is one word, and not カット.
+_CLIPBOARD_KANA = re.compile(r"(?<![ァ-ヺー-ヿ])(?:ペースト|コピー|カット)(?![ァ-ヺー-ヿ])")
 _APPLE_MENU = ("apple", "\uf8ff")                  # the title of the system's own menu, and the logo some give it
 _CANNOT = {"key": "press keys", "window": "look at another window",     # (the other kinds are verbs already)
            "menu": "use a menu bar"}
@@ -202,9 +204,13 @@ def _key(action: Action, declared: str | None) -> Verdict:
 def _names_the_clipboard(text: str) -> bool:
     """Whether a label holds one of the words for the clipboard, standing alone. A menu title is found without
     regard to case, so the label is read that way as well as spelled apart: "pAsTe" is "paste", and so is
-    "PasteAndMatchStyle". Width and composed forms of a character make no difference."""
-    text = unicodedata.normalize("NFKC", text)
-    return any(bool(_CLIPBOARD_LATIN.search(form)) or any(word in form for word in _CLIPBOARD_CJK)
+    "PasteAndMatchStyle". Width and composed forms of a character make no difference. Where a script shows
+    where a word ends, the word has to end there ("Shortcuts" holds no "cut", ショートカット no カット); Chinese
+    and Korean show no such end, so there the word counts wherever it stands. A mark without a width inside a
+    word does not hide it. The word alone decides: "Save a Copy…" is turned away with the rest."""
+    text = "".join(c for c in unicodedata.normalize("NFKC", text) if unicodedata.category(c) != "Cf")
+    return any(bool(_CLIPBOARD_LATIN.search(form)) or bool(_CLIPBOARD_KANA.search(form))
+               or any(word in form for word in _CLIPBOARD_CJK)
                for form in (_spelled(text), _spelled(text.lower())))
 
 

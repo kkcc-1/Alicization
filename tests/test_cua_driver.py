@@ -2049,6 +2049,32 @@ class WindowsTests(MachineCase):
         await self.refuses(computer.observe(), "the driver listed a window of Notes twice")
         self.assertEqual(len(self.ids(stand)), looked)
 
+    async def test_an_id_that_a_refused_listing_lacks_has_ended_all_the_same(self):
+        # The window shown closes while a listing is turned down; its id then goes to a new window.
+        computer, stand, _ = await self.looking()
+        stand.open(50, "Second", 5)
+        self.assertEqual(((await computer.observe()).window, self.lines[-1]), ("window-2", 'now looking at "Second"'))
+        stand.close(50)
+        stand.open(60, "Third", 1), stand.open(60, "Third", 2)                   # (id 50 is not in this listing)
+        await self.refuses(computer.observe(), "the driver listed a window of Notes twice")
+        stand.close(60)
+        stand.open(50, "Another document", 5)
+        obs = await computer.observe()                                           # back where the look came from:
+        self.assertEqual((obs.window, obs.title, obs.windows[1]),                # the new one is a new window
+                         ("window-1", "Draft", Window("window-3", "Another document", "window", True)))
+        self.assertEqual(self.lines[-1], 'now looking at "Draft"')
+        # ... and the same for the window the look came from: two are left, nobody can say which is in front
+        computer, stand, _ = await self.looking()
+        stand.open(50, "Save", 5, layer=8)
+        self.assertEqual((await computer.observe()).window, "window-2")
+        stand.close(41)
+        stand.open(60, "Other", 1), stand.open(60, "Other", 2)
+        await self.refuses(computer.observe(), "twice")
+        stand.open(41, "Brand new", None)                                        # the old id, for a new window
+        stand.close(60), stand.close(50)
+        stand.open(60, "Other", None)
+        await self.refuses(computer.observe(), "the window that was shown is gone, Notes has 2 windows open")
+
     async def test_a_frame_lists_twenty_windows_and_says_how_many_more_there_are(self):
         computer, stand = await self.machine()
         for n in range(24):
@@ -2238,8 +2264,9 @@ class MenuBarTests(MachineCase):
         stand.menu["Edit"] = {"a\u0007b": None, "long " * 13: None, **{f"Report {n}": None for n in range(45)}}
         result = await self.choose(computer, "Edit", "Nope")
         self.assertTrue(result.message.startswith('nothing was sent: "Nope" is not under "Edit". There: "Report 0", '))
-        self.assertEqual((result.message.count('"Report '), result.message.endswith('"Report 19"')), (20, True))
-        self.assertFalse(any(word in result.message for word in ("more", "long long", "\u0007")))
+        self.assertEqual(result.message.count('"Report '), 20)
+        self.assertTrue(result.message.endswith('"Report 19" and 27 more'), result.message[-40:])   # 47 in all
+        self.assertFalse(any(word in result.message for word in ("long long", "\u0007")))
 
     async def test_only_the_one_sentence_of_the_driver_is_read(self):
         computer, stand, _ = await self.barred()
@@ -2272,6 +2299,8 @@ class MenuBarTests(MachineCase):
                 '"Nope" was not found under "File". Items there: "a", "b" and 12 more. Nothing was done.',
                 f'{head}. Items there: "a", "b", and 12 more.']
         for words in read:
+            told = 'nothing was sent: "Nope" is not under "File". There: "a", "b"' + (
+                " and 12 more" if "12 more" in words else "")     # (the number is the one thing read of the rest)
             shapes = [menu_refused(words),
                       {"content": [], "structuredContent": {"code": "menu_path_unavailable", "effect": "refused",
                                                             "refusal": {"message": words}}}]
@@ -2279,8 +2308,7 @@ class MenuBarTests(MachineCase):
                 with self.subTest(words=words, flat="isError" not in shape):
                     stand.answers["invoke_menu"] = [shape]
                     result = await self.choose(computer, "File", "Nope")
-                    self.assertEqual((result.code, result.message),
-                                     (NOT_FOUND, 'nothing was sent: "Nope" is not under "File". There: "a", "b"'))
+                    self.assertEqual((result.code, result.message), (NOT_FOUND, told))
 
     async def test_what_cannot_be_chosen_in_the_background_is_not_chosen_in_front(self):
         stand = StandIn()
@@ -2311,6 +2339,10 @@ class MenuBarTests(MachineCase):
                 result = (await self.act(computer, obs.frame_id, Action("menu", path=path)))[0]
                 self.assertEqual((result.ok, result.code, result.message),
                                  (False, UNSUPPORTED, "this is not a path of the menu bar"))
+        for unseen in ("\u200b", " \u200b\u2060 ", "\ufeff"):                    # a label nobody can see
+            result = (await self.act(computer, obs.frame_id, Action("menu", path=("File", unseen))))[0]
+            self.assertEqual((result.code, result.message), (UNSUPPORTED, "this is not a path of the menu bar"))
+        self.assertEqual(self.sent(stand, "invoke_menu"), [])
         stand.menu["File"]["Save  As\u00a0Copy"] = None                          # blanks inside a label are the app's
         spaced = Action("menu", path=("File", "Save  As\u00a0Copy"))
         self.assertTrue((await self.act(computer, obs.frame_id, spaced))[0].ok)

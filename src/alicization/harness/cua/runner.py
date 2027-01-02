@@ -1172,8 +1172,8 @@ class CuaRunnerBackend:
                                                f"not change ({what})")
             if pair is not None and swing >= cfg.stuck_fail:
                 rec["result"] = "stuck"
-                raise _End("turn_error", error=f"stuck: the look went between the same two windows {swing} times "
-                                               f"and nothing was done in between ({what})")
+                raise _End("turn_error", error=f"stuck: a look between the same two windows was asked for "
+                                               f"{swing} times and nothing was done in between ({what})")
             if verdict.cls in (REFUSED, REJECTED):
                 s.history.append(f"(not done: {what}: {verdict.reason})")
                 rec["result"] = verdict.cls

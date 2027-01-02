@@ -108,7 +108,7 @@ from typing import Any
 
 from alicization.harness.cua import keys
 from alicization.harness.cua.actions import (TEXT_CHARS, not_there, number, one_line, path_words, pick_title,
-                                             sendable, title_key, window_label)
+                                             sendable, title_key, visible, window_label)
 from alicization.harness.cua.types import (ALL_KINDS, BASE_KINDS, MAX_IMAGE_BYTES, MAX_MENU_PATH, MAX_MENUS,
                                            MAX_SCROLL, MAX_WINDOWS, MENU_LABEL_CHARS, NOT_FOUND, SCROLL_DIRECTIONS,
                                            SCROLL_UNITS, STALE_FRAME, UNSUPPORTED, USER_BUSY, Action, ActionResult,
@@ -179,7 +179,8 @@ _APPLE_MENU = ("apple", "\uf8ff")
 # one its sources write, whole; a title with a double quote in it breaks the form, and then nothing is read.
 _MISSED = re.compile(r'(?:menu_path_unavailable: )?"(?P<label>[^"\n]+)" was not found '
                      r'(?:in the menu bar|under "(?P<under>[^"\n]+)")\. Items there: '
-                     r'(?P<items>"[^"\n]*"(?:, "[^"\n]*")*)(?:,? and [0-9]{1,6} more)?\.?(?: Nothing was done\.)?\Z')
+                     r'(?P<items>"[^"\n]*"(?:, "[^"\n]*")*)(?:,? and (?P<more>[0-9]{1,6}) more)?\.?'
+                     r'(?: Nothing was done\.)?\Z')
 
 # Codes with which the driver turns a call away before anything is delivered.
 _BEFORE_DELIVERY = frozenset({
@@ -714,6 +715,9 @@ class DriverComputer:
                                 not first and ref not in self._listed))
         if not twice:
             self._refs = refs
+        else:            # which row is which cannot be said; an id this listing lacks has ended all the same
+            held = {w["window_id"] for w in usable}
+            self._refs = {wid: ref for wid, ref in self._refs.items() if wid in held}
         rows.sort(key=lambda row: int(row.ref.partition("-")[2]))         # as they turned up: w-numbers stay put
         by_ref = {row.ref: row for row in rows}
         ranks = [row.rank for row in rows]
@@ -1019,7 +1023,7 @@ class DriverComputer:
         title of this frame's menu bar, so the Apple menu, which is not among them, cannot be named."""
         path = action.path
         if (not isinstance(path, tuple) or not (2 <= len(path) <= MAX_MENU_PATH)
-                or any(not isinstance(label, str) or not label.strip() or len(label.strip()) > MENU_LABEL_CHARS
+                or any(not isinstance(label, str) or not visible(label) or len(label.strip()) > MENU_LABEL_CHARS
                        or sendable(label) != label
                        or any(unicodedata.category(c) in ("Cc", "Zl", "Zp") for c in label) for label in path)):
             return ActionResult(False, UNSUPPORTED, "this is not a path of the menu bar")
@@ -1259,7 +1263,7 @@ def _missed(path: list[str], said: str | None) -> str | None:
         if mine == label and (under is None if depth == 0 else under is not None and (
                 under == above or title_key(under).lower() == title_key(above).lower())):
             titles = re.findall(r'"([^"\n]*)"', found["items"])
-            return not_there(mine, path[:depth], titles)
+            return not_there(mine, path[:depth], titles, int(found["more"] or 0))
     return None
 
 

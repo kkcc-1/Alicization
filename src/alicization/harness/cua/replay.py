@@ -62,9 +62,9 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from alicization.harness.cua.actions import (action_point, drop_point, elements_at, find_element, not_there, number,
-                                             path_key, pick_title, sendable)
+                                             path_key, pick_title, sendable, title_key, visible)
 from alicization.harness.cua.keys import KEYS, MODIFIERS, ordered
-from alicization.harness.cua.types import (ACTION_KINDS, ALL_KINDS, MAX_IMAGE_BYTES, MAX_MENU_PATH,
+from alicization.harness.cua.types import (ACTION_KINDS, ALL_KINDS, MAX_IMAGE_BYTES, MAX_MENU_PATH, MAX_MENUS,
                                            MENU_LABEL_CHARS, NOT_FOUND, SCROLL_DIRECTIONS, STALE_FRAME,
                                            UNSUPPORTED, USER_BUSY, WINDOW_SORTS,
                                            Action, ActionResult, ComputerPaused, ComputerStatus, Element,
@@ -152,9 +152,11 @@ _FIELDS = frozenset({"action", "goto", "target", *_ONLY})                       
 
 
 def _labels(path: Any) -> tuple[str, ...] | None:
-    """A menu path a scenario wrote down, or None when it is not one."""
+    """A menu path a scenario wrote down, or None when it is not one: its labels have to be such as an answer
+    can name (a transition on a label of two lines would never fire)."""
     if (not isinstance(path, list) or not (2 <= len(path) <= MAX_MENU_PATH)
-            or any(not isinstance(label, str) or not label.strip() for label in path)):
+            or any(not isinstance(label, str) or not visible(label) or len(label.strip()) > MENU_LABEL_CHARS
+                   or not label.isprintable() or sendable(label) != label for label in path)):
         return None
     return tuple(path)
 
@@ -187,9 +189,12 @@ def _rule(r: Any, ids: set[str], states: dict[str, Any], kinds: tuple[str, ...],
             raise ValueError("a menu command has no target")
         labels = _labels(r.get("path"))
         if labels is None:
-            raise ValueError(f"a transition of kind 'menu' needs 'path': a list of 2 to {MAX_MENU_PATH} labels")
-        if pick_title(menus, labels[0]) is None:
-            raise ValueError(f"the menu path starts with {labels[0]!r}, which is not one title of its 'menus'")
+            raise ValueError(f"a transition of kind 'menu' needs 'path': a list of 2 to {MAX_MENU_PATH} labels, "
+                             f"each one line of at most {MENU_LABEL_CHARS} characters")
+        at = pick_title(menus, labels[0])
+        if at is None or at >= MAX_MENUS:              # (a frame shows no more of a menu bar than that)
+            raise ValueError(f"the menu path starts with {labels[0]!r}, which is not one title of its 'menus'"
+                             + ("" if at is None else f" among the first {MAX_MENUS}"))
         path = path_key(labels)
     direction, key, to = r.get("direction"), r.get("key"), r.get("to")
     if direction is not None and direction not in SCROLL_DIRECTIONS:
@@ -317,6 +322,15 @@ def load_scenario(source: str | os.PathLike[str] | dict[str, Any], base_dir: str
                           "the list of titles it holds")
     menu_items = tuple((path_key(under.split(" > ")), _titles(name, f"'menu_items' of {under!r}", held))
                        for under, held in raw_items.items())
+    menus_named = Counter(under for under, _ in menu_items)
+    if any(count > 1 for count in menus_named.values()):
+        twice = next(" > ".join(under) for under, count in menus_named.items() if count > 1)
+        raise _fail(name, f"'menu_items' names the menu {twice!r} twice (titles are compared without regard to case)")
+    for under, held in menu_items:
+        alike = Counter(title_key(title).lower() for title in held)
+        if any(count > 1 for count in alike.values()):
+            twice = next(title for title, count in alike.items() if count > 1)
+            raise _fail(name, f"'menu_items' of {' > '.join(under)!r} holds {twice!r} twice")
     known_windows: dict[str, tuple[str, str]] = {}
 
     states: dict[str, _State] = {}

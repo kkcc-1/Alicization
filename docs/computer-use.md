@@ -238,7 +238,7 @@ nothing and is not mentioned.
 **`switch_window`** shows another window from the list at the next look. It asks nothing of the driver and
 changes nothing on the desktop: no window is raised, and the app stays in the background. It is carried out
 without a question. Going back and forth between the same two windows with nothing done in between is hinted at
-after the third look and ends the turn after the fifth.
+after the third look; a fifth is not carried out and ends the turn.
 
 **`choose_menu`** chooses a command by its path, for example `["File", "Export as PDF…"]`: one request to the
 driver, in the background. No menu is opened to look inside, so the model names the command from what it knows
@@ -248,7 +248,8 @@ commands; the model has to look at a window that has one.
 
 **A label that is not there** costs one step. The driver refuses the path before it does anything and names the
 items at that level. The executor passes on up to 20 of those titles in its own sentence (`"Expor" is not under
-"File". There: "Export as PDF…", "Share", "Close"`), and the model tries again. Only that one sentence of the
+"File". There: "Export as PDF…", "Share", "Close"`), with the number of those it did not name (`and 7 more`), and
+the model tries again. A title is named whole or not at all. Only that one sentence of the
 driver is read, and only in its exact form; anything else gives the model the refusal's code and the path it
 asked for.
 
@@ -581,7 +582,7 @@ Unknown keys and out-of-range values are refused.
 
 ```bash
 PYTHONPATH=src python -m unittest discover -s tests -p 'test_cua.py'          # the executor, 237 tests
-PYTHONPATH=src python -m unittest discover -s tests -p 'test_cua_driver.py'   # the link and the adapter, 153 tests
+PYTHONPATH=src python -m unittest discover -s tests -p 'test_cua_driver.py'   # the link and the adapter, 154 tests
 ```
 
 They use a scripted model endpoint, scripted screens and a stand-in driver, and need no network and no Mac.
@@ -635,8 +636,9 @@ scripted scenarios are not a measurement of accuracy, and none of this ran on a 
 - **Menus other than the menu bar are not relied on.** A context menu or the menu of a pop-up button may turn up
   as ordinary rows of the window while it is open, and a click on such a row is asked about. Nothing here opens
   one on purpose or depends on seeing it.
-- **Every menu command costs a question,** harmless ones included, and a menu command named cut, copy or paste
-  is not chosen at all.
+- **Every menu command costs a question,** harmless ones included. A menu command whose name holds the word
+  cut, copy or paste is not chosen at all, also where it has nothing to do with the clipboard ("Save a Copy…").
+  Only English, Chinese, Japanese and Korean words are known; "Einfügen" is asked about like any other command.
 - **The menu bar is used blind.** Closed menus are not opened to read them, so the model names a command from
   what it knows about the app, and a wrong label costs a step.
 - **A command that leaves the app without a window ends the run with an error** ("... has no window on the
