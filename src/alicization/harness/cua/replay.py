@@ -328,13 +328,13 @@ def load_scenario(source: str | os.PathLike[str] | dict[str, Any], base_dir: str
     menu_items = tuple((path_key(under.split(" > ")), _titles(name, f"'menu_items' of {under!r}", held))
                        for under, held in raw_items.items())
     menus_named = Counter(under for under, _ in menu_items)
-    if any(count > 1 for count in menus_named.values()):
-        twice = next(" > ".join(under) for under, count in menus_named.items() if count > 1)
+    twice = next((" > ".join(under) for under, count in menus_named.items() if count > 1), None)
+    if twice is not None:
         raise _fail(name, f"'menu_items' names the menu {twice!r} twice (titles are compared without regard to case)")
     for under, held in menu_items:
         alike = Counter(title_key(title).lower() for title in held)
-        if any(count > 1 for count in alike.values()):
-            twice = next(title for title, count in alike.items() if count > 1)
+        twice = next((title for title, count in alike.items() if count > 1), None)
+        if twice is not None:
             raise _fail(name, f"'menu_items' of {' > '.join(under)!r} holds {twice!r} twice")
     known_windows: dict[str, tuple[str, str]] = {}
 
@@ -517,12 +517,14 @@ class ReplayComputer:
             if len(path) < 2 or pick_title(st.menus, path[0]) is None:
                 return ActionResult(False, NOT_FOUND, not_there(path[0] if path else "", (), st.menus))
             goto = next((r.goto for r in st.rules if r.action == "menu" and r.path == path_key(path)), None)
-            held = dict(self.scenario.menu_items)
-            for depth in range(1, len(path)) if goto is None else ():
-                there = held.get(path_key(path[:depth]))          # (a menu the scenario says nothing of holds
-                if there is None or pick_title(there, path[depth]) is None:      # nothing that can be chosen)
-                    return ActionResult(False, NOT_FOUND, not_there(path[depth], path[:depth], there or ()))
-            goto = self.state if goto is None else goto
+            if goto is None:
+                # A menu the scenario says nothing of holds nothing that can be chosen.
+                held = dict(self.scenario.menu_items)
+                for depth in range(1, len(path)):
+                    there = held.get(path_key(path[:depth]), ())
+                    if pick_title(there, path[depth]) is None:
+                        return ActionResult(False, NOT_FOUND, not_there(path[depth], path[:depth], there))
+                goto = before
             done = {"kind": "menu", "path": list(path)}
         self.state = goto
         if goto != before:

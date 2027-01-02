@@ -465,8 +465,7 @@ class DriverComputer:
         self._say = say or (lambda line: None)
         self._dimensions = dimensions
         self._pid: int | None = None
-        self._window: int | None = None   # the driver's id of the window shown
-        self._shown: str | None = None    # ... and its ref; None until a frame was read
+        self._shown: str | None = None    # the ref of the window shown; None until a frame was read
         self._listed: dict[str, _Listed] = {}     # the app's windows at the last frame, by ref
         self._came_from: list[str] = []   # the windows the look followed a new one from, the oldest first
         self._refs: dict[int, str] = {}   # window id -> ref, for the windows of the last listing (whatever
@@ -535,7 +534,7 @@ class DriverComputer:
         # A frame was read: only now is the look where the listing put it, and only now is it spoken of.
         first, moved = self._shown is None, listing.pick.ref != self._shown
         self._listed, self._came_from = listing.rows, listing.came_from
-        self._shown, self._window = listing.pick.ref, listing.pick.window_id
+        self._shown = listing.pick.ref
         if first:
             self._say(f"window: {self.app_name} - {self.window_title or '(no title)'}")
         elif moved:
@@ -713,11 +712,10 @@ class DriverComputer:
             rows.append(_Listed(ref, wid, _kept(_line(window.get("title")), LABEL_CHARS),
                                 "dialog" if window.get("layer") == DIALOG_LAYER else "window", _stacking(window),
                                 not first and ref not in self._listed))
-        if not twice:
-            self._refs = refs
-        else:            # which row is which cannot be said; an id this listing lacks has ended all the same
+        if twice:        # which row is which cannot be said; an id this listing lacks has ended all the same
             held = {w["window_id"] for w in usable}
-            self._refs = {wid: ref for wid, ref in self._refs.items() if wid in held}
+            refs = {wid: ref for wid, ref in self._refs.items() if wid in held}
+        self._refs = refs
         rows.sort(key=lambda row: int(row.ref.partition("-")[2]))         # as they turned up: w-numbers stay put
         by_ref = {row.ref: row for row in rows}
         ranks = [row.rank for row in rows]
@@ -845,13 +843,13 @@ class DriverComputer:
                 complete = False
                 facts["unreadable"] += 1
                 continue
-            if _spelled(row.get("role")) in ("menu bar", "menu bar item"):
+            spelled = _spelled(row.get("role"))
+            if spelled in ("menu bar", "menu bar item"):
                 # The app's menu bar is no part of the window: its titles are the frame's menus, and none of
                 # its rows is an element that could be clicked.
                 facts["menu_bar_rows"] += 1
-                title = next((_line(v) for v in (row.get("title"), row.get("label")) if _line(v)), "")
-                if (addressable and _spelled(row.get("role")) == "menu bar item" and title
-                        and len(title) <= MENU_LABEL_CHARS
+                title = _line(row.get("title")) or _line(row.get("label"))
+                if (addressable and spelled == "menu bar item" and title and len(title) <= MENU_LABEL_CHARS
                         and title_key(unicodedata.normalize("NFKC", title)).lower() not in _APPLE_MENU):
                     menus.append(title)
                 continue
@@ -1015,7 +1013,7 @@ class DriverComputer:
         if to is None:
             return ActionResult(False, NOT_FOUND, "that window is no longer open")
         frame.retired = True
-        self._shown, self._window = to.ref, to.window_id
+        self._shown = to.ref
         self._came_from = []
         return self._told(f"look at {window_label(Window(to.ref, to.title, to.kind))}", ActionResult(True))
 
@@ -1042,12 +1040,12 @@ class DriverComputer:
             self.carried_out += 1
             return self._told(said, self._done(outcome.note))
         result = self._failed(outcome)
-        why = f" ({outcome.reason})" if outcome.reason else ""
         if outcome.sure and outcome.code == "menu_path_unavailable":
             missed = _missed(labels, outcome.said)
             result = (ActionResult(False, NOT_FOUND, f"{NOTHING_SENT}: {missed}") if missed else
                       ActionResult(False, outcome.code, f'{NOTHING_SENT}: the menu bar has no "{path_words(labels)}"'))
         elif outcome.sure and outcome.code == "background_unavailable":
+            why = f" ({outcome.reason})" if outcome.reason else ""
             result = ActionResult(False, outcome.code, f"{NOTHING_SENT}: this command cannot be chosen while the app "
                                                        f"is in the background{why}")
         return self._told(f"{said} -> {outcome.code}", result)
@@ -1260,11 +1258,12 @@ def _missed(path: list[str], said: str | None) -> str | None:
     label, under = found["label"], found["under"]
     for depth, mine in enumerate(path):
         # The driver repeats the path it was given: the label and what lies above it have to be ours.
-        above = " > ".join(path[:depth])
-        if mine == label and (under is None if depth == 0 else under is not None and (
-                under == above or title_key(under).lower() == title_key(above).lower())):
-            titles = re.findall(r'"([^"\n]*)"', found["items"])
-            return not_there(mine, path[:depth], titles, int(found["more"] or 0))
+        if mine != label or (under is None) != (depth == 0):
+            continue
+        if under is not None and title_key(under).lower() != title_key(" > ".join(path[:depth])).lower():
+            continue
+        titles = re.findall(r'"([^"\n]*)"', found["items"])
+        return not_there(mine, path[:depth], titles, int(found["more"] or 0))
     return None
 
 

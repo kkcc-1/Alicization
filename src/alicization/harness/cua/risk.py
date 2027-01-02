@@ -209,7 +209,7 @@ def _names_the_clipboard(text: str) -> bool:
     and Korean show no such end, so there the word counts wherever it stands. A mark without a width inside a
     word does not hide it. The word alone decides: "Save a Copy…" is turned away with the rest."""
     text = "".join(c for c in unicodedata.normalize("NFKC", text) if unicodedata.category(c) != "Cf")
-    return any(bool(_CLIPBOARD_LATIN.search(form)) or bool(_CLIPBOARD_KANA.search(form))
+    return any(_CLIPBOARD_LATIN.search(form) or _CLIPBOARD_KANA.search(form)
                or any(word in form for word in _CLIPBOARD_CJK)
                for form in (_spelled(text), _spelled(text.lower())))
 
@@ -301,19 +301,18 @@ def classify(action: Action, elements: tuple[Element, ...], declared: str = "nor
     aim = named if named is not None else (spot[0] if spot else None)    # what it is aimed at, usable or not
     if aim is not None and not aim.enabled:
         return Verdict(REJECTED, "the control is disabled", aim, targets)
-    if action.kind == "click":                       # a row of an open menu is a menu command by another way
-        items = [el for el in touched if _menu_row(el.role)]
+    # A row of an open menu is a menu command by another way.
+    items = [el for el in touched if _menu_row(el.role)] if action.kind == "click" else []
+    if items:
         # The label of a row may be an element of its own inside it: everything the click touches is read, and
         # everything that lies in a row it touches.
         boxes = [row.rect for row in items if row.rect is not None]
         within = [el for el in elements if el.rect is not None and any(box.contains(*el.rect.center) for box in boxes)]
-        pasting = next((el for el in (*touched, *within) if _names_the_clipboard(el.name)), None) if items else None
+        pasting = next((el for el in (*touched, *within) if _names_the_clipboard(el.name)), None)
         if pasting is not None:
             return Verdict(REJECTED, "the clipboard is not used", pasting, targets)
-        if items:
-            has_name = target is not None and bool(target.name.strip())
-            return Verdict(COMMIT, "a menu command is asked about every time", target if has_name else items[0],
-                           targets)
+        has_name = target is not None and bool(target.name.strip())
+        return Verdict(COMMIT, "a menu command is asked about every time", target if has_name else items[0], targets)
     for el in touched:
         word = _commit_word(el)
         if word:

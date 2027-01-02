@@ -175,10 +175,9 @@ def index_windows(obs: Observation) -> dict[str, Window]:
     """``w1``, ``w2``, ... for the windows a frame lists, in the machine's order: at most ``MAX_WINDOWS`` of them,
     the one the frame shows always among them."""
     kept = list(obs.windows[:MAX_WINDOWS])
-    if obs.window is not None and all(w.ref != obs.window for w in kept):
-        shown = next((w for w in obs.windows if w.ref == obs.window), None)
-        if shown is not None:
-            kept[-1:] = [shown]
+    shown = shown_window(obs)
+    if shown is not None and all(w.ref != shown.ref for w in kept):
+        kept[-1:] = [shown]
     return {f"w{i}": w for i, w in enumerate(kept, 1)}
 
 

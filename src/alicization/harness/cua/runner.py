@@ -188,12 +188,17 @@ class _Job:
     announced: set[str] = field(default_factory=set)   # requests whose end has been said
 
 
+def _window_of(windows: tuple[Window, ...], ref: str | None) -> Window | None:
+    """The window of this ref among those a frame lists."""
+    return next((w for w in windows if w.ref == ref), None)
+
+
 def _what(action: Action, target: Element | None, end: Element | None = None,
           windows: tuple[Window, ...] = ()) -> str:
     """What an action does, in words that do not hold the text typed. ``end``: what a drag is let go at.
     ``windows``: those of the frame it was decided on, to name the one that is to be looked at."""
     if action.kind == "window":
-        to = next((w for w in windows if w.ref == action.window), None)
+        to = _window_of(windows, action.window)
         return "look at " + (window_label(to) if to is not None else "another window")
     if action.kind == "menu":
         return f'choose "{path_words(action.path)}" from the menu bar'
@@ -450,12 +455,12 @@ def _same_target(action: Action, old: Observation, new: Observation) -> Action |
     if action.kind == "wait":
         return action
     if action.kind == "window":
-        def listed(obs: Observation) -> tuple[str, str] | None:
-            return next(((w.title, w.kind) for w in obs.windows if w.ref == action.window), None)
-
-        to = listed(old)
-        same_place = (old.app, old.window) == (new.app, new.window)
-        return action if same_place and to is not None and to == listed(new) else None
+        if (old.app, old.window) != (new.app, new.window):
+            return None
+        to, now = _window_of(old.windows, action.window), _window_of(new.windows, action.window)
+        if to is None or now is None:
+            return None
+        return action if (to.title, to.kind) == (now.title, now.kind) else None
     if ((old.app, old.title, old.width, old.height, old.window)
             != (new.app, new.title, new.width, new.height, new.window)):
         return None
@@ -1165,7 +1170,8 @@ class CuaRunnerBackend:
             elif action.kind == "menu":
                 rec["path"] = [_scrub(one_line(label, MENU_LABEL_CHARS), s.typed) for label in action.path]
             elif action.kind == "window":
-                rec["to"] = next((one_line(w.title, NAME_CHARS) for w in obs.windows if w.ref == action.window), None)
+                to = _window_of(obs.windows, action.window)
+                rec["to"] = one_line(to.title, NAME_CHARS) if to is not None else None
             if same >= cfg.stuck_fail:
                 rec["result"] = "stuck"
                 raise _End("turn_error", error=f"stuck: the same step was tried {same} times and the screen did "
