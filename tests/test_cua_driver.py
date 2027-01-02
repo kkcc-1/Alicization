@@ -2176,6 +2176,8 @@ class MenuBarTests(MachineCase):
         stand.menu_bar = ["\uf8ff", " Notes ", "", "x" * 81, "y" * 80, *(f"Menu {n}" for n in range(40))]
         obs = await computer.observe()
         self.assertEqual((len(obs.menus), obs.menus[:3]), (30, ("Notes", "y" * 80, "Menu 0")))
+        stand.menu_bar = ["Ａｐｐｌｅ", " APPLE ", "File"]              # the Apple menu in any width or case
+        self.assertEqual((await computer.observe()).menus, ("File",))
         # Wherever the driver lists them; and the rows of a menu that is open are the window's like any other.
         stand.menu_bar = None
         stand.rows[:0] = [{"role": "AXMenuBar"}, {"role": "AXMenuBarItem", "label": "File", "title": "File"},
@@ -3685,6 +3687,22 @@ class ProbeTests(CommandCase):
                          (2, False, [False] * 2))
         self.assertIn("cannot tell which is in front", record["error"])
         self.assertEqual(self.sent(tied, "get_window_state", *INPUT), [])
+        # Where no window can be told apart, or none counts, the order is not known either.
+        doubled = StandIn()
+        doubled.open(41, "Draft again", 2)
+        nothing = StandIn()
+        nothing.windows[0]["is_on_screen"] = False
+        for name, stand, usable, error in (("fourth", doubled, 2, "listed a window of Notes twice"),
+                                           ("fifth", nothing, 0, "Notes has no window on the screen")):
+            folder = os.path.join(self.tmp, name)
+            code, said, _ = await self.probe(folder, stand)
+            record, _ = self.record(folder)
+            chosen = record["choice_of_window"]
+            fronts = [w["front"] for w in chosen["windows"]]
+            self.assertEqual((code, chosen["windows_usable"], chosen["order_known"], fronts),
+                             (2, usable, False, [False] * len(stand.windows)))
+            self.assertIn(error, record["error"])
+            self.assertEqual(self.sent(stand, "get_window_state", *INPUT), [])
 
     async def test_a_probe_says_which_kinds_of_action_the_driver_has(self):
         stand = StandIn()

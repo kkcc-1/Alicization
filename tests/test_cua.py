@@ -4981,6 +4981,10 @@ class ReplayWindowTests(unittest.IsolatedAsyncioTestCase):
                       broken(lambda d: d["menu_items"].update(File=["New Note", "Close", " close "])))
         self.assertIn("'menu_items' names the menu 'file' twice",
                       broken(lambda d: d["menu_items"].update(file=["Other"])))
+        for key in ("File > \u200b", "x" * 81, "File > two\nlines", " > ".join(["File"] * 8)):
+            self.assertIn("'menu_items' must be an object",
+                          broken(lambda d, key=key: d["menu_items"].update({key: ["Other"]})), key[:20])
+        load_scenario({**desk(), "menu_items": {" > ".join(["File"] * 7): ["Deep"]}})       # (a path ends below it)
 
     async def test_what_the_machine_does_with_a_menu_path_and_with_a_window(self):
         machine = ReplayComputer(desk())

@@ -86,7 +86,7 @@ Confirmations are answered by the command, since nobody is there to ask: with "d
 `--auto-allow`. On `feedback_send` the last step is a Send button, so without `--auto-allow` the run stops there
 and exits with 1, which is the gate doing what it is for. A drag, a shortcut that can change something and
 every menu command are asked about every time, so a run that needs one stops in the same way; `notes_export`
-needs `--auto-allow` for its menu command and for the Save button.
+needs `--auto-allow` for its menu command.
 
 ## On a real Mac
 
@@ -609,9 +609,11 @@ through OpenRouter and the command's defaults (element list shown, no pause, `--
 | `library_open_close` | 1 | yes | yes | 4 (3 + 1) | 3 | 0 | 0 | 5.3 | 16012 |
 
 In all three `notes_export` runs the model looked at "Groceries" first, chose File > Export as PDF…, typed the
-name into the dialog and pressed Save: the shortest path, with the two confirmations answered by `--auto-allow`.
-It never tried the command from the wrong window, so these runs do not show what it does after a mistake. Four
-scripted scenarios are not a measurement of accuracy, and none of this ran on a Mac.
+name into the dialog and pressed Save: the shortest path. `--auto-allow` answered two confirmations in each run.
+The gate asked about the menu command. It does not ask about a Save button; the model marked that click as
+`commit` itself each time, and the gate follows a model that is stricter than it is. It never tried the command
+from the wrong window, so these runs do not show what it does after a mistake. Four scripted scenarios are not
+a measurement of accuracy, and none of this ran on a Mac.
 
 ## Known limits
 

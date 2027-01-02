@@ -53,7 +53,7 @@ PYTHONPATH=src python -m alicization.harness.cua \
 
 追踪的末尾是合计：`model_calls`（另有按用途的分项和失败次数）、`status_calls`、`looks`、`settle_ms`、`cached_tokens`，脚本化屏幕上还有 `actions_without_effect`，也就是没有让场景前进的操作数。`switches` 记下[让每一步更快](#让每一步更快)里五个开关各自的取值。只要有一次调用没有报告 token 数，对应的合计就缺失，不会用 0 补上。
 
-命令行旁边没有人可以问，所以确认请求由命令自己回答。不加 `--auto-allow` 时一律回答“拒绝”。`feedback_send` 的最后一步是点“发送”按钮，所以不加 `--auto-allow` 时运行会停在那里并以 1 退出。这说明门禁在起作用。拖拽每次都要问，会改动内容的快捷键和每一条菜单命令也是，所以用到它们的运行同样会停在那里。`notes_export` 的菜单命令和“Save”按钮都要问，跑它需要加 `--auto-allow`。
+命令行旁边没有人可以问，所以确认请求由命令自己回答。不加 `--auto-allow` 时一律回答“拒绝”。`feedback_send` 的最后一步是点“发送”按钮，所以不加 `--auto-allow` 时运行会停在那里并以 1 退出。这说明门禁在起作用。拖拽每次都要问，会改动内容的快捷键和每一条菜单命令也是，所以用到它们的运行同样会停在那里。`notes_export` 的菜单命令要问，跑它需要加 `--auto-allow`。
 
 ## 连接真实的 Mac
 
@@ -378,7 +378,7 @@ PYTHONPATH=src python -m unittest discover -s tests -p 'test_cua_driver.py'   # 
 | `feedback_send` | 1 | 是 | 是 | 4 (3 + 1) | 3 | 0 | 1 | 5.3 | 17518 |
 | `library_open_close` | 1 | 是 | 是 | 4 (3 + 1) | 3 | 0 | 0 | 5.3 | 16012 |
 
-`notes_export` 的三次里，模型都先去看“Groceries”窗口，选了 File > Export as PDF…，在对话框里填好文件名，再点 Save。这是最短的走法，两次确认由 `--auto-allow` 回答。它一次也没有在错的窗口里选这条命令，所以这几次看不出它走错以后会怎么做。四个脚本化场景算不上对准确率的测量，这些也都没有在 Mac 上跑过。
+`notes_export` 的三次里，模型都先去看“Groceries”窗口，选了 File > Export as PDF…，在对话框里填好文件名，再点 Save。这是最短的走法。每次运行里 `--auto-allow` 回答了两次确认。菜单命令那一次是门禁要求的。门禁并不问“Save”按钮，那一次是模型自己每次都把这一步标成了 `commit`，模型比门禁更严时门禁照办。它一次也没有在错的窗口里选这条命令，所以这几次看不出它走错以后会怎么做。四个脚本化场景算不上对准确率的测量，这些也都没有在 Mac 上跑过。
 
 ## 已知局限
 

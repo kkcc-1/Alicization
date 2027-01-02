@@ -62,7 +62,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from alicization.harness.cua.actions import (action_point, drop_point, elements_at, find_element, not_there, number,
-                                             path_key, pick_title, sendable, title_key, visible)
+                                             path_key, pick_title, sendable, title_key)
 from alicization.harness.cua.keys import KEYS, MODIFIERS, ordered
 from alicization.harness.cua.types import (ACTION_KINDS, ALL_KINDS, MAX_IMAGE_BYTES, MAX_MENU_PATH, MAX_MENUS,
                                            MENU_LABEL_CHARS, NOT_FOUND, SCROLL_DIRECTIONS, STALE_FRAME,
@@ -151,12 +151,16 @@ _RULE_KINDS = (*ACTION_KINDS, "menu")         # (looking at another window follo
 _FIELDS = frozenset({"action", "goto", "target", *_ONLY})                             # ... and all it may name
 
 
+def _label(label: Any) -> bool:
+    """Whether a scenario's menu label is such as an answer can name: one printable line with something to see
+    (a transition on a label of two lines would never fire). Printable leaves out control characters, marks
+    without a width and half a surrogate pair, so what is left and is not blank can be seen and passed on."""
+    return isinstance(label, str) and label.isprintable() and 0 < len(label.strip()) <= MENU_LABEL_CHARS
+
+
 def _labels(path: Any) -> tuple[str, ...] | None:
-    """A menu path a scenario wrote down, or None when it is not one: its labels have to be such as an answer
-    can name (a transition on a label of two lines would never fire)."""
-    if (not isinstance(path, list) or not (2 <= len(path) <= MAX_MENU_PATH)
-            or any(not isinstance(label, str) or not visible(label) or len(label.strip()) > MENU_LABEL_CHARS
-                   or not label.isprintable() or sendable(label) != label for label in path)):
+    """A menu path a scenario wrote down, or None when it is not one."""
+    if not isinstance(path, list) or not (2 <= len(path) <= MAX_MENU_PATH) or not all(map(_label, path)):
         return None
     return tuple(path)
 
@@ -316,7 +320,8 @@ def load_scenario(source: str | os.PathLike[str] | dict[str, Any], base_dir: str
     kinds = tuple(k for k in ALL_KINDS if k in kinds)
     raw_items = data.get("menu_items", {})
     if not isinstance(raw_items, dict) or any(
-            not isinstance(under, str) or any(not part.strip() for part in under.split(" > "))
+            not isinstance(under, str) or len(under.split(" > ")) >= MAX_MENU_PATH     # (a path ends below it)
+            or not all(map(_label, under.split(" > ")))
             or not isinstance(held, list) for under, held in raw_items.items()):
         raise _fail(name, "'menu_items' must be an object: the path of a menu (\"File\", \"File > Share\"), and "
                           "the list of titles it holds")

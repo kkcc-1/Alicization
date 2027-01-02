@@ -727,7 +727,7 @@ class DriverComputer:
         front = rows[0] if len(rows) == 1 else None
         if len(rows) > 1 and indexed and ranks.count(max(ranks)) == 1:
             front = max(rows, key=lambda row: row.rank)
-        ordered = len(rows) == 1 or (indexed and len(set(ranks)) == len(ranks))
+        ordered = len(rows) == 1 or (len(rows) > 1 and indexed and len(set(ranks)) == len(ranks))
         if first:
             self.pin_facts.update(windows_listed=len(listed), windows_usable=len(usable), order_known=ordered,
                                   windows=[self._listed_facts(w, front) for w in listed[:MAX_WINDOWS]
@@ -851,7 +851,8 @@ class DriverComputer:
                 facts["menu_bar_rows"] += 1
                 title = next((_line(v) for v in (row.get("title"), row.get("label")) if _line(v)), "")
                 if (addressable and _spelled(row.get("role")) == "menu bar item" and title
-                        and len(title) <= MENU_LABEL_CHARS and title_key(title).lower() not in _APPLE_MENU):
+                        and len(title) <= MENU_LABEL_CHARS
+                        and title_key(unicodedata.normalize("NFKC", title)).lower() not in _APPLE_MENU):
                     menus.append(title)
                 continue
             whole = f"{_spelled(row.get('role'))} | {_spelled(row.get('subrole'))}"     # (nothing cut off)
